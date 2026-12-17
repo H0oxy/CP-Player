@@ -1,67 +1,67 @@
-# Post-review fixes
+# Исправления после ревью
 
-This report summarizes the fixes verified in CP Player 0.7.1 after the Rust implementation was reviewed. It groups related changes by their effect on playback, Twitch requests and saved data. It is based on the implemented code, regression tests and [documented bugs](bugs.md). The original audit report and its finding identifiers are not stored in this repository, so the entries below do not claim a one-to-one mapping to audit findings.
+Сводка описывает проверенные исправления в CP Player 0.7.1 после ревью Rust-версии. Изменения сгруппированы по их влиянию на воспроизведение, заказы Twitch и сохранение данных. Основа сводки — реализованный код, регрессионные тесты и [документация об ошибках](bugs.md). Исходный отчёт аудита с номерами замечаний в репозитории отсутствует, поэтому пункты ниже не обозначают точное соответствие отдельным замечаниям ревью.
 
-## Playback and audio
+## Воспроизведение и звук
 
-1. **Interrupted streams no longer automatically finish a track.** The player checks FFmpeg's exit status, drains diagnostics and compares rendered audio with the expected duration. A successful decoder exit alone cannot establish that the track finished. A failed stream gets two recovery attempts from the rendered position. If both attempts fail after playback started, the player pauses and preserves the current order and the next queue entry.
+1. **Обрыв потока больше не означает автоматическое завершение трека.** Плеер проверяет код завершения FFmpeg, читает диагностический вывод и сравнивает фактически воспроизведённый звук с ожидаемой длительностью. Даже успешное завершение декодера само по себе не подтверждает, что песня закончилась. При обрыве плеер дважды пытается продолжить трек с достигнутой позиции. Если обе попытки не удались после начала воспроизведения, он ставит трек на паузу и сохраняет текущий заказ и следующий элемент очереди.
 
-2. **Tracks without catalogue duration get additional verification.** Unverified audio shorter than three seconds is rejected. For longer streams, the player compares the ending with an independent cache download or another metadata lookup before accepting completion.
+2. **Треки без известной длительности проходят дополнительную проверку.** Непроверенный фрагмент короче трёх секунд отклоняется. Для более длинных потоков плеер сверяет окончание с независимой загрузкой в кэш или повторно запрашивает метаданные, прежде чем признать трек завершённым.
 
-3. **Order timing follows audio delivered to the configured output.** Seeking forward cannot immediately spend a viewer's points. The refund threshold counts rendered frames across playback attempts. When a separate stream output is configured, its consumed frames determine the order clock. A missing, stalled or disconnected output pauses the order.
+3. **Время заказа считается по звуку, переданному на выбранный выход.** Перемотка вперёд не приводит к мгновенному списанию баллов. Для порога возврата учитываются воспроизведённые аудиокадры за все попытки. Если настроен отдельный выход на стрим, время заказа определяется кадрами, принятыми этим выходом. При исчезновении, зависании или отключении устройства заказ ставится на паузу.
 
-4. **Playback commands invalidate old decoder results.** Pause, seek, skip and playlist changes advance the playback generation. A previous decoder cannot finish a newer track or overwrite its position and audio levels. Background music interrupted by an immediate order retains its resume position.
+4. **Команды воспроизведения отменяют влияние старого декодера.** Пауза, перемотка, пропуск и смена плейлиста обновляют идентификатор сеанса воспроизведения. Предыдущий декодер больше не может завершить новый трек или перезаписать его позицию и уровни звука. Фоновая музыка, прерванная немедленным заказом, сохраняет позицию для продолжения.
 
-5. **Cached tracks work during a catalogue outage.** Playback and prefetching consult validated session cache entries before resolving the remote page. Entries retain their metadata and measured duration. Active playback and background preparation share a pending stream lookup. Loudness analysis is skipped when normalization is disabled and can run later against the cached file.
+5. **Треки из кэша воспроизводятся при недоступности каталога.** Перед обращением к удалённой странице воспроизведение и предварительная загрузка проверяют подтверждённые записи кэша текущего сеанса. В них сохраняются метаданные и измеренная длительность. Воспроизведение и фоновая подготовка используют общий незавершённый запрос адреса потока. При выключенной нормализации анализ громкости пропускается, а при её включении может выполниться позже по файлу из кэша.
 
-6. **Independent audio outputs tolerate clock drift.** The secondary output bounds its backlog and pads underruns with silence. Dropping stale mirror audio does not discard primary-output frames. Split frames and inserted silence cannot advance the playback clock as if real audio had played. Normalization limits gain and protects peaks.
+6. **Два аудиовыхода устойчивее работают при расхождении их внутренних часов.** Для второго выхода ограничивается накопленная очередь, а при нехватке данных вставляется тишина. Удаление устаревших данных второго выхода не отбрасывает кадры основного. Неполные кадры и добавленная тишина не увеличивают счётчик реально воспроизведённой музыки. Нормализация ограничивает усиление и защищает пики от перегрузки.
 
-Relevant implementation lives in [audio.rs](../src/audio.rs), [media.rs](../src/media.rs) and [engine.rs](../src/engine.rs). Regression coverage includes interrupted streams with and without duration metadata, failed recovery preserving the queue, offline cached playback, seeking and the refund boundary, device failures, output drift and normalization.
+Реализация находится в [audio.rs](../src/audio.rs), [media.rs](../src/media.rs) и [engine.rs](../src/engine.rs). Тесты проверяют обрывы с известной и неизвестной длительностью, сохранение очереди после неудачного восстановления, кэш при недоступном каталоге, перемотку и порог возврата, сбои устройств, расхождение аудиовыходов и нормализацию.
 
-## Twitch orders and account state
+## Заказы Twitch и состояние аккаунта
 
-7. **Slow metadata lookups preserve purchase order.** Purchases are validated in arrival order. Reconnected and missed purchases are reconciled without enqueueing the same purchase twice. Pending orders are bounded to 128 and overflow requests are scheduled for cancellation.
+7. **Медленные запросы метаданных не меняют порядок заказов.** Заказы проверяются в порядке поступления. После переподключения пропущенные события сверяются так, чтобы один заказ не попадал в очередь дважды. Число ожидающих заказов ограничено 128. Для заказов сверх лимита планируется отмена.
 
-8. **Replies remain pending until Twitch confirms them.** Failed refunds and fulfillment requests survive retries and restarts. A lost response is reconciled by redemption ID. History rotation preserves unconfirmed decisions beyond the 200 visible entries.
+8. **Решения по заказам сохраняются до подтверждения Twitch.** Неудачные возвраты баллов и запросы подтверждения исполнения заказа переживают повторные попытки и перезапуски. При потере ответа результат сверяется по идентификатору заказа. Очистка истории сохраняет неподтверждённые решения, даже если они вышли за пределы 200 видимых записей.
 
-9. **EventSub reconnection and token failures have separate recovery paths.** The old connection remains available through the replacement connection's welcome. Missed purchases are reconciled after subscriptions are restored. Token revalidation distinguishes revoked access from temporary network failures.
+9. **Переподключение EventSub и ошибки токена обрабатываются отдельно.** Старое соединение остаётся доступным до приветственного сообщения от нового. После восстановления подписок плеер сверяет пропущенные заказы. Повторная проверка токена отличает отозванный доступ от временного сетевого сбоя.
 
-10. **Account changes and reward deletion respect ownership.** Logout drains the old account's orders. Client ID changes reset the relevant authentication state. Switching channels preserves reward IDs belonging to other accounts. The player manages its own rewards and checks remote purchases before deleting a reward.
+10. **Смена аккаунта и удаление наград учитывают владельца.** Выход из аккаунта освобождает очередь его заказов. Изменение Client ID сбрасывает соответствующее состояние авторизации. При переключении канала сохраняются идентификаторы наград других аккаунтов. Плеер управляет своими наградами и перед удалением проверяет заказы на стороне Twitch.
 
-Relevant implementation lives in [twitch.rs](../src/twitch.rs), [the Twitch modules](../src/twitch/) and [engine.rs](../src/engine.rs). Local Helix and EventSub fixtures cover failed refunds, lost acknowledgements, duplicate and missed purchases, backlog limits, revoked access, account changes and reward ownership.
+Реализация находится в [twitch.rs](../src/twitch.rs), [модулях Twitch](../src/twitch/) и [engine.rs](../src/engine.rs). Локальные имитации Helix и EventSub проверяют неудачные возвраты, потерянные подтверждения, повторные и пропущенные заказы, лимиты очереди, отзыв доступа, смену аккаунта и принадлежность наград.
 
-## Persistence and playlist identity
+## Сохранение данных и выбор треков
 
-11. **Failed saves are visible and retryable.** Storage and permission errors reach the panel. Retrying persistence does not replay the user's edit. An unreadable playlist library is protected from being overwritten, and invalid input is backed up before defaults are initialized.
+11. **Ошибки сохранения видны пользователю, сохранение можно повторить.** Панель показывает ошибки диска и прав доступа. Повторная запись не применяет пользовательское изменение второй раз. Нечитаемая библиотека защищена от перезаписи, а перед созданием данных по умолчанию повреждённый файл сохраняется в резервной копии.
 
-12. **Playlist commands identify the intended track after edits.** Play and reorder commands use track URLs instead of stale row indexes. The next-item position follows edits and restarts. Background metadata work does not recreate removed entries or replace a personal playlist.
+12. **После редактирования плейлиста команды продолжают выбирать нужный трек.** Команды запуска и перестановки используют адрес трека вместо устаревшего номера строки. Позиция следующего трека сохраняется при редактировании и перезапуске. Фоновое обновление метаданных не восстанавливает удалённые записи и не подменяет личный плейлист.
 
-13. **URL normalization preserves track identity.** Identifying query parameters and ports remain part of the track key while referral parameters are excluded. Distinct tracks sharing a path no longer collapse into one entry. Client ID normalization is shared between loading and updating settings.
+13. **Нормализация ссылок сохраняет различия между треками.** Параметры запроса и порты, определяющие трек, остаются в его ключе, а реферальные параметры исключаются. Разные треки с одинаковым путём в адресе больше не объединяются в одну запись. Загрузка и обновление настроек используют одинаковую нормализацию Client ID.
 
-Relevant implementation lives in [store.rs](../src/store.rs), [server.rs](../src/server.rs) and [panel.html](../web/panel.html). Store, API and browser fixtures cover failed writes, explicit retries, corrupted libraries, stale rows, query parameters, ports and background metadata updates.
+Реализация находится в [store.rs](../src/store.rs), [server.rs](../src/server.rs) и [panel.html](../web/panel.html). Тесты хранилища, API и панели проверяют неудачную запись, явную повторную попытку, повреждённую библиотеку, устаревшие строки, параметры ссылок, порты и фоновое обновление метаданных.
 
-## Widget, panel and local API
+## Виджет, панель и локальный API
 
-14. **The OBS widget recovers from disconnection and player restarts.** Transient failures are tolerated. After three consecutive failed state requests or a request timeout, the widget stops its video and hides through its existing animation. A per-process identifier prevents reused queue IDs from retaining an old track after restart.
+14. **Виджет OBS восстанавливается после потери связи и перезапуска плеера.** Кратковременные сбои допускаются. После трёх последовательных неудачных запросов состояния или превышения времени ожидания виджет останавливает видео и скрывается с сохранением анимации. Идентификатор процесса не позволяет повторно использованному номеру заказа сохранить старый трек на экране после перезапуска.
 
-15. **Late panel responses cannot overwrite newer state.** Older polling responses are ignored. Save and reward errors remain visible, and dragging a volume slider sends the final selected value once. The existing widget appearance and transitions remain embedded in the Rust executable.
+15. **Запоздавшие ответы панели не перезаписывают новое состояние.** Устаревшие ответы опроса игнорируются. Ошибки сохранения и работы с наградами остаются видимыми. При перетаскивании ползунка громкости итоговое значение отправляется один раз. Внешний вид и переходы виджета сохранены во встроенном интерфейсе Rust-приложения.
 
-16. **Local requests and remote media have stricter boundaries.** The server binds to loopback, validates Host and rejects writes without the expected header or with a foreign Origin. Music URL and redirect restrictions are checked. FFmpeg's remote protocol whitelist prevents an HLS playlist from opening local files, and clip processes stop when their HTTP response is dropped.
+16. **Усилены проверки локальных запросов и удалённых медиа.** Сервер слушает локальный интерфейс, проверяет Host и отклоняет изменения без ожидаемого заголовка или с посторонним Origin. Проверяются ограничения музыкальных ссылок и перенаправлений. Список разрешённых протоколов FFmpeg предотвращает открытие локальных файлов через HLS-плейлист. Процесс клипа останавливается при освобождении его HTTP-ответа.
 
-Relevant implementation lives in [server.rs](../src/server.rs), [music.rs](../src/music.rs), [media.rs](../src/media.rs), [panel.html](../web/panel.html) and [widget.html](../web/widget.html). [Browser tests](../tests/web.test.cjs) cover disconnection, restarted IDs, stale responses, reordered tracks, write failures and volume drags. Rust tests cover local API request validation and media restrictions.
+Реализация находится в [server.rs](../src/server.rs), [music.rs](../src/music.rs), [media.rs](../src/media.rs), [panel.html](../web/panel.html) и [widget.html](../web/widget.html). [Тесты веб-интерфейса](../tests/web.test.cjs) проверяют потерю связи, повторное использование идентификаторов после перезапуска, устаревшие ответы, перестановку треков, ошибки записи и ползунки громкости. Rust-тесты проверяют запросы к локальному API и ограничения медиа.
 
-## Windows packaging
+## Сборки для Windows
 
-17. **The packaged application starts reliably with bundled tools.** Tray registration uses bounded retries and submits the optional notification separately, fixing an exit path when saved credentials existed. Portable smoke testing launches an isolated extracted copy with bundled yt-dlp, FFmpeg and Deno. Batch files use CRLF, and the installer includes Deno so playback does not depend on a system JavaScript runtime.
+17. **Исправлен запуск сборки с комплектными утилитами.** Регистрация значка в трее выполняется с ограниченным числом повторных попыток, а необязательное уведомление отправляется отдельно. Это устраняет преждевременное завершение при наличии сохранённых данных входа. Проверка Portable запускает отдельную распакованную копию с комплектными yt-dlp, FFmpeg и Deno. Batch-файлы используют CRLF. Deno включён в установщик, поэтому воспроизведение не зависит от установленной в системе среды JavaScript.
 
-The [portable integration test](../tests/portable.rs) checks startup, the local HTTP API, the offline guide and bundled tools. Packaging explicitly selects distribution files so a used player's settings and tokens do not enter the ZIP. Release builds also remap local profile and checkout paths in compiler diagnostics.
+[Интеграционный тест Portable](../tests/portable.rs) проверяет запуск, локальный HTTP API, офлайн-гайд и комплектные утилиты. При упаковке явно выбираются файлы дистрибутива, чтобы настройки и токены использовавшегося плеера не попали в ZIP. В релизных сборках локальные пути профиля и проекта также заменяются в диагностических строках компилятора.
 
-## Verification and limits
+## Проверки и ограничения
 
-Before the 0.7.1 release, 48 Rust unit and integration tests and one Portable packaging test passed with ignored Windows tests included. Four browser regression tests also passed. Formatting and Clippy checks passed. See [development.md](development.md) for the commands and desktop prerequisites.
+Перед выпуском 0.7.1 прошли 48 модульных и интеграционных Rust-тестов и один тест Portable, включая Windows-проверки, пропускаемые при обычном запуске. Также прошли четыре регрессионных теста веб-интерфейса, проверка форматирования и Clippy. Команды и требования к окружению приведены в [development.md](development.md).
 
-The stronger playback checks do not establish an intended duration when an origin repeatedly delivers the same valid, truncated file of at least three seconds and no authoritative duration exists. The player cannot measure OBS volume or verify downstream audio routing. Video clips can lag audio because of keyframe seeking and buffering.
+Дополнительные проверки не позволяют установить настоящую длительность, если источник повторно отдаёт один и тот же корректный, но обрезанный файл длиной от трёх секунд и достоверная длительность неизвестна. Плеер не измеряет громкость OBS и не проверяет дальнейший маршрут звука. Видеоклип может отставать от музыки из-за поиска ключевого кадра и буферизации.
 
-Twitch tests use local fixtures. A live Twitch broadcast and installation on a clean Windows machine were not verified. These fixes improve recovery from interruptions, but cannot eliminate unavailable media, network restrictions or external service failures.
+Тесты Twitch используют локальные имитации сервиса. Реальный эфир Twitch и установка на чистую Windows не проверялись. Исправления улучшают восстановление после обрывов, но недоступные медиа, ограничения сети и сбои внешних сервисов могут сохраняться.
 
-The new icon, offline guide, README screenshots and presentation GIFs were additional delivery work. They are separate from the behavioral review fixes summarized above.
+Новая иконка, офлайн-гайд, скриншоты README и презентационные GIF были дополнительными работами по подготовке приложения. В этой сводке они отделены от исправлений поведения, внесённых после ревью.
