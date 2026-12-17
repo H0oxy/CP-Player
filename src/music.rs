@@ -1,0 +1,410 @@
+//! Resolve catalog metadata and signed stream URLs using the standalone yt-dlp.
+use anyhow::{Context, Result, bail, ensure};
+use regex::Regex;
+use serde_json::{Value, json};
+use std::{path::PathBuf, process::Stdio, sync::LazyLock, time::Duration};
+use tokio::{process::Command, sync::Semaphore, time::timeout};
+use url::Url;
+
+const FORMAT: &str = "bv*[height<=480][vcodec^=avc1]+ba/bv*[height<=480]+ba/b[height<=480]/b/ba";
+
+pub fn tool(name: &str) -> PathBuf {
+    let exe = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.into()
+    };
+    if let Ok(mut dir) = std::env::current_exe() {
+        dir.pop();
+        let bundled = dir.join("tools").join(&exe);
+        if bundled.is_file() {
+            return bundled;
+        }
+    }
+    exe.into()
+}
+
+pub fn command(name: &str) -> Command {
+    let mut cmd = Command::new(tool(name));
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    cmd.kill_on_drop(true).stdin(Stdio::null());
+    cmd
+}
+
+fn host(url: &str) -> String {
+    Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.trim_start_matches("www.").to_owned())
+        })
+        .unwrap_or_default()
+}
+
+fn allow(page: &str, settings: &Value) -> Result<()> {
+    let h = host(page);
+    let allowed = settings["music_sites"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|s| {
+            let domain = s.trim().trim_start_matches("www.");
+            !domain.is_empty() && (h == domain || h.ends_with(&format!(".{domain}")))
+        });
+    ensure!(http(page) && allowed, "сайт {h} не разрешён");
+    Ok(())
+}
+
+fn http(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn query(text: &str, settings: &Value) -> Result<String> {
+    static DOMAIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^([\w-]+\.)+[a-z]{2,}(/\S*)?$").unwrap());
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let first = text.split_whitespace().next().context("пустой заказ")?;
+    if first.contains("://") || DOMAIN.is_match(first) {
+        let page = if first.contains("://") {
+            first.to_owned()
+        } else {
+            format!("https://{first}")
+        };
+        allow(&page, settings)?;
+        return Ok(page);
+    }
+    allow("https://youtube.com", settings).context("нужна ссылка, поиск по YouTube отключён")?;
+    Ok(format!("ytsearch1:{text}"))
+}
+
+fn check(info: &Value, settings: &Value) -> Result<()> {
+    ensure!(!live(info), "прямые трансляции не заказываются");
+    allow(string(info, "webpage_url"), settings)?;
+    let limit = settings["music_max_minutes"].as_u64().unwrap_or_default();
+    if limit > 0 {
+        let dur = info["duration"]
+            .as_f64()
+            .filter(|n| *n > 0.)
+            .context("неизвестна длительность")?;
+        ensure!(dur <= limit as f64 * 60., "длиннее {limit} мин");
+    }
+    for (field, key, label) in [
+        ("view_count", "music_min_views", "просмотров"),
+        ("like_count", "music_min_likes", "лайков"),
+    ] {
+        let min = settings[key].as_u64().unwrap_or_default();
+        if min > 0 {
+            let actual = info[field]
+                .as_u64()
+                .with_context(|| format!("площадка не показывает число {label}"))?;
+            ensure!(actual >= min, "{actual} {label}, нужно от {min}");
+        }
+    }
+    Ok(())
+}
+
+pub fn sanitize(error: &str) -> String {
+    static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)https?://\S+").unwrap());
+    let clean = URL.replace_all(error, "<ссылка>");
+    clean.trim().chars().take(400).collect()
+}
+
+async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
+    // Shared across lookups from the player, Twitch and simultaneous imports.
+    static SLOTS: Semaphore = Semaphore::const_new(3);
+    ensure!(
+        http(query) || query.starts_with("ytsearch1:") || query.starts_with("ytsearch5:"),
+        "Нужна ссылка HTTP или HTTPS"
+    );
+    let _slot = SLOTS.acquire().await?;
+    let mut cmd = command("yt-dlp");
+    cmd.args([
+        "--ignore-config",
+        "--no-warnings",
+        "--no-progress",
+        "--encoding",
+        "utf-8",
+        "--dump-single-json",
+        "--socket-timeout",
+        "15",
+        "--retries",
+        "1",
+        "--extractor-retries",
+        "1",
+        "--js-runtimes",
+        "node",
+    ]);
+    let deno = tool("deno");
+    if deno.is_absolute() {
+        cmd.arg("--js-runtimes")
+            .arg(format!("deno:{}", deno.display()));
+    }
+    let ff = tool("ffmpeg");
+    if ff.is_absolute() {
+        cmd.arg("--ffmpeg-location").arg(ff);
+    }
+    if !proxy.is_empty() {
+        cmd.args(["--proxy", proxy]);
+    }
+    let result = timeout(
+        Duration::from_secs(90),
+        cmd.args(options).arg("--").arg(query).output(),
+    )
+    .await
+    .context("истекло время ожидания yt-dlp")?
+    .context("не удалось запустить yt-dlp")?;
+    if !result.status.success() {
+        let error = sanitize(&String::from_utf8_lossy(&result.stderr));
+        bail!(
+            "yt-dlp: {}",
+            error.lines().next().unwrap_or("ошибка получения трека")
+        );
+    }
+    serde_json::from_slice(&result.stdout).context("не удалось прочитать данные yt-dlp")
+}
+
+fn live(e: &Value) -> bool {
+    e["is_live"] == true || matches!(e["live_status"].as_str(), Some("is_live" | "is_upcoming"))
+}
+
+pub fn string<'a>(obj: &'a Value, key: &str) -> &'a str {
+    obj[key].as_str().unwrap_or_default()
+}
+
+fn first<'a>(v: &'a Value, keys: &[&str]) -> &'a str {
+    keys.iter()
+        .map(|k| string(v, k))
+        .find(|x| !x.is_empty())
+        .unwrap_or_default()
+}
+
+fn metadata(e: &Value) -> Value {
+    let page = first(e, &["webpage_url", "url"]);
+    let mut title = first(e, &["track", "title"]).to_owned();
+    if title.is_empty() {
+        title = page
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("?")
+            .replace(['_', '-'], " ");
+    }
+    let mut thumb = string(e, "thumbnail").to_owned();
+    if thumb.is_empty() {
+        if let Some(t) = e["thumbnails"].as_array().and_then(|v| v.last()) {
+            thumb = string(t, "url").to_owned();
+        }
+        if thumb.is_empty() && e["ie_key"] == "Youtube" && e["id"].is_string() {
+            thumb = format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", string(e, "id"));
+        }
+    }
+    json!({"url":page,"title":title,"artist":first(e,&["artist","channel","uploader"]),
+        "duration":e["duration"].as_f64().unwrap_or_default(),"thumbnail":thumb})
+}
+
+pub async fn listing(url: &str, proxy: &str) -> Result<(String, Vec<Value>, bool)> {
+    let info = extract(
+        url,
+        proxy,
+        &[
+            "--flat-playlist",
+            "--playlist-end",
+            "500",
+            "--ignore-no-formats-error",
+        ],
+    )
+    .await?;
+    let entries = info["entries"].as_array();
+    let many = entries.is_some();
+    let list = entries
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(&info));
+    let tracks = list
+        .iter()
+        .filter(|e| !live(e))
+        .map(metadata)
+        .filter(|m| {
+            let p = string(m, "url");
+            http(p) && !(many && p.contains("/sets/"))
+        })
+        .collect();
+    let title = info["title"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| host(url));
+    Ok((title, tracks, many))
+}
+
+async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
+    let mut opts = vec!["--no-playlist", "--playlist-items", "1"];
+    if light {
+        opts.extend([
+            "--ignore-no-formats-error",
+            "--extractor-args",
+            "youtube:player_skip=js;skip=dash,hls",
+        ]);
+    } else {
+        opts.extend(["-f", FORMAT]);
+    }
+    let mut data = extract(q, proxy, &opts).await?;
+    if data["entries"].is_array() {
+        ensure!(data["entries"][0].is_object(), "ничего не найдено");
+        return Ok(data["entries"][0].take());
+    }
+    Ok(data)
+}
+
+pub async fn meta(url: &str, proxy: &str) -> Result<Value> {
+    let mut m = metadata(&one(url, proxy, true).await?);
+    m.as_object_mut().unwrap().remove("url");
+    Ok(m)
+}
+
+async fn rutube_likes(info: &Value, proxy: &str) -> Result<Value> {
+    let id = string(info, "id");
+    ensure!(id.chars().all(|c| c.is_ascii_alphanumeric()), "invalid id");
+    let mut client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0")
+        .timeout(Duration::from_secs(10));
+    if !proxy.is_empty() {
+        client = client.proxy(reqwest::Proxy::all(proxy)?);
+    }
+    let mut v: Value = client
+        .build()?
+        .get(format!("https://rutube.ru/api/numerator/video/{id}/vote"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    Ok(v["positive"].take())
+}
+
+pub async fn vet(text: &str, s: &Value) -> Result<Value> {
+    let q = query(text, s)?;
+    let proxy = string(s, "music_proxy");
+    let mut info = one(&q, proxy, true).await?;
+    if info["extractor_key"] == "Rutube"
+        && info["like_count"].is_null()
+        && s["music_min_likes"].as_u64().unwrap_or(0) > 0
+    {
+        info["like_count"] = rutube_likes(&info, proxy).await.unwrap_or_default();
+    }
+    check(&info, s)?;
+    Ok(metadata(&info))
+}
+
+#[derive(Clone, Debug)]
+pub struct Stream {
+    pub url: String,
+    pub headers: String,
+}
+
+impl Stream {
+    fn from_format(format: &Value, info: &Value) -> Result<Self> {
+        let url = string(format, "url");
+        ensure!(http(url), "нет доступного потока HTTP");
+        let mut headers = String::new();
+        if let Some(map) = format["http_headers"]
+            .as_object()
+            .or_else(|| info["http_headers"].as_object())
+        {
+            for (k, v) in map {
+                if let Some(v) = v.as_str()
+                    && !v.contains(['\r', '\n'])
+                    && !k.contains(['\r', '\n'])
+                {
+                    headers.push_str(&format!("{k}: {v}\r\n"));
+                }
+            }
+        }
+        Ok(Self {
+            url: url.into(),
+            headers,
+        })
+    }
+}
+
+pub struct Track {
+    pub meta: Value,
+    pub site: String,
+    pub audio: Stream,
+    pub video: Option<Stream>,
+    pub proxy: String,
+}
+
+fn parse_track(info: &Value, proxy: &str) -> Result<Track> {
+    ensure!(!live(info), "прямые трансляции не играют");
+    let formats = info["requested_formats"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(info));
+    let audio = formats
+        .iter()
+        .find(|f| f["acodec"] != "none")
+        .context("нет звука")?;
+    let video = formats
+        .iter()
+        .find(|f| f["vcodec"] != "none")
+        .and_then(|v| Stream::from_format(v, info).ok());
+    Ok(Track {
+        meta: metadata(info),
+        site: host(string(info, "webpage_url")),
+        audio: Stream::from_format(audio, info)?,
+        video,
+        proxy: proxy.into(),
+    })
+}
+
+pub async fn resolve(page: &str, proxy: &str) -> Result<Track> {
+    ensure!(http(page), "некорректная ссылка на трек");
+    parse_track(&one(page, proxy, false).await?, proxy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restrict_orders_and_redirects() {
+        let s = json!({"music_sites":["youtube.com","rutube.ru"],"music_max_minutes":10,"music_min_views":50,"music_min_likes":2});
+        assert_eq!(query("  Кино  песня ", &s).unwrap(), "ytsearch1:Кино песня");
+        assert_eq!(
+            query("rutube.ru/video/abc/ спасибо", &s).unwrap(),
+            "https://rutube.ru/video/abc/"
+        );
+        for url in [
+            "",
+            "http://127.0.0.1/x",
+            "https://notyoutube.com",
+            "https://youtube.com.evil.com/x",
+            "file://youtube.com/video",
+        ] {
+            assert!(query(url, &s).is_err());
+        }
+        let info = json!({"webpage_url":"https://music.youtube.com/watch","duration":600,"view_count":50,"like_count":2});
+        check(&info, &s).unwrap();
+        for (k, v) in [
+            ("webpage_url", json!("https://elsewhere.com")),
+            ("duration", json!(601)),
+            ("view_count", json!(49)),
+            ("like_count", Value::Null),
+            ("is_live", json!(true)),
+        ] {
+            let mut bad = info.clone();
+            bad[k] = v;
+            assert!(check(&bad, &s).is_err());
+        }
+    }
+    #[test]
+    fn split_or_muxed_formats() {
+        let a = json!({"url":"https://a","vcodec":"none","acodec":"opus"});
+        let v = json!({"url":"https://v","acodec":"none","vcodec":"avc1"});
+        let t = parse_track(&json!({"requested_formats":[v,a]}), "").unwrap();
+        assert_eq!(t.audio.url, "https://a");
+        assert_eq!(t.video.unwrap().url, "https://v");
+        assert!(parse_track(&a, "").unwrap().video.is_none());
+        let mux = parse_track(&json!({"url":"https://mux"}), "").unwrap();
+        assert_eq!(mux.audio.url, mux.video.unwrap().url);
+    }
+}

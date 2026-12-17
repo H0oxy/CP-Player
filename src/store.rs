@@ -1,0 +1,682 @@
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+};
+
+use anyhow::Result;
+use rand::seq::SliceRandom;
+use regex::Regex;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use url::Url;
+
+pub fn read_json(path: &Path, default: Value) -> Value {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(default)
+}
+
+pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    {
+        let mut writer = BufWriter::new(tmp.as_file_mut());
+        serde_json::to_writer_pretty(&mut writer, data)?;
+        writer.flush()?;
+    }
+    tmp.persist(path)?;
+    Ok(())
+}
+
+// Never silently replace an unreadable user library with a fresh empty playlist.
+fn load_config<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(e.into()),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(config) => Ok(config),
+        Err(err) => {
+            let mut backup = tempfile::Builder::new()
+                .prefix(&format!(
+                    "{}-",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ))
+                .suffix(".bak")
+                .tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
+            backup.write_all(&bytes)?;
+            let (_, saved) = backup.keep()?;
+            crate::log(format!(
+                "{}: {err}, backup: {}",
+                path.display(),
+                saved.display()
+            ));
+            Ok(T::default())
+        }
+    }
+}
+
+pub fn widget_mode(value: &Value) -> bool {
+    matches!(value.as_str(), Some("cover" | "clip" | "off"))
+}
+
+pub fn normalize_client_id(cid: &str) -> String {
+    cid.trim().chars().take(100).collect()
+}
+
+pub fn settings(dir: &Path) -> Value {
+    let path = dir.join("player.json");
+    let mut s = json!({
+        "port": 8735, "client_id": "", "music_min_views": 0, "music_min_likes": 0,
+        "music_max_minutes": 10, "music_proxy": "",
+        "music_sites": ["youtube.com", "youtu.be", "rutube.ru", "vk.com", "vkvideo.ru", "soundcloud.com"],
+        "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
+        "widget_mode": "cover", "widget_expand": 8, "normalize": true, "orders_first": false,
+        "blacklist": [], "rewards": []
+    });
+    match load_config::<serde_json::Map<String, Value>>(&path) {
+        Ok(saved) => s.as_object_mut().unwrap().extend(saved),
+        Err(err) => crate::log(format!("player.json: {err}")),
+    }
+    if !path.exists()
+        && let Err(err) = write_json(&path, &s)
+    {
+        crate::log(format!("player.json: {err}"));
+    }
+    s["client_id"] = json!(normalize_client_id(
+        s["client_id"].as_str().unwrap_or_default()
+    ));
+    if !widget_mode(&s["widget_mode"]) {
+        s["widget_mode"] = json!("cover");
+    }
+    s
+}
+
+/// Ignore referral parameters and unify short, music and embedded YouTube links.
+pub fn url_key(url: &str) -> String {
+    let Some(parsed) = Url::parse(url)
+        .ok()
+        .filter(Url::has_host)
+        .or_else(|| Url::parse(&format!("https://{url}")).ok())
+    else {
+        return url.to_owned();
+    };
+    let Some(host) = parsed.host_str() else {
+        return url.to_owned();
+    };
+    let alias = host.strip_prefix("www.").unwrap_or(host);
+    let alias = alias.strip_prefix("m.").unwrap_or(alias);
+    let host = match alias {
+        "youtu.be" | "youtube.com" | "rutube.ru" | "soundcloud.com" | "vk.com" | "vkvideo.ru" => {
+            alias
+        }
+        _ => host,
+    };
+    let path = parsed.path().trim_end_matches('/');
+    let id = if host == "youtu.be" {
+        Some(path.trim_start_matches('/').to_owned())
+    } else if host == "youtube.com" || host.ends_with(".youtube.com") {
+        if path == "/watch" {
+            parsed
+                .query_pairs()
+                .find(|(k, _)| k == "v")
+                .map(|(_, v)| v.into_owned())
+        } else {
+            ["/embed/", "/shorts/", "/live/"]
+                .iter()
+                .find_map(|p| path.strip_prefix(p).map(str::to_owned))
+        }
+    } else {
+        None
+    };
+    if parsed.port().is_none()
+        && let Some(id) = id.filter(|id| {
+            id.len() == 11
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+    {
+        return format!("yt:{id}");
+    }
+    let mut key = host.to_owned();
+    if let Some(port) = parsed.port() {
+        key.push(':');
+        key.push_str(&port.to_string());
+    }
+    key.push_str(path);
+    if parsed.query().is_some() {
+        // Keep unknown parameters, including duplicate keys in their original order.
+        // A host can use the query as the only identifier of a track.
+        let mut pairs: Vec<_> = parsed
+            .query_pairs()
+            .filter(|(k, _)| {
+                let k = k.to_ascii_lowercase();
+                !k.starts_with("utm_")
+                    && !matches!(k.as_str(), "ref" | "ref_src" | "fbclid" | "gclid" | "yclid")
+            })
+            .collect();
+        if !pairs.is_empty() {
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            key.push('?');
+            key.push_str(
+                &url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(pairs)
+                    .finish(),
+            );
+        }
+    }
+    key
+}
+
+fn norm(s: &str) -> String {
+    s.to_lowercase().replace('ё', "е")
+}
+
+pub struct Blacklist {
+    urls: HashSet<String>,
+    words: Vec<Regex>,
+}
+
+impl Blacklist {
+    pub fn new(s: &Value) -> Self {
+        let mut urls = HashSet::new();
+        let mut words = Vec::new();
+        for item in s["blacklist"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+        {
+            if item.contains('/') {
+                urls.insert(url_key(item));
+            } else if !item.trim_matches('*').is_empty() {
+                let pattern = regex::escape(&norm(item)).replace(r"\*", r"\w*");
+                if let Ok(rx) = Regex::new(&format!(r"\b{pattern}\b")) {
+                    words.push(rx);
+                }
+            }
+        }
+        Self { urls, words }
+    }
+
+    pub fn reason(&self, t: &Value) -> Option<String> {
+        if !self.urls.is_empty()
+            && t["url"]
+                .as_str()
+                .is_some_and(|url| self.urls.contains(&url_key(url)))
+        {
+            return Some("трек в чёрном списке".into());
+        }
+        let title = t["title"].as_str().unwrap_or_default();
+        let artist = t["artist"].as_str().unwrap_or_default();
+        let text = norm(&format!("{title} {artist}"));
+        self.words
+            .iter()
+            .find_map(|rx| rx.find(&text))
+            .map(|m| format!("«{}» в чёрном списке", m.as_str()))
+    }
+}
+
+pub fn banned(s: &Value, t: &Value) -> Option<String> {
+    Blacklist::new(s).reason(t)
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub pos: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    pub tracks: Vec<Value>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Library {
+    pub active: String,
+    pub liked: String,
+    pub lists: Vec<Playlist>,
+    #[serde(skip)]
+    pub rev: u64,
+    #[serde(skip)]
+    path: Option<PathBuf>,
+    #[serde(skip)]
+    save_error: Option<String>,
+    #[serde(skip)]
+    next_id: u64,
+}
+
+impl Library {
+    pub fn load(dir: &Path) -> Self {
+        let path = dir.join("playlists.json");
+        let mut lib = match load_config::<Self>(&path) {
+            Ok(data) => Self {
+                path: Some(path),
+                ..data
+            },
+            Err(err) => {
+                crate::log(format!("playlists.json: {err}"));
+                Self {
+                    save_error: Some(format!(
+                        "Не удалось прочитать playlists.json. Запись отключена для защиты данных. Проверьте доступ и перезапустите плеер. {err}"
+                    )),
+                    ..Self::default()
+                }
+            }
+        };
+        lib.rev = 1;
+        lib.next_id = lib
+            .lists
+            .iter()
+            .filter_map(|p| p.id.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        if lib.lists.is_empty() {
+            lib.create("Фон", true, "");
+        } else if lib.get(&lib.active).is_none() {
+            lib.active.clone_from(&lib.lists[0].id);
+        }
+        lib
+    }
+
+    fn save(&mut self) {
+        self.rev += 1;
+        self.persist();
+    }
+
+    fn persist(&mut self) {
+        // Never overwrite a library that was inaccessible at startup.
+        if let Some(path) = &self.path {
+            self.save_error = write_json(path, self).err().map(|err| {
+                crate::log(format!("playlists.json: {err}"));
+                format!("Изменения плейлистов остались в памяти. Проверьте доступ к playlists.json и повторите сохранение до выхода. {err}")
+            });
+        }
+    }
+
+    pub fn save_error(&self) -> Option<&str> {
+        self.save_error.as_deref()
+    }
+
+    pub fn can_retry(&self) -> bool {
+        self.save_error.is_some() && self.path.is_some()
+    }
+
+    pub fn retry_save(&mut self) {
+        if self.can_retry() {
+            self.persist();
+        }
+    }
+
+    pub fn get(&self, pid: &str) -> Option<&Playlist> {
+        self.lists.iter().find(|p| p.id == pid)
+    }
+
+    fn get_mut(&mut self, pid: &str) -> Option<&mut Playlist> {
+        self.lists.iter_mut().find(|p| p.id == pid)
+    }
+
+    pub fn create(&mut self, name: &str, select: bool, source: &str) -> String {
+        let id = self.next_id.to_string();
+        self.next_id += 1;
+        let name = name.trim();
+        self.lists.push(Playlist {
+            id: id.clone(),
+            name: if name.is_empty() {
+                "Плейлист".into()
+            } else {
+                name.chars().take(60).collect()
+            },
+            pos: 0,
+            source: source.into(),
+            tracks: Vec::new(),
+        });
+        if select {
+            self.active.clone_from(&id);
+        }
+        self.save();
+        id
+    }
+
+    pub fn collection(&mut self, pid: &str, name: &str, source: &str) -> Option<String> {
+        let p = self.get_mut(pid)?;
+        if !p.tracks.is_empty() {
+            return Some(self.create(name, false, source));
+        }
+        p.source = source.into();
+        if !name.trim().is_empty() {
+            p.name = name.trim().chars().take(60).collect();
+        }
+        self.save();
+        Some(pid.to_string())
+    }
+
+    pub fn rename(&mut self, pid: &str, name: &str) {
+        if let Some(p) = self.get_mut(pid).filter(|_| !name.trim().is_empty()) {
+            p.name = name.trim().chars().take(60).collect();
+            self.save();
+        }
+    }
+
+    pub fn delete(&mut self, pid: &str) {
+        if self.lists.len() > 1 && self.get(pid).is_some() {
+            self.lists.retain(|p| p.id != pid);
+            if self.active == pid {
+                self.active.clone_from(&self.lists[0].id);
+            }
+            self.save();
+        }
+    }
+
+    pub fn select(&mut self, pid: &str) {
+        if self.active != pid && self.get(pid).is_some() {
+            self.active = pid.to_owned();
+            self.save();
+        }
+    }
+
+    pub fn find(&self, pid: &str, url: &str) -> Option<usize> {
+        let tracks = &self.get(pid)?.tracks;
+        // Most playback requests use the exact saved URL. Avoid reparsing the
+        // entire playlist on every panel and widget poll.
+        tracks.iter().position(|t| t["url"] == url).or_else(|| {
+            let key = url_key(url);
+            tracks
+                .iter()
+                .position(|t| t["url"].as_str().is_some_and(|u| url_key(u) == key))
+        })
+    }
+
+    pub fn add(&mut self, pid: &str, tracks: Vec<Value>) -> usize {
+        let Some(p) = self.get_mut(pid) else { return 0 };
+        let mut have: HashSet<_> = p
+            .tracks
+            .iter()
+            .filter_map(|t| t["url"].as_str())
+            .map(url_key)
+            .collect();
+        let old_len = p.tracks.len();
+        p.tracks.extend(tracks.into_iter().filter(|t| {
+            t["url"]
+                .as_str()
+                .is_some_and(|u| !u.is_empty() && have.insert(url_key(u)))
+        }));
+        let added = p.tracks.len() - old_len;
+        if added > 0 {
+            self.save();
+        }
+        added
+    }
+
+    pub fn update_tracks(&mut self, pid: &str, found: HashMap<String, Value>) {
+        let Some(p) = self.get_mut(pid) else { return };
+        let mut changed = false;
+        for t in &mut p.tracks {
+            if let Some(meta) = t["url"].as_str().and_then(|u| found.get(u)) {
+                for k in ["title", "artist", "thumbnail", "duration"] {
+                    if meta[k].as_str().is_some_and(|x| !x.is_empty())
+                        || meta[k].as_f64().is_some_and(|x| x > 0.)
+                    {
+                        t[k] = meta[k].clone();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.save();
+        }
+    }
+
+    pub fn remove(&mut self, pid: &str, url: &str) {
+        if let Some(i) = self.find(pid, url) {
+            let p = self.get_mut(pid).unwrap();
+            p.tracks.remove(i);
+            if i < p.pos {
+                p.pos -= 1;
+            }
+            self.save();
+        }
+    }
+
+    pub fn move_track(&mut self, pid: &str, from: usize, to: usize, playing_url: &str) {
+        let Some(p) = self.get_mut(pid) else { return };
+        let n = p.tracks.len();
+        if from == to || from >= n || to >= n {
+            return;
+        }
+        let next = p.tracks[p.pos % n]["url"].clone();
+        let item = p.tracks.remove(from);
+        p.tracks.insert(to, item);
+        // Follow the playing track in the new order, otherwise preserve the previous next item.
+        p.pos = p
+            .tracks
+            .iter()
+            .position(|t| t["url"] == playing_url)
+            .map(|i| i + 1)
+            .or_else(|| p.tracks.iter().position(|t| t["url"] == next))
+            .unwrap_or(0);
+        self.save();
+    }
+
+    pub fn shuffle(&mut self, pid: &str) {
+        if let Some(p) = self.get_mut(pid) {
+            p.tracks.shuffle(&mut rand::rng());
+            p.pos = 0;
+            self.save();
+        }
+    }
+
+    pub fn peek(&self) -> Option<(&Playlist, usize)> {
+        let p = self.get(&self.active)?;
+        Some((p, p.pos.checked_rem(p.tracks.len())?))
+    }
+
+    pub fn set_pos(&mut self, pid: &str, pos: usize) {
+        if let Some(p) = self.get_mut(pid).filter(|p| p.pos != pos) {
+            p.pos = pos;
+            self.save();
+        }
+    }
+
+    pub fn like_target(&self) -> Option<&Playlist> {
+        self.lists
+            .iter()
+            .filter(|p| p.source.is_empty())
+            .min_by_key(|p| (p.id != self.active, p.id != self.liked))
+    }
+
+    pub fn liked(&self, url: &str) -> bool {
+        self.like_target()
+            .and_then(|p| self.find(&p.id, url))
+            .is_some()
+    }
+
+    pub fn keep(&mut self, track: &Value, name: &str) -> Value {
+        let Some(url) = track["url"].as_str().filter(|u| !u.is_empty()) else {
+            return json!({});
+        };
+        let pid = if let Some(p) = self.like_target() {
+            let pid = p.id.clone();
+            if self.find(&pid, url).is_some() {
+                let result = json!({"removed": p.name});
+                self.remove(&pid, url);
+                return result;
+            }
+            pid
+        } else if name.trim().is_empty() {
+            return json!({"need_playlist":true});
+        } else {
+            self.create(name, false, "")
+        };
+        self.liked.clone_from(&pid);
+        let mut item = json!({"url":url,"duration":track["duration"].as_f64().unwrap_or_default()});
+        for k in ["title", "artist", "thumbnail"] {
+            item[k] = json!(track[k].as_str().unwrap_or_default());
+        }
+        self.add(&pid, vec![item]);
+        json!({"added":self.get(&pid).unwrap().name})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn normalize_youtube_and_check_whole_words_in_russian() {
+        for u in [
+            "https://youtu.be/dQw4w9WgXcQ?t=5",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=MIX",
+            "youtube.com/watch?feature=b&v=dQw4w9WgXcQ",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+        ] {
+            assert_eq!(url_key(u), "yt:dQw4w9WgXcQ");
+        }
+        assert_eq!(
+            url_key("https://rutube.ru/video/abc/"),
+            url_key("rutube.ru/video/abc")
+        );
+        let s = json!({"blacklist":["мат*","ёж","https://youtu.be/dQw4w9WgXcQ"]});
+        assert!(banned(&s, &json!({"title":"Про МАТЕРИАЛЬНОЕ"})).is_some());
+        assert!(banned(&s, &json!({"artist":"Еж и молния"})).is_some());
+        assert!(banned(&s, &json!({"artist":"ежи"})).is_none());
+        assert!(
+            banned(
+                &s,
+                &json!({"url":"https://youtube.com/watch?v=dQw4w9WgXcQ"})
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn query_and_port_identify_tracks_but_referrals_do_not() {
+        let a = "https://example.test:8080/music?track=101&album=A%26B";
+        let referral =
+            "example.test:8080/music/?utm_source=app&album=A%26B&ref=x&track=101&fbclid=z";
+        let b = "https://example.test:8080/music?track=202&album=A%26B";
+        let another_port = "https://example.test:8000/music?track=101&album=A%26B";
+        let another_host = "https://other.test:8080/music?track=101&album=A%26B";
+        assert_eq!(url_key(a), url_key(referral));
+        assert_ne!(
+            url_key("x/music?part=1&part=2"),
+            url_key("x/music?part=2&part=1")
+        );
+        assert_ne!(url_key("x/music?track=a%26b"), url_key("x/music?track=a&b"));
+        let dir = tempdir().unwrap();
+        let mut lib = Library::load(dir.path());
+        let pid = lib.active.clone();
+        let tracks = [a, referral, b, another_port, another_host]
+            .into_iter()
+            .map(|url| json!({"url":url}))
+            .collect();
+        assert_eq!(lib.add(&pid, tracks), 4);
+        assert_eq!(lib.find(&pid, referral), Some(0));
+        assert_eq!(lib.find(&pid, b), Some(1));
+        let bl = Blacklist::new(&json!({"blacklist":[a]}));
+        assert!(bl.reason(&json!({"url":referral})).is_some());
+        for url in [b, another_port, another_host] {
+            assert!(bl.reason(&json!({"url":url})).is_none());
+        }
+    }
+
+    #[test]
+    fn settings_preserve_existing_fields_and_upgrade_title_mode() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        assert_eq!(settings(dir.path())["widget_mode"], "cover");
+        assert!(path.exists());
+        write_json(
+            &path,
+            &json!({"client_id":"  app  ","widget_mode":"title","custom":17}),
+        )
+        .unwrap();
+        let s = settings(dir.path());
+        assert_eq!(s["client_id"], "app");
+        assert_eq!(s["custom"], 17);
+        assert_eq!(s["widget_mode"], "cover");
+        assert_eq!(s["music_max_minutes"], 10);
+        let long = format!("  {}  ", "ф".repeat(120));
+        assert_eq!(normalize_client_id(&long), "ф".repeat(100));
+    }
+
+    #[test]
+    fn invalid_playlist_is_backed_up_before_initializing_defaults() {
+        let dir = tempdir().unwrap();
+        let broken = br#"{"lists":[{"id":"42","tracks": ["#;
+        fs::write(dir.path().join("playlists.json"), broken).unwrap();
+        let lib = Library::load(dir.path());
+        assert!(lib.peek().is_none());
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .find(|path| path.extension().is_some_and(|ext| ext == "bak"))
+            .unwrap();
+        assert_eq!(fs::read(backup).unwrap(), broken);
+    }
+
+    #[test]
+    fn library_tracks_the_next_item_through_edits_and_restarts() {
+        let dir = tempdir().unwrap();
+        let mut lib = Library::load(dir.path());
+        let pid = lib.active.clone();
+        let mut tracks: Vec<_> = (0..5)
+            .map(|i| json!({"url":format!("https://x/{i}")}))
+            .collect();
+        tracks.push(json!({"url":"https://x/1/?ref=x"}));
+        assert_eq!(lib.add(&pid, tracks), 5);
+        lib.set_pos(&pid, 2);
+        lib.move_track(&pid, 4, 2, "https://x/1");
+        assert_eq!(lib.peek().unwrap().1, 2);
+        lib.move_track(&pid, 0, 4, "");
+        lib.remove(&pid, "https://x/1");
+        let mut lib = Library::load(dir.path());
+        let (p, i) = lib.peek().unwrap();
+        assert_eq!(p.tracks[i]["url"], "https://x/4");
+        assert_eq!(p.tracks.len(), 4);
+        lib.set_pos(&pid, 4);
+        assert_eq!(lib.peek().unwrap().1, 0);
+        lib.delete(&pid);
+        assert_eq!(lib.lists.len(), 1);
+    }
+
+    #[test]
+    fn collection_and_background_metadata_do_not_replace_personal_playlist() {
+        let dir = tempdir().unwrap();
+        let mut lib = Library::load(dir.path());
+        let own = lib.active.clone();
+        let t = json!({"url":"https://x/song","title":"song","artist":"A"});
+        lib.add(&own, vec![t.clone()]);
+        let mix = lib.collection(&own, "Микс", "https://x/list").unwrap();
+        assert_ne!(own, mix);
+        assert_eq!(lib.active, own);
+        lib.add(&mix, vec![t.clone()]);
+        lib.update_tracks(
+            &mix,
+            HashMap::from([(
+                "https://x/song".to_string(),
+                json!({"title":"Песня","artist":"","duration":4.}),
+            )]),
+        );
+        lib.select(&mix);
+        let (p, i) = lib.peek().unwrap();
+        assert_eq!(p.tracks[i]["title"], "Песня");
+        assert_eq!(p.tracks[i]["artist"], "A");
+        assert!(lib.liked("https://x/song"));
+        lib.delete(&own);
+        assert_eq!(lib.keep(&t, "")["need_playlist"], true);
+        assert_eq!(lib.keep(&t, "Мой")["added"], "Мой");
+        assert_eq!(lib.active, mix);
+        assert_eq!(lib.keep(&t, "")["removed"], "Мой");
+    }
+}

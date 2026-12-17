@@ -1,0 +1,383 @@
+use super::*;
+use crate::{App, music::Stream};
+use tokio::time::timeout;
+
+fn track(n: u8) -> Value {
+    json!({"title":format!("Song {n}"),"url":format!("https://example.com/song/{n}"),"duration":180})
+}
+
+fn enqueue(e: &mut Engine, n: u8) -> u64 {
+    let item = e.entry(Origin::Order(n.to_string()), track(n), "viewer".into());
+    let id = item.id;
+    e.orders.push_back(item);
+    id
+}
+
+#[test]
+fn failed_reconnect_keeps_order_position_and_next_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut answers) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let first = enqueue(&mut e, 1);
+    let next = enqueue(&mut e, 2);
+    e.take_next();
+    e.position = 45.25;
+    assert!(e.retry(0, "reset"));
+    assert!(e.retry(1, "timeout"));
+    assert!(!e.retry(2, "offline"));
+    assert_eq!(e.snapshot()["now"]["eid"], first);
+    assert_eq!(e.snapshot()["queue"][0]["eid"], next);
+    assert_eq!(e.elapsed(), 45.25);
+    assert!(e.paused);
+    assert!(answers.try_recv().is_err());
+    assert!(e.log.is_empty());
+    e.command(&json!({"cmd":"pause"}));
+    assert!(!e.paused);
+    assert_eq!(e.elapsed(), 45.25);
+    e.finish(true);
+    assert_eq!(answers.try_recv().unwrap(), ("1".into(), true));
+    e.take_next();
+    assert_eq!(e.snapshot()["now"]["eid"], next);
+    assert_eq!(e.elapsed(), 0.);
+}
+
+#[test]
+fn explicit_skip_remove_and_history_answer_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut answers) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    enqueue(&mut e, 1);
+    enqueue(&mut e, 2);
+    let id = enqueue(&mut e, 3);
+    e.take_next();
+    e.command(&json!({"cmd":"remove","eid":id}));
+    e.command(&json!({"cmd":"remove","eid":id}));
+    assert_eq!(answers.try_recv().unwrap(), ("3".into(), false));
+    e.current.as_mut().unwrap().heard = 29.;
+    e.command(&json!({"cmd":"seek","t":60}));
+    e.command(&json!({"cmd":"skip"}));
+    assert_eq!(answers.try_recv().unwrap(), ("1".into(), false));
+    e.take_next();
+    e.current.as_mut().unwrap().heard = 30.;
+    e.command(&json!({"cmd":"seek","t":0}));
+    e.command(&json!({"cmd":"skip"}));
+    assert_eq!(answers.try_recv().unwrap(), ("2".into(), true));
+    e.back();
+    e.finish(true);
+    assert!(answers.try_recv().is_err());
+    assert!(e.log.iter().all(|v| v["status"] == "pending"));
+    let reboot = App::new(dir.path()).0;
+    let mut restarted = reboot.inner.lock();
+    assert_eq!(
+        restarted.pending_answers(),
+        [("3".into(), false), ("1".into(), false), ("2".into(), true)]
+    );
+    restarted.confirm_order("1", false);
+    restarted.confirm_order("2", true);
+    restarted.confirm_order("3", false);
+    restarted.confirm_order("2", false);
+    assert!(restarted.pending_answers().is_empty());
+    let items = App::new(dir.path()).0.inner.lock().history()["items"].clone();
+    assert_eq!(items.as_array().unwrap().len(), 3);
+    assert_eq!(items[0]["status"], "played");
+    assert_eq!(items[1]["status"], "refund");
+}
+
+#[test]
+fn seeking_without_audio_does_not_spend_points_and_logout_drains_orders() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    for i in 1..=3 {
+        enqueue(&mut e, i);
+    }
+    e.take_next();
+    e.command(&json!({"cmd":"seek","t":60}));
+    e.command(&json!({"cmd":"skip"}));
+    assert_eq!(replies.try_recv().unwrap(), ("1".into(), false));
+    e.take_next();
+    e.cancel_orders();
+    assert!(e.current.is_none() && e.orders.is_empty());
+    assert!(replies.try_recv().is_err());
+    assert_eq!(e.pending_answers().len(), 3);
+    e.confirm_order("1", true);
+    assert_eq!(e.log[0]["status"], "played");
+    assert_eq!(e.pending_answers().len(), 2);
+}
+
+#[test]
+fn pending_decision_survives_history_rotation() {
+    let mut log = VecDeque::from([json!({"oid":"unconfirmed","status":"pending"})]);
+    log.extend((0..201).map(|id| json!({"id":id,"status":"played"})));
+    Engine::trim_history(&mut log);
+    assert_eq!(log.len(), 201);
+    assert_eq!(log[0]["oid"], "unconfirmed");
+    assert_eq!(log[1]["id"], 1);
+}
+
+#[test]
+fn playlist_commands_follow_the_url_after_a_drag() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, vec![track(1), track(2), track(3)]);
+    e.command(&json!({"cmd":"pl_move","url":track(1)["url"],"from":1,"to":2}));
+    assert_eq!(e.lib.get(&pid).unwrap().tracks[2], track(1));
+    e.command(&json!({"cmd":"pl_play","url":track(1)["url"],"index":0}));
+    assert_eq!(e.snapshot()["now"]["title"], "Song 1");
+    assert_eq!(e.snapshot()["now"]["liked"], true);
+    e.command(&json!({"cmd":"like"}));
+    assert_eq!(e.snapshot()["now"]["liked"], false);
+    e.command(&json!({"cmd":"like"}));
+    assert_eq!(e.snapshot()["now"]["liked"], true);
+    let err = e
+        .command(&json!({"cmd":"pl_play","url":track(4)["url"],"index":1}))
+        .unwrap();
+    assert!(err["error"].is_string());
+    assert_eq!(e.snapshot()["now"]["title"], "Song 1");
+}
+
+#[test]
+fn interrupted_playlist_resumes_and_controls_invalidate_decoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, vec![track(1), track(2)]);
+    e.take_next();
+    let old = e.generation;
+    e.position = 40.;
+    let order = enqueue(&mut e, 3);
+    e.command(&json!({"cmd":"play_now","eid":order}));
+    assert_ne!(old, e.generation);
+    assert_eq!(e.elapsed(), 0.);
+    assert_eq!(e.snapshot()["now"]["playing"], false);
+    assert!(e.levels().is_empty());
+    e.finish(true);
+    e.take_next();
+    assert_eq!(e.snapshot()["now"]["title"], "Song 1");
+    assert_eq!(e.elapsed(), 39.);
+    e.command(&json!({"cmd":"pause"}));
+    e.command(&json!({"cmd":"seek","t":500}));
+    assert_eq!(e.elapsed(), 179.5);
+    e.command(&json!({"cmd":"pause"}));
+    e.command(&json!({"cmd":"back"}));
+    assert_eq!(e.elapsed(), 0.);
+    e.command(&json!({"cmd":"skip"}));
+    e.take_next();
+    assert_eq!(e.snapshot()["now"]["title"], "Song 2");
+    e.command(&json!({"cmd":"back"}));
+    assert_eq!(e.snapshot()["now"]["kind"], "replay");
+    assert_eq!(e.snapshot()["now"]["title"], "Song 1");
+}
+
+#[test]
+fn playlist_stops_after_three_unavailable_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, vec![track(1), track(2), track(3)]);
+    for n in 1..=3 {
+        e.take_next();
+        assert_eq!(e.snapshot()["now"]["title"], track(n)["title"]);
+        e.failed("offline");
+    }
+    assert!(e.paused);
+    assert!(e.current.is_none());
+}
+
+// Regular WAV with valid headers and silent samples. The initial CDN response
+// ends cleanly at 0.75 s even though the catalog specifies 3 s.
+fn wav(frames: u32) -> Vec<u8> {
+    let bytes = frames * 4;
+    let mut v = b"RIFF".to_vec();
+    v.extend((36 + bytes).to_le_bytes());
+    v.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    v.extend(44100u32.to_le_bytes());
+    v.extend(176400u32.to_le_bytes());
+    v.extend(b"\x04\0\x10\0data");
+    v.extend(bytes.to_le_bytes());
+    v.resize(v.len() + bytes as usize, 0);
+    v
+}
+
+async fn full(headers: axum::http::HeaderMap) -> axum::response::Response {
+    use axum::http::header;
+    let data = wav(44100 * 3);
+    let mut response = axum::response::Response::builder()
+        .header(header::CONTENT_TYPE, "audio/wav")
+        .header(header::ACCEPT_RANGES, "bytes");
+    let offset = headers.get(header::RANGE).and_then(|v| {
+        v.to_str()
+            .ok()?
+            .strip_prefix("bytes=")?
+            .split('-')
+            .next()?
+            .parse::<usize>()
+            .ok()
+    });
+    if let Some(start) = offset {
+        response = response.status(206).header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{}/{}", data.len() - 1, data.len()),
+        );
+    }
+    response
+        .body(data[offset.unwrap_or_default()..].to_vec().into())
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "Requires FFmpeg and an audio output. Uses a private loopback server and muted audio."]
+async fn cached_order_survives_offline_catalog_and_missing_cable() {
+    use axum::{Router, routing::get};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/audio.wav", listener.local_addr().unwrap());
+    let routes = Router::new().route(
+        "/audio.wav",
+        get(async || {
+            let mut bytes = wav(44100);
+            for (i, pair) in bytes[44..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let val = (3000. * (i as f64 * std::f64::consts::TAU * 440. / 44100.).sin()) as i16;
+                pair[..2].copy_from_slice(&val.to_le_bytes());
+                pair[2..].copy_from_slice(&val.to_le_bytes());
+            }
+            ([("content-type", "audio/wav")], bytes)
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let meta = json!({"url":url,"title":"Offline copy","duration":1.});
+    let track = Arc::new(Track {
+        meta: meta.clone(),
+        audio: Stream {
+            url: url.clone(),
+            headers: String::new(),
+        },
+        site: "localhost".into(),
+        video: None,
+        proxy: String::new(),
+    });
+    let cache = app.inner.lock().cache.clone();
+    let key = url_key(&url);
+    cache.fetch(key.clone(), track.clone(), 1., false);
+    timeout(Duration::from_secs(8), async {
+        while cache.file(&key).is_none() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    server.abort();
+    let _ = server.await;
+    let generation = {
+        let mut e = app.inner.lock();
+        e.s["device_stream"] = json!("__missing_stream_device_for_test__");
+        e.s["volume_self"] = json!(0.);
+        e.s["normalize"] = json!(false);
+        let order = e.entry(Origin::Order("offline".into()), meta, "tester".into());
+        assert!(order.ready.get().is_none());
+        e.select_entry(order, 0.);
+        e.generation
+    };
+    play_current(&app.inner, generation).await;
+    let generation = {
+        let mut e = app.inner.lock();
+        assert!(e.paused);
+        assert_eq!(e.session, 1);
+        assert_eq!(e.current.as_ref().unwrap().heard, 0.);
+        assert!(replies.try_recv().is_err());
+        assert!(cache.file(&key).is_some());
+        e.s["device_stream"] = json!("");
+        e.command(&json!({"cmd":"pause"}));
+        e.generation
+    };
+    play_current(&app.inner, generation).await;
+    assert_eq!(replies.try_recv().unwrap(), ("offline".into(), true));
+    assert!(!dir.path().join("loudness.json").exists());
+    cache.fetch(key.clone(), track, 1., true);
+    timeout(Duration::from_secs(8), async {
+        while cache.gain(&key) == 0. {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(dir.path().join("loudness.json").exists());
+}
+
+#[tokio::test]
+#[ignore = "Requires yt-dlp, FFmpeg and an audio output. Only silence is rendered."]
+async fn real_decoder_recovers_short_stream_without_finishing_early() {
+    check_recovery(3.).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires yt-dlp, FFmpeg and an audio output. Only silence is rendered."]
+async fn real_decoder_recovers_without_catalogue_duration() {
+    check_recovery(0.).await;
+}
+
+async fn check_recovery(duration: f64) {
+    use axum::{Router, routing::get};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let routes = Router::new().route("/full.wav", get(full)).route(
+        "/short.wav",
+        get(async || ([("content-type", "audio/wav")], wav(33075))),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let (id, generation, key) = {
+        let mut engine = app.inner.lock();
+        engine.s["volume_self"] = json!(0.);
+        let meta = json!({"title":"Test","duration":duration,"url":format!("{base}/full.wav")});
+        let item = engine.entry(Origin::Order("oid".into()), meta.clone(), "tester".into());
+        let track = Track {
+            meta,
+            site: "localhost".into(),
+            audio: Stream {
+                url: format!("{base}/short.wav"),
+                headers: String::new(),
+            },
+            proxy: String::new(),
+            video: None,
+        };
+        assert!(item.ready.set(Arc::new(track)).is_ok());
+        let (id, key) = (item.id, item.key());
+        engine.select_entry(item, 0.);
+        (id, engine.generation, key)
+    };
+    let run = tokio::spawn(super::run(app.inner.clone()));
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let state = app.inner.lock().snapshot();
+            assert_eq!(state["now"]["eid"], id);
+            assert!(replies.try_recv().is_err());
+            if state["now"]["session"] == 2 && state["now"]["playing"] == true {
+                let engine = app.inner.lock();
+                assert_eq!(engine.generation, generation);
+                assert!((engine.position - 0.75).abs() < 0.001);
+                break;
+            }
+            assert_ne!(state["paused"], true, "{state}");
+            sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let result = timeout(Duration::from_secs(6), replies.recv())
+        .await
+        .unwrap();
+    assert_eq!(result, Some(("oid".into(), true)));
+    let e = app.inner.lock();
+    assert_eq!(e.session, 2);
+    assert_eq!(e.log.len(), 1);
+    assert!(e.cache.file(&key).is_some());
+    run.abort();
+    server.abort();
+}

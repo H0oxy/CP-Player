@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>CP Плеер — виджет</title>
+<!-- Играющий трек для OBS Browser Source (500×170, с клипом 500×440) в стиле «островка» iOS.
+     Новый трек — островок раскрывается вместе с первым звуком, через заданное на панели время сворачивается
+     в компактную капсулу; тишина или долгая пауза — сжимается и исчезает. Новый заказ — островок на 1,8 с
+     показывает «добавлен трек». Волна — по настоящему звуку (/api/levels).
+     Вид (обложка / клип / скрыт) — кнопками на панели. Опросы редкие, кадры не перерисовываются зря: OBS не греет ПК. -->
+<style>
+  :root{--tint:#b59cff;--rgb:181,156,255;--spring:cubic-bezier(.3,1.32,.48,1);--ease:cubic-bezier(.4,0,.2,1)}
+  html,body{margin:0;background:transparent;overflow:hidden;font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;color:#fff}
+  #stage{display:flex;justify-content:center;padding-top:10px}
+
+  /* --- сам островок: чёрная капсула, форма меняется пружиной --- */
+  #island{position:relative;overflow:hidden;background:#000;box-sizing:border-box;
+    width:120px;height:36px;border-radius:18px;opacity:0;transform:scale(.6);filter:blur(4px);
+    box-shadow:0 0 0 1px rgba(255,255,255,.07),0 10px 30px rgba(0,0,0,.45);
+    transition:width .62s var(--spring),height .62s var(--spring),border-radius .62s var(--spring),
+               opacity .35s var(--ease),transform .55s var(--spring),filter .35s var(--ease)}
+  #island[data-state="pill"]{opacity:1;transform:none;filter:none}
+  #island[data-state="compact"]{width:340px;height:52px;border-radius:26px;opacity:1;transform:none;filter:none}
+  #island[data-state="notice"]{width:430px;height:80px;border-radius:40px;opacity:1;transform:none;filter:none}
+  #island[data-state="expanded"]{width:480px;height:148px;border-radius:44px;opacity:1;transform:none;filter:none}
+  #island[data-state="clip"]{width:480px;height:418px;border-radius:40px;opacity:1;transform:none;filter:none}
+  #island[data-state="hidden"]{transition-duration:.45s,.45s,.45s,.3s,.45s,.3s}
+
+  /* содержимое проявляется, когда форма почти готова, и гаснет раньше неё */
+  .layer{position:absolute;inset:0;opacity:0;filter:blur(6px);transform:scale(.96);pointer-events:none;
+    transition:opacity .22s var(--ease),filter .22s var(--ease),transform .3s var(--ease)}
+  #island[data-state="compact"] .compact,
+  #island[data-state="notice"] .notice,
+  #island[data-state="expanded"] .expanded,
+  #island[data-state="clip"] .expanded{opacity:1;filter:none;transform:none;
+    transition:opacity .4s var(--ease) .2s,filter .4s var(--ease) .2s,transform .5s var(--spring) .15s}
+
+  /* подложка — размытая обложка: цвета обложки растекаются по всему островку */
+  .glow{position:absolute;inset:-40px;background-size:cover;background-position:center;pointer-events:none;
+    filter:blur(30px) saturate(1.6) brightness(.78);opacity:0;transition:opacity .7s var(--ease) .1s}  /* светлая обложка не должна съесть белый текст */
+  #island[data-state="compact"] .glow,#island[data-state="notice"] .glow{opacity:.38}
+  #island[data-state="expanded"] .glow,#island[data-state="clip"] .glow{opacity:.45}
+
+  /* --- компактный вид --- */
+  .compact{display:flex;align-items:center;gap:10px;padding:0 14px 0 10px}
+  .c-cover{width:32px;height:32px;border-radius:9px;object-fit:cover;flex:none;background:#1c1c1e}
+  .compact .mq{flex:1;font-size:14.5px;font-weight:600;letter-spacing:.1px}
+
+  /* --- «добавлен трек»: новый заказ --- */
+  .notice{display:flex;align-items:center;gap:12px;padding:0 22px 0 14px}
+  .n-cover{width:52px;height:52px;border-radius:13px;object-fit:cover;flex:none;background:#1c1c1e}
+  .n-info{min-width:0;flex:1}
+  .n-label{display:flex;align-items:center;gap:5px;font:700 11.5px "Segoe UI Variable Text","Segoe UI",sans-serif;
+    letter-spacing:.4px;text-transform:uppercase;color:var(--n-tint,var(--tint))}
+  .n-label svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round}
+  .notice .mq{font-size:16px;font-weight:600;margin-top:1px}
+  .n-sub{font:500 13px "Segoe UI Variable Text","Segoe UI",sans-serif;color:rgba(235,235,245,.6);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .n-sub b{color:var(--n-tint,var(--tint));font-weight:600}
+  .n-nothumb .n-cover{display:none}
+  .n-nothumb .notice .note{display:grid;width:52px;height:52px;border-radius:13px}
+
+  /* --- раскрытый вид --- */
+  .expanded{padding:18px 22px 0 18px}
+  .clipbox{display:none;width:100%;aspect-ratio:16/9;border-radius:26px;overflow:hidden;margin-bottom:14px;
+    background:#0b0b0c center/cover no-repeat}
+  .clipbox video{width:100%;height:100%;object-fit:cover;display:block}  /* пока клип грузится — видна обложка */
+  #island[data-state="clip"] .clipbox{display:block}
+  #island[data-state="clip"] .expanded{padding-top:12px;padding-left:12px;padding-right:12px}
+  #island[data-state="clip"] .row,#island[data-state="clip"] .prog{padding-left:6px;padding-right:10px}
+  .row{display:flex;align-items:center;gap:14px}
+  .e-cover{width:72px;height:72px;border-radius:16px;object-fit:cover;flex:none;background:#1c1c1e;
+    box-shadow:0 6px 18px rgba(0,0,0,.5)}
+  .e-info{min-width:0;flex:1}
+  .expanded .mq{font-size:19px;font-weight:600;line-height:1.25}
+  .e-sub{font:500 14px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;color:rgba(235,235,245,.6);margin-top:3px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .e-sub b{color:var(--tint);font-weight:600}
+  .prog{display:flex;align-items:center;gap:10px;margin-top:14px;font:600 12px "Segoe UI Variable Text","Segoe UI",sans-serif;
+    color:rgba(235,235,245,.55);font-variant-numeric:tabular-nums}
+  .track{flex:1;height:5px;border-radius:3px;background:rgba(255,255,255,.18);overflow:hidden}
+  .track i{display:block;height:100%;width:0;border-radius:3px;transition:width .25s linear;  /* шаг 4 раза в секунду, плавно */
+    background:linear-gradient(90deg,rgba(var(--rgb),.95),rgba(255,255,255,.95))}
+  .prog span{width:38px}.prog span:last-child{text-align:right}
+
+  /* у трека нет обложки — на её месте значок в цвет трека */
+  .note{display:none;place-items:center;flex:none;border-radius:9px;background:rgba(var(--rgb),.2);color:var(--tint)}
+  .note svg{width:55%;height:55%;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+  .nothumb .c-cover,.nothumb .e-cover{display:none}
+  .nothumb .compact .note,.nothumb .expanded .note{display:grid}
+  .compact .note{width:32px;height:32px}
+  .expanded .note{width:56px;height:56px;border-radius:14px}
+
+  /* --- бегущая строка для длинных названий: один проезд до конца и обратно, по расписанию (JS) --- */
+  .mq{min-width:0;overflow:hidden;white-space:nowrap;
+    -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 18px),transparent)}
+  .mq span{display:inline-block}
+  .mq.run span{animation:mq var(--t,10s) ease-in-out 1}
+  .mq:not(.long){-webkit-mask-image:none}
+  @keyframes mq{0%,8%{transform:translateX(0)}55%,72%{transform:translateX(calc(-1 * var(--d)))}100%{transform:translateX(0)}}
+
+  /* --- волна в цвет обложки --- */
+  .bars{display:flex;align-items:center;gap:3px;height:20px;flex:none}
+  .bars i{width:3.5px;height:100%;border-radius:2px;
+    background:linear-gradient(180deg,rgba(255,255,255,.9),var(--tint) 45%,rgba(var(--rgb),.75));transform:scaleY(.25);transform-origin:center;
+    animation:wave 1s ease-in-out infinite;transition:background .6s}
+  .bars i:nth-child(1){animation-duration:.9s}
+  .bars i:nth-child(2){animation-duration:.7s;animation-delay:-.3s}
+  .bars i:nth-child(3){animation-duration:1.05s;animation-delay:-.5s}
+  .bars i:nth-child(4){animation-duration:.8s;animation-delay:-.15s}
+  .bars i:nth-child(5){animation-duration:.95s;animation-delay:-.6s}
+  .still .bars i{animation:none;transform:scaleY(.18)}
+  /* уровни звука пришли — столбики идут за музыкой, а не по кругу */
+  .live:not(.still) .bars i{animation:none;transition:transform .09s linear}
+  .expanded .bars{height:26px;align-self:flex-start;margin-top:6px}
+  @keyframes wave{0%,100%{transform:scaleY(.25)}50%{transform:scaleY(1)}}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style></head><body>
+<div id="stage">
+  <div id="island" data-state="hidden">
+    <div class="glow" id="glow"></div>
+    <div class="layer compact">
+      <img class="c-cover" alt=""><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
+      <div class="mq"><span class="t"></span></div>
+      <div class="bars"><i></i><i></i><i></i><i></i><i></i></div>
+    </div>
+    <div class="layer notice">
+      <img class="n-cover" id="n-cover" alt=""><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
+      <div class="n-info">
+        <div class="n-label"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Добавлен трек</div>
+        <div class="mq"><span id="n-title"></span></div>
+        <div class="n-sub" id="n-sub"></div>
+      </div>
+    </div>
+    <div class="layer expanded">
+      <div class="clipbox" id="clipbox"><video id="video" muted autoplay playsinline></video></div>
+      <div class="row">
+        <img class="e-cover" alt=""><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
+        <div class="e-info">
+          <div class="mq"><span class="t"></span></div>
+          <div class="e-sub" id="sub"></div>
+        </div>
+        <div class="bars"><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="prog"><span id="el">0:00</span><div class="track"><i id="fill"></i></div><span id="left"></span></div>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const I = $("island"), V = $("video");
+const fmt = s => (s = Math.max(0, Math.floor(s)), `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
+const PAUSE_HIDE_MS = 15000; // пауза дольше — островок прячется, чтобы не мешал
+const NOTICE_MS = 1800;      // «добавлен трек» — столько островок показывает новый заказ
+let state = "hidden", want = "hide", mode = null, eid = null, clipKey = null, expandUntil = 0, noticeUntil = 0, lastAdded;
+let booted = false;  // виджет только что открыт (OBS перезагрузил источник): трек уже шёл — сразу капсула
+let hideTimer = 0, pauseTimer = 0, base = 0, at = 0, dur = 0, moving = false;
+
+/* --- форма островка ---------------------------------------------------------------------------------- */
+function setState(s) {
+  clearTimeout(hideTimer); hideTimer = 0;
+  if (s === state) return;
+  if (state === "hidden" && s !== "pill") {  // из ничего — сначала маленькая капсула, потом рост
+    state = "pill"; I.dataset.state = "pill";
+    requestAnimationFrame(() => requestAnimationFrame(render));
+    return;
+  }
+  state = s; I.dataset.state = s;
+  if (s === "compact" || s === "expanded" || s === "clip") mqSoon(1500);  // форма устоялась — проехать название
+}
+function hide() {
+  if (state === "hidden" || hideTimer) return;
+  setState("pill");
+  hideTimer = setTimeout(() => { state = "hidden"; I.dataset.state = "hidden"; }, 380);
+}
+function render() {  // want — что нужно по треку; новый заказ ненадолго перекрывает всё
+  if (performance.now() < noticeUntil && mode !== "off") return setState("notice");
+  if (want === "hide") hide(); else setState(want);
+}
+/* --- бегущая строка ------------------------------------------------------------------------------- */
+// Длинное название проезжает один раз до конца и обратно: через 1,5 с после смены формы островка, потом раз в 15 с
+// (у длинных треков — раз в 1/10 длительности). Мерить — в момент проезда по видимой форме: событие конца
+// анимации формы браузер отменяет, если форма снова поменялась на ходу, и мерка оставалась от старой ширины.
+let mqAt = 0;
+const mqPeriod = () => Math.max(15, dur > 0 ? dur / 10 : 15) * 1000;
+function mqSoon(ms) { mqAt = performance.now() + ms; }
+function marquees() {  // разметка: обрезано ли название; без прокрутки
+  document.querySelectorAll(".mq").forEach(m => {
+    if (m.clientWidth) m.classList.toggle("long", m.firstElementChild.scrollWidth > m.clientWidth);
+  });
+}
+function marqueeRun() {
+  const layer = {compact: ".compact", expanded: ".expanded", clip: ".expanded"}[state];
+  if (!layer || performance.now() < mqAt) return;
+  mqAt = performance.now() + mqPeriod();
+  marquees();
+  const m = document.querySelector(layer + " .mq"), span = m.firstElementChild, over = span.scrollWidth - m.clientWidth;
+  if (over <= 0) return;
+  const t = Math.max(5, (over + 24) / 45 * 2 + 2.5);  // ~45 px/с туда и обратно, паузы по краям
+  mqAt += t * 1000;  // пауза считается от конца проезда, а не от начала
+  m.style.setProperty("--d", over + 24 + "px");
+  m.style.setProperty("--t", t + "s");
+  m.classList.remove("run"); void m.offsetWidth;  // перезапуск с начала
+  m.classList.add("run");
+}
+document.addEventListener("animationend", e => { if (e.animationName === "mq") e.target.parentElement.classList.remove("run"); });
+setInterval(marqueeRun, 500);
+
+/* --- цвет и содержимое ----------------------------------------------------------------------------- */
+function setTint(rgb) {
+  const v = rgb.map(Math.round).join(",");
+  document.documentElement.style.setProperty("--rgb", v);
+  document.documentElement.style.setProperty("--tint", `rgb(${v})`);
+}
+function tint(src) {  // цвет волны — самый «живой» цвет обложки, как у iOS
+  setTint([181, 156, 255]);
+  if (!src) return;
+  const img = new Image();
+  img.crossOrigin = "anonymous";  // обложки YouTube и SoundCloud отдаются с CORS; нет — останется фиолетовый
+  img.onload = () => {
+    try {
+      const c = document.createElement("canvas"); c.width = c.height = 16;
+      const x = c.getContext("2d"); x.drawImage(img, 0, 0, 16, 16);
+      const d = x.getImageData(0, 0, 16, 16).data;
+      let r = 0, g = 0, b = 0, w = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+        const k = ((mx - mn) / 255) ** 2 * (mx / 255) + .002;  // насыщенные и яркие пиксели весят больше
+        r += d[i] * k; g += d[i + 1] * k; b += d[i + 2] * k; w += k;
+      }
+      let rgb = [r / w, g / w, b / w];
+      const l = Math.max(...rgb);
+      if (l < 170) rgb = rgb.map(v => v + (255 - v) * (170 - l) / 255);  // тёмный цвет на чёрном не виден — осветлить
+      setTint(rgb);
+    } catch (e) {}
+  };
+  img.src = src;
+}
+const cssUrl = u => `url("${u.replace(/["\\\n]/g, encodeURIComponent)}")`;
+
+function fill(n) {
+  document.querySelectorAll(".t").forEach(t => t.textContent = n.title);
+  const sub = $("sub");
+  sub.textContent = [n.artist, n.kind === "order" ? "" : n.playlist && "«" + n.playlist + "»"].filter(Boolean).join(" · ");
+  if (n.kind === "order") {
+    sub.append(sub.textContent ? " · " : "", "заказал ");
+    const b = document.createElement("b"); b.textContent = n.user; sub.append(b);
+  }
+  I.classList.toggle("nothumb", !n.thumbnail);
+  document.querySelectorAll(".c-cover,.e-cover").forEach(img => {
+    if (n.thumbnail) img.src = n.thumbnail; else img.removeAttribute("src");
+  });
+  $("glow").style.backgroundImage = $("clipbox").style.backgroundImage = n.thumbnail ? cssUrl(n.thumbnail) : "none";
+  tint(n.thumbnail);
+  requestAnimationFrame(marquees);
+}
+
+function notice(a) {  // новый заказ: «Добавлен трек: название, заказал …»
+  $("n-title").textContent = a.title;
+  const sub = $("n-sub");
+  sub.textContent = (a.artist ? a.artist + " · " : "") + "заказал ";
+  const b = document.createElement("b"); b.textContent = a.user; sub.append(b);
+  I.classList.toggle("n-nothumb", !a.thumbnail);
+  if (a.thumbnail) $("n-cover").src = a.thumbnail; else $("n-cover").removeAttribute("src");
+  if (!eid) $("glow").style.backgroundImage = a.thumbnail ? cssUrl(a.thumbnail) : "none";  // тишина — подложка от заказа
+  noticeUntil = performance.now() + NOTICE_MS;
+  render();
+  setTimeout(render, NOTICE_MS + 30);
+  requestAnimationFrame(marquees);
+}
+
+/* --- клип ---------------------------------------------------------------------------------------- */
+const audioNow = () => base + (moving ? (performance.now() - at) / 1000 : 0);
+function stopClip() {  // закрыть соединение: Плеер сразу гасит ffmpeg
+  clipKey = null;
+  if (V.getAttribute("src")) { V.removeAttribute("src"); V.load(); }
+}
+
+/* --- состояние Плеера ------------------------------------------------------------------------------- */
+let instance, polling = false, missed = 0;
+function resetPlayer() {
+  clearTimeout(pauseTimer); pauseTimer = 0;
+  lastAdded = undefined; noticeUntil = 0;
+  eid = null; booted = moving = false;
+  stopClip(); want = "hide";
+}
+
+async function tick() {
+  if (polling) return;
+  polling = true;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
+  let s;
+  try {
+    const response = await fetch("/api/state", {cache: "no-store", signal: controller.signal});
+    if (!response.ok) throw new Error();
+    s = await response.json();
+  } catch {
+    // Разовый сбой не должен мигать в эфире. При потере связи гасим островок штатной анимацией.
+    if (++missed === 3 || controller.signal.aborted) { resetPlayer(); render(); }
+    return;
+  } finally {
+    clearTimeout(timer);
+    polling = false;
+  }
+  missed = 0;
+  if (s.instance !== instance) { resetPlayer(); instance = s.instance; }
+  if (s.widget !== mode) { mode = s.widget; stopClip(); }
+  const n = s.now;
+  const added = s.added ? s.added.id : null;
+  if (added !== lastAdded) {
+    if (lastAdded !== undefined && added !== null && mode !== "off") notice(s.added);  // старый заказ при открытии не показываем
+    lastAdded = added;
+  }
+  if (!n || mode === "off") {
+    booted = true;
+    clearTimeout(pauseTimer); pauseTimer = 0;
+    eid = null; moving = false; stopClip(); want = "hide";
+    return render();
+  }
+  if (!n.playing) {  // пауза, перемотка или следующий трек ищется: островок держит то, что звучало, волна стоит
+    moving = false; I.classList.add("still");
+    stopClip();
+    if (n.eid === eid) base = n.elapsed;
+    if (s.paused) {
+      if (!pauseTimer) pauseTimer = setTimeout(() => { want = "hide"; render(); }, PAUSE_HIDE_MS);
+      if (want !== "hide") want = "compact";
+    } else if (n.eid !== eid && want !== "hide") {
+      want = "compact";
+    }
+    return render();
+  }
+  clearTimeout(pauseTimer); pauseTimer = 0;
+  if (n.eid !== eid) {  // новый трек — вместе с первым звуком: название и раскрытие одновременно
+    eid = n.eid; fill(n);
+    // смена трека — раскрыть на всё время, даже если трек продолжается с середины (после заказа). Только что
+    // открытый виджет (OBS перезагрузил источник посреди трека) считает время от начала трека — сразу капсула.
+    // Заказ, который заиграл сразу, сначала показан как «добавлен трек» — раскрытие считается после этого
+    expandUntil = Math.max(performance.now(), noticeUntil) + (booted ? s.expand : s.expand - n.elapsed) * 1000;
+  }
+  base = n.elapsed; at = performance.now(); dur = n.duration; moving = true;
+  I.classList.remove("still");
+  const wantClip = mode === "clip" && n.clip;
+  const key = n.eid + ":" + n.session;  // перемотка или пауза — клип заново с нового места
+  if (!wantClip) { if (clipKey) stopClip(); }
+  else if (key !== clipKey) { stopClip(); clipKey = key; V.src = `/clip?eid=${n.eid}&t=${n.elapsed.toFixed(1)}`; }
+  want = wantClip ? "clip" : performance.now() < expandUntil ? "expanded" : "compact";
+  booted = true;
+  render();
+}
+
+function progress() {  // 4 раза в секунду, а не каждый кадр: полоса едет CSS-переходом
+  if (eid === null || (state !== "expanded" && state !== "clip")) return;
+  const el = Math.min(dur || Infinity, audioNow());
+  $("fill").style.width = dur > 0 ? el / dur * 100 + "%" : "0";
+  $("el").textContent = fmt(el);
+  $("left").textContent = dur > 0 ? "−" + fmt(dur - el) : "";
+}
+
+// волна: уровни пяти полос (дБ). Обычная громкость полосы — середина столбика, удар — выше, провал — ниже;
+// быстрый подъём, плавный спад. Числа подобраны на настоящей музыке: в покое ~0,4 высоты, удары — до верха
+const BAR_ORDER = [3, 1, 0, 2, 4];  // бас в центре, высокие по краям
+const avg = [null, null, null, null, null], shown = [0, 0, 0, 0, 0];
+const bars = [...document.querySelectorAll(".bars")].map(b => [...b.children]);
+async function levels() {
+  let lv = [];
+  const seen = moving && state !== "hidden" && state !== "pill" && state !== "notice";  // волну не видно — не спрашивать
+  if (seen) { try { lv = await (await fetch("/api/levels", {cache: "no-store"})).json(); } catch (e) {} }
+  if (lv.length !== 5 && I.classList.contains("live")) {  // звук кончился — столбики снова во власти CSS
+    bars.flat().forEach(b => b.style.transform = ""); shown.fill(0); avg.fill(null);
+  }
+  I.classList.toggle("live", lv.length === 5);
+  if (lv.length === 5) {
+    BAR_ORDER.forEach((band, i) => {
+      const db = Math.max(lv[band], -60);
+      avg[band] = avg[band] === null ? db : avg[band] * .95 + db * .05;  // ~1,3 с памяти
+      const k = db < -50 ? 0 : Math.max(0, Math.min(1, .45 + (db - avg[band]) / 10));
+      shown[i] = Math.max(k, shown[i] * .6);
+      for (const g of bars) g[i].style.transform = `scaleY(${(.18 + .82 * shown[i]).toFixed(3)})`;
+    });
+  }
+  setTimeout(levels, seen ? 66 : 400);
+}
+setInterval(tick, 300); tick(); setInterval(progress, 250); levels();
+</script></body></html>

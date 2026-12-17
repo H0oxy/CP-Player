@@ -1,0 +1,14 @@
+player.json
+player_token.json
+playlists.json
+history.json
+loudness.json
+player.log
+*.json-*.bak
+.env
+.env.*
+__pycache__/
+build/
+dist/
+*.pyc
+target/

@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CP Плеер · Гайд по плееру, OBS и VB-CABLE</title>
+<style>
+:root {
+  color-scheme: dark;
+  --night: #11111d; --surface: #1d1c30; --line: #39374f; --ink: #f5f2ff;
+  --muted: #bebbd2; --stream: #c9afff; --self: #8edbe1; --warn: #ffd297;
+}
+* { box-sizing: border-box }
+body {
+  margin: 0; color: var(--muted); background: var(--night);
+  font: 17px/1.58 "Segoe UI Variable Text","Segoe UI",sans-serif;
+  overflow-wrap: anywhere;
+}
+.wrap {
+  display: grid; grid-template-columns: 220px minmax(0,1fr);
+  max-width: 1110px; gap: clamp(42px,6vw,90px); margin: auto;
+  padding: 48px 32px 80px;
+}
+aside { align-self: start; position: sticky; top: 32px; max-height: calc(100vh - 48px); overflow: auto }
+.brand { display: flex; gap: 12px; align-items: center; margin-bottom: 30px }
+.brand img { width: 52px; height: 52px }
+.brand b { display: block; font-size: 21px; line-height: 1.3 }
+.brand small { color: var(--muted) }
+nav { display: grid; gap: 4px; font-size: 15px }
+nav a {
+  display: flex; align-items: baseline; gap: 12px; padding: 8px 10px;
+  color: inherit; border-radius: 7px; text-decoration: none;
+}
+nav a::before { content: attr(data-n); color: var(--stream); font-variant-numeric: tabular-nums }
+nav a:hover, nav a[aria-current] { color: var(--ink); background: var(--surface) }
+a { color: var(--stream); text-underline-offset: .2em; text-decoration-thickness: 1px }
+a:hover { color: var(--ink) }
+:focus-visible { outline: 2px solid var(--self); outline-offset: 3px }
+h1,h2,h3,b,strong,summary,th { color: var(--ink) }
+h1,h2,h3 { font-family: "Segoe UI Variable Display","Segoe UI",sans-serif; line-height: 1.18; text-wrap: balance }
+h1 { font-size: clamp(34px,4.35vw,52px); letter-spacing: -.035em; margin: 0 0 16px }
+h2 { font-size: 29px; letter-spacing: -.02em; margin: 0 0 18px }
+h3 { font-size: 20px; margin: 24px 0 10px }
+header p { font-size: 19px; max-width: 60ch }
+p { margin: 10px 0 }
+section { margin-top: 40px; padding-top: 32px; border-top: 1px solid var(--line); scroll-margin-top: 4px }
+ol,ul { padding-left: 1.5em; margin: 12px 0 }
+li { padding-left: .25em; margin: 8px 0 }
+li::marker { color: var(--stream); font-weight: 600 }
+code { font: .94em/1.45 Consolas,monospace; color: var(--ink) }
+figure { margin: 26px 0 12px; padding: 6px 20px; border-radius: 16px; background: var(--surface) }
+.route {
+  display: grid; grid-template-columns: 1fr 1.4em 1.1fr 1.4em 1.1fr 1.4em .68fr;
+  align-items: center; padding: 18px 0; gap: 6px; color: var(--stream);
+}
+.route:first-child { color: var(--self); border-bottom: 1px solid var(--line) }
+.route span { font-weight: 650; line-height: 1.35 }
+.route small { display: block; color: var(--muted); font-weight: 400; margin-bottom: 3px }
+.route i { font: 20px/1 "Segoe UI Symbol",sans-serif; text-align: center }
+.route i::before { content: "→" }
+.route .end { grid-column: 3/-1 }
+.note { border-left: 3px solid var(--warn); padding: 1px 0 1px 16px; margin: 20px 0 }
+.note b { color: var(--warn) }
+.address { background: var(--surface); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px }
+.address a { color: var(--self); font: 16px/1.4 Consolas,monospace; margin-right: auto }
+button { font: 600 14px/1.3 "Segoe UI",sans-serif; color: var(--night); background: var(--stream); border: 0; border-radius: 6px; padding: 8px 12px; cursor: pointer }
+button:hover { background: var(--ink) }
+label { display: flex; align-items: baseline; gap: 12px; margin: 14px 0; cursor: pointer }
+input { flex: 0 0 auto; margin: 0; height: 17px; width: 17px; accent-color: var(--self); transform: translateY(3px) }
+input:checked + span { color: var(--self) }
+table { width: 100%; margin: 18px 0; border-collapse: collapse; font-size: 16px }
+th,td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line) }
+td:not(:first-child) { color: var(--self) }
+td.off { color: var(--warn) }
+summary { font-weight: 600; cursor: pointer; padding: 12px 0 }
+summary::marker { color: var(--stream) }
+details { border-bottom: 1px solid var(--line) }
+details p { margin: 0 0 16px }
+footer { margin-top: 32px; font-size: 15px }
+@media (max-width: 910px) {
+  .wrap { display: block; max-width: 790px; padding: 24px 22px 50px }
+  aside { position: static; max-height: none; overflow: visible; margin-bottom: 30px }
+  .brand { margin-bottom: 16px }
+  nav { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 12px }
+  nav a { padding: 5px 0; gap: 6px }
+}
+@media (max-width: 660px) {
+  body { font-size: 16px }
+  header p { font-size: 17px }
+  h2 { font-size: 25px }
+  figure { padding: 0 14px }
+  .route { grid-template-columns: 1fr; gap: 5px; padding: 14px 0 }
+  .route span { display: grid; grid-template-columns: 42% 1fr; gap: 8px; align-items: baseline }
+  .route small { margin: 0 }
+  .route i, .route .end { grid-column: 1; text-align: left }
+  .route i { padding-left: calc(42% + 6px); font-size: 16px }
+  .route i::before { content: "↓" }
+  .address a,table,nav { font-size: 14px }
+  th,td { padding: 8px 4px }
+}
+@media (max-width: 390px) {
+  .wrap { padding-inline: 16px }
+  nav a::before { display: none }
+}
+@media print {
+  :root { color-scheme: light; --night: white; --surface: white; --line: #ccc; --muted: #222; --ink: black; --stream: #504083; --self: #125358; --warn: #653600 }
+  body { font-size: 11pt }
+  .wrap { display: block; padding: 0 }
+  aside { position: static; max-height: none; overflow: visible }
+  nav,button,footer { display: none }
+  h1,h2,h3,summary { break-after: avoid }
+  section { margin-top: 1.5em; padding-top: 1em }
+  figure,table,li,label,details,.note { break-inside: avoid }
+  details::details-content { display: block; content-visibility: visible }
+}
+</style>
+</head>
+<body id="top">
+<div class="wrap">
+<aside>
+  <div class="brand">
+    <img alt="" width="52" height="52" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAACXBIWXMAAAAAAAAAAQCEeRdzAAAQAElEQVR4nN29ebRt61UXOL/V7vb095zbN69/CXlpiEFCQqJ5VJKiCJChlKEMAR0RjEAsLMEhQ6yhWKWmxEBEBEbC0KQomxJEQQQxjkhIn7zkvby8Lu/2955+96tvvhq/Ob9v7X3OvS8kROsP93vnnr332Xutb805v9n8ZrMU/Vd5KEcROZq0JqKK/vt+uIocpUlXJNf7dT28P/pXlVJEriZdE+laE9V413G6ged2Lvje0r2u2z3nOsFZ1wlOOU7Q17puEWnwShFpIsUvtKaQiEoiXTmkFNk/4n/SpPAeKaVxua7j8AfwR6X4c4qUq5SqteIlKc2HUO1K4ZhkjqmU5nMr5ZAmrNfIC1bBD/xStQ61ojKvqnRcVcVuVU2v5cXkallGzxb5+Eat40rLpTIzzCKr/18ZoEh5mnSpmWouhcHmg93wzBuDcON1rtt6mauCs0q5gawNF8kUIw1egWZMXEtdecceuXnmgG6gMNOHXMeldjukNMuF9cxs0FK+JZ93eC/i/YZJ+M8ci98xvzX+q5nokB8+Tl3VVNeVvMfnlcXhdV1XcVnG1/N88Mks3f2dON39cF7s7prV44Tqj8KIr4kBEDWz7NJRHa/bue9P9zsX/lwQrHyrQxTUuiRdlyxaWpelBsWbXQqiO0xS/Ke0PDPUnjOI9weuBV8VAZePaQpbbUrSSoTeslKkm5SDDUCaBR3HVy4fB4e2DMHxzCZhwdCOVsIE3sMaSpS3Fb9Xa22YobV2iOqO7wUPBf7Zh7qd8+9Yqcthku38u9nsuV+O4lsfJcrsjqi/FtX0VTKApYalXlFAy72XvGOpf/+P+27rRUx0XepK1zlfH0Ed8BegKB1c7KKE8/Xb5wQNxEQ0Kmdhd8zVTPPeYBCT7/uGJyC4w8R1XPx2ZQcoR+O163rkuko5jqPxnIzewQ7BeWsQnFVOxZJfyY/mXeDUpOtKOcqlWuO9inStKtkMVa11ATatdlunvq/bOv19WR7/h9Hosb8Vpc9+XHa142mqy/9KDIAMMQnLduvSyzaWX/G+MFh+TVXnVNV5wR/REG3XZ8KAMkxU+bZu6Cp/ZJraDxL0tWx1EI+ZBS7yh0RqRWWICvGwWhBdPqAdB4eClHvadR3lgvCerxzH1a7nkO/55Lgu4X1HPswiwuuqayrLCltVVWVJRVFQVVWqKEphgnJBc+glUmAU7wxSVV07jpiRSusKKscJg/BNJzdf+6YouvCP90ef/KtVNYmVUh7UwNfJAMflFZBLGyuv+YmV/r0/rXXlVXWWM9HJdRt7aYycqE+jIBoCynNDWuEJaKHNWViN4KKM+oDKYKJDfTA7Re0wsRW54AATFNIP4rv4nPZ8T3muR57vkx/4MNh4j1phwPvRZVXEDNd1rVVVlbosSg3i53lBZVGS4+aqKitmTlWadeHaqop32sZGj/b3hjgfvAKhn9YFdkWvd+FdrfapNx4cfvLts+SZjwt9FbyLr50BihwXXHadNp068eivtsPTb6vrpFKkClf5HsyWkFZ+80ZhnVIZ0jrW9MpFs14Wo8h7n5U9GSOpqIZ+YJa7/B6+A/XC/DMMEgaA9lbt4IVHQeArz4eke+QHAQVBoILApyBwted5pIkNuGq3Paoh8kQqSUqKo0x12kRFUVKcpMwEN/OoKHNysoIKUgRmsJgbgzydxgSGw17JlfC6Xay5rovcU869Jzdf9/uj4co7Dyaf/BUiDbsAl/VrYYByQHxHhd6ZzTf/h3Z44g1llWTwfti6sRwbwRR/QaSXL80RFTQnv9X3ZmNYC2DP5FBZ1bS23qeqrGkyjsjxoM+NMWaii4cDhkGn4314RXjf9ZjoOgwC5fueDsJQtdohtdsBk3plpU0vfckWvfyRLTp/pkt5UakgcOn6jSl97FO36Qtf3KMsK8kPPB1Hqcpcj5wM1zD3guBhK/LYQ4KtEBUqF28Eiv9zIQ0wiDpzNtZe/gHl+Ev7o4/+LBHvlPKrZIC4II7y6dzWt/92K9x4Q13nmev4vjg1ICTUBIlRs26eYbCoGWN4+e8ixdadt/urcUeJlOu6ejbN+JXn+RLWGRbBuBqlz0yA/mXph273XILKCXxfBWFIrVagWm1fdzpt5bgeffOrTqnveOM9tHGyK6erxMvC8/XNDr38ZZt09dqEPvDBJ+jmrTH5nqNn01TBe+D/axBbk1MQlSW8buudVaQdcY/lwOwsNxKlyNFlnRYbq4+8V1E52xt94v0vZBOOMcCKqKPPbL75VzutzUerOs8c5fpyIhDTrAO+ueiHOdvsK+uFGRUjzrR5jpd1LdGS4t0ihtiqIOPbs+toDgyiW3cTehyqxvNd5boe63h4RgFUTxhQpx2Co/q7v+N+evMbLxJVmsq4MGrM+gGadCEu+8X7VuiH3/ky+rlf/Lza3pnodifQdY14QK5RLrZgDxmEx8uaTbIooMa+ibvaCLGrHKeqs3Jt5RW/lOTj56bxU/9FwVuAn/5CDICjoTWVW6uv/fHl3sW3FUWUOwiobLShFHRoExiZqzFKCJZ17mfL0kWFiCQtnMhhwisF50mMt5UeI+nGXjhWz1vpN7/5fXg6LhOffwIPOwDEp2999Tl68xsvqToreZeyIbeBmPlH4m1NxSynzZNd+tEffDn9wvs/T1evj1WrBZurRf+XmrRXi+VmTaMJ7in+LvS3PDBq2DxACtdza89TzumNb/nQtdt7L07Lw6nxKus7GMBBltZlt3XPi06svvRv13VWOlDGRqngAcno9ToEqRsNp8wETVYaRJJtIDPX/jil27wW5xPSrQ10YCkiBLfPGXFg397aGbgF8O1hbOF/ueR5njJGl8IgIM919ZnTS/Q933mfoqIyxLdaYjEkt/oRx1GUJyVtnuvTa199Vl27OaNWO4Bh1kXuKlxrVXnQOOLzSeCmXadWvEuYJyY4NFuMDTICxzBwW6GfF5k+d27z0Z9/7va/+L7GCB5ngHgmLp3ZeO3PKVUHpKlAGNOwmHW9C/eMuc+6GYSygA1sM7uhIGwja/PQ3wjLHCZY9AqE+KKWJCaA7y7fnXtETHzPI9eBrXDh52vfcykMPWq3fVXVjnr5SzZ12POpjEt2Ta2Txhu0eWHfkjWACZSWbKh/98M39N7BVAWBR0UQwNun0nGpUmJ8WUUy8IU4hP1Z0spd8AblOrHGPCspSwrIReF3T719tf+KDw6nn/uPSjkuh9mWAfaN1f4jb+60199QVnGJsKZBw6D3QDxFVBY4VcXEYG6y2mHVgRjcEIwX0yh/LMj3oaM9iqOUpZs/oaHQTBxgpN9epHU7RTOJxGPH4bvicrpsjHkX+C7HAt1eSA/ct2r0YbMCI++C0S1yZM5+qJyaVlcCunhhiQ4OIwJjwWSJpHE+QRgg7DXWo6GOBUOyO9tKGsc4xr1muJJpVNOp9Vf9H6PZ0/9R67jxBpgBwD2IfNpcedlPwGWFfsXysds48pQ4y2i6udIwCr15w2VJMCxgnVlbWdeeq1S7FVAaZyC4uFFk9IOJD+a+Pzv7ZrdIYGZ9f8/4/9iBov9djcALH9za7KkH7l2mOq+aWNBI5Hy5Vl02aBs16tXtePTIi9bVZz+3o0F8hjMcR7kcaQOe0OS6ltCKVO1QSdhp4qAwG9g1bCBCuyvcWldFu7X0yvWll7z1YPzJX7NekTeX/gdf1e9tva6s4tp1PJdltFkfOy0WvTS4LiNuYjENwdlbMVtddgPDBkyAuqxpPIigp41Ug7jsVYG1BqMAYSXQsuga3sAOwXv4rut5CsQJAl9zAOZ5gCSYWPh+WdYU+FATjU8iJncekNtfC8JkCKU54MXuUjXVGjsOLrJVf6xuatHKwIfwzU4rUGVRIbI2u25u/xa0nBGwgk6vf9NfGk6e/bVKD3kXeNYorPcfehukS9cuLAquxpjKuTEVOGEuNgjHmo3HDBBnFACWyxI+d1HZr2atxbpM+OlYEE4+IXCNxIHidho4wka9SjG+A3fT89lOMPFZATpK+fKeRVFN9HGUEHNLPPfSFv/i+wLqCX4kHpQ1WzgPhAxhMVZe6YpWVnp6PIw5mpbLWDyfZTVUeM3hc7fdf91yZ+uRQTR8XFAsbAOn5yz3z70J3pHreObwnAMRo2qPYgwMPGHR+wa9gdJDYFbJZmcpt6abvS67La042K2pbDhpcTreaXPYQbAbBuI42PK1H0AiOTFjYGswzaV2y9PDUaauXp/RffcvUZlVvPuOaWiT7BErZaWe38CHC01fembEWBPvBMadHKR7gCOx1XVg6UxUjnUNDyMmg7jlR7i7uONsPFS6jhesLN33XYPo6ccZNsVne50zj3TD5QerOtGO6wL8MwjlnIPs4bDEG1UDkMp4PPgsPKOlpZDKoqYcSROOFK2EYdHz5ItCWoF/1zjXHL9rbMDcg8JrAGsGXDP5MqNgtHhD8FjAkDSp9NNfHtN9Dyw3EmPIyx+23G7cOntlWpPnOXRwkND1GxMNOKrIoe8dDSZgq7LLDZgKxlcBqENEDM/I48BNEoPG6pskDtY0V4SsT5C5o43lB7796m7nb9V1XDEDljrnXxV4gcrKIuds10I8ccSRWLBrZoezb2HifNgaljrGaTg7IgKstSuJksY9tWrC0bIuKzXGDmD7S/6GPBDe49cNxsRwBPQnYIjA4/eh+6G7n35mRK979Unq9zx+b74Lmk151JWwgXvg0mOPH9JolPO5JBPG9gBM1rrSyoWxxQ+7hPiAuKTskoMQMBG15qBwablLg4OJhF1zenLevNveeOla59I9B7MnLzMD1vsXXs2+NQdMR5wD8Q74/QV7sLjNDANAkDyB5DvsneAC2MlUNRZojJ6JGtmnksTBYorQYYYg4Jq7mZJAmaOhoqrkHH4g2x67z6208j2i8aSg3/ydm/S2t15kFVLib+IbmCtr1CBfDmBpv+vTFz63Tx/56I4OA4eiCEkaGFqAcIoCz6O6hKtSi8/HdscTRlg1DOMMQI7DI0dFs4wADopXZHcahLEufdcNl9sXXmEY4FGvs/4wvuhrTzS1gRvgY/eW2jQZxuK2m/fnsIIoD5MVFdfOxm6yFfl/g+8sJHxtiKAXsQF+AmkTwssukjhEmAA6QhjCAPiPIX4BIpVUe64GI3yt6alnRvQvf+Oa+p7vuki+r9geLKhlWQBLt2LX84nHDunX/t11DS8H0AOIz/AJp+6VQiQFlAMEL6qaDb9cs2g2FntconjkxsPVYgvZRRVBE0ZVOvAUtXtnXkH79P96oX+x0231T7Pa8OScJsAC4XRdVOR7cIps2G2zVotbAW+w0heuWP1EZnGS1GiYJxKNBXEsz/9z5MvwQwM/s0vEEbpJtIMxYQjY2ZVcJ6tdBEcaaCXr8apyKPAcevKpEX2ouEKv/eZNunC+a5k+1z6OomiS02Of3Ncf/si2qgBdVKxDEGwpxFhQdnBIJfekdTsMkPRljMjmkgU5FE3NPvkc5jFUAQmg8PbRKAAAEABJREFUBSyc47Abvd5dewjC73XD0+u9VmcdLpVESNZNkK1VZBX0LHtDi0duEuZsY63FtsJq6W8UrBiNIzuIg2CF/LHS85yu8W2tPWD3UgwRS34LKUa4WzbukTXiAjWg5hrEqSnTBRvnp58a0pUrE7r/3iV68IFlOnmiTVWNCgdNT35pRF++MqGdnRgk1VWhVZEXczUjSDQyLRJOwiHwPKT6KafCxAFznMnSi/PyCxGICVGZWyAOxBGqsdtZu+iqHrTM+no79Npl6bA8yQ4wnguO7QtNbVLxiPliKmqtPHGyABDa7Tb3scWlsu4Sh++82Br6hg2nVJ9IftdyTd4wx3MVe0G8pbnyQZYnXghsnyQ6IZVljkhes2qCy1rlRF96cqieeWbE7qs411z5Q1ZzZFlFJXZAAa+s0vADfUdRXoqzCpNvU6Ngj4eAD+lwuZDGPZm7/majiQGwImnNPydf3Xa4EQT9tre18cOrbf9xylVY13VtwtTmEKLcZfNIfYzBfpALQEWBjVJxgqIEfxcox5tjMR6V11BWjKE61rCKUzXX0gs7ynGUF7iE8GQx32AzcBKIsWOs61JQSVQ1QH2yg+uLO6kr+PaCxTLdoONR2FTUBDVbFyVoL6zXigJE1g7iYTg7JjLitJcmBVXnuqoyNQlYigFk5pirZiXa7NA5Umw8s8Dvt4Llnre23FvqMJQbUt3kCuaYoeR6DFGMZ4OYxEXRhuuqoiopzQtmynK3xdukqgEFW6SwSUYaiFlyweIrq4VjNygqKNqg127gKeU6YD/0KxPPVkwwtx2HAt9FgQ/pEvEGtojDyUHs4YLRTGHUXEJNdZPIFWNHVMIjlviCazUgZEHADGJwxZgyRrCwUJ906blKw80yx5k/YLg9SrJM5WVJrcDnH/HYBMJQqmo59DM9b23tctgLe1SZnCdiioqDCvF7TPkf6y52N3HBrqvKuqZpktJgNmUG4AJr3aWVbkf12x1dlLUqERqLURKNwrG9rFBsijKeAUu0xSHIYdNgtIUnUC9UV12z7yi2z6TX4DX5jiN2wIgjVBYHrKYAixlu05yCz4rUmojcVw5wNUgXlzjCFLLbC0wIqJDJA/MhmIgixZ12wKUsNZhgdDxDFeTQYBrRNEoYPq246sJXS502LXfbUmhReX5H/avAu9Qf+UGwQeMo0uMooVOry9QJA6rqmoqyMlCaSQs6inZHYz1IU7hjKkpTtvPwk7G0aRRTlhfUb7ep127RWr+LAig+FsuvsQy2DpOMrYbbZ3cIjCfvEvzvOixB4r07pF0cSysYUkmmAI4WuK+WCxdbiMwG+AAXyapiYfKCg8aqUFSoiwIsu98dVh2u42rGmDyzS+paHw4mlKY5FXlFYejT6nJX94BLtR2Fa4BmGM1iGownOslzhrQRnHLmrSj14TiiWZLRcrerSU+U3/p+1xuXZT3aPqCyLnBxenc4Ud1WSK3Ao1NrS7wHsN5RFOvtwxEdTmZGGWodIFVscXxWeuL8D6cRTeJEj6aRWup26OLWGn8ECgRpiAKVZkaPO8ZgswupNR2MpjRLcsqqis6fWsOOoiznKkeFv3O+1lS4IUIW71ecB6N/FXS253iidgzhrdQbr0VqSEFu3niMpQvEw4AfoA3R4TjGZJrqwWCK32y/4IkVRaV298dAQ6kd+Lrbbqm6qtXO4YSrNkLftzgZWzmuzdMogan0/nCqfD+h2jlN3pcnm9V93jZ5TkieU1NWlDoClmOsZjdsqZ3hmCZxzITjA8/xDdaVRo4NIuoSx0i6piTLdVqUKisK8rlqzVMXTqxRvxMSJNsHxGtg773xjG4djilK0iZWunbrQN1zblP32qExyZBE4u8iAYcAm6NZg73YIJLhY98Fs5gZjXU0vji2CRtvs7M9VmEcFlM7DClOSrqxPWgCyuks4b9DosUpMzkLeH6Vpkmc0zjOuVA89ANThDwHGcUxlGpYT6Ne0lWBp2tHF9o7u3mg1KDFUaHDZS1zc747mFFZj1mPY7GtIJx7QqwzGJ0SXc5hy7yCAQsPzV+jJEftKH93EqXq4QsnqdcKaH801eMko1mSQsqZuGHAksMHgNG9ensfEIle6Xc4oQP/e2tjhULfY0bYi2QbZKFvg6BCVZXVvDBN4CcpLWFJD3ztOQ52JsdSgOP3BlO6fOMA6rfBXvA+cCAIF1zhrCzVcDZmIS2qggWv12qRj8Iw4FOub7w/rkdlvYfSSM7Ga6JBFFFdDlWdkPL6VxJyT29Smaa0Pxvyl4bRhFpeqE6vblE3DDQst8i4EBEOoeRveUGCqiiiOE2o1gWNYjAOurtWgRfQen9VdbyA02qor/nildtM6DjJDN4uzIO7aTxqkzkUHQ5C7o8iIpqxQhxFCT1wfkudWO1TnlcEhwCEOxhPNAz91tqyaoUe256lTosJiOKvskKmzNGBK9FonJW0vTvUe4MJdTstFXoe3dobaXw+DGR7cRxg3OVhNFNxEuu4yPU0iZt8BYgyjqfMfuQrtpbXVb8VatAnkGweNAHtT8c0TmZwUMhTSZ3VVe0Ng7aabV+lOM9omiIqFFh1oiI9Tqd0Ymmdlts9VjWh72ukHcWXB9BVU1ZmFGeJGs3GOspT9hAW/Hk24KN4Qi0/hG5lprZ9X+NzvU6LdbqVYjaBRkJl84jKYGyINbY4tEma05cub+uttQiZMdo7hCeW89bnXTZNebuDMac2VtTmWp/WVjq05IU6ryra3hvrOM3pYDjjYyEyHU0ilncwTlxwKerF1j6cTmiSRhrqMctzfh+EPppbhqfksJq+OdjV2Ak4yubyKpv93cmQCqhOxrOwU1Dl7SovPbhKtyijQOFNJG1MkbyBeG8f7tGue8B54+XOEtSQWu0u89bbHuzrOE+MWhI0lQtgbZmJWSHigmkCCdZMqNPrmwpqReuauq02b1sw1bStCILNfs9iw4Xg6ThZ23UpLwq6unNIcZax3u6GPlfVQT9DMLBbQaj9wVTvDWeqE3oajJhEKQ0nkSEEJF10NiJfqBjJNzuUFoWeJgntjQY0SxODjiBjBn9+AS4WdQflaxoJxLUA80GXm4N9/jDWhdhAbCs8rUCpel97zwzrauNUQHWJIlZOyLPs4QIkwpWOHmynYTQlPZvq3dGg8bnBTdaTtjhL0KlF7JNxHgNp66ws6PLOTUm0kaZ+u6t8z9PLnT4zY6nb43gE38f5oYuxFrgSRVWpg/FYQZUUFTwjcXFHScSRORix1l9WXSRwHA+V/QTkkVNRZUU3d0e8MUMuf5SqewiJB29OInM1S1I9jmY0mE4pShK+IAiWjWSthrBJJJstNMhhA1hKsGXSQU3BmahaoUmHavq7yktVDvNKeTWj0OtSWoxV4PW062BRFozAztBcL22CyTnesxj/2Szj/FMLz+f1MoxdGec1yjKtUwnoYLzObm7plU4XhkrlZaGTNDPwh/R5YTfZTJnEAiYVSJrVaHywp30/UOv9vur6Pgew4s0FDCPDFwHT4BFxv5kmvTcZ0yxN2UbMklSVZcGlKNgdFvCzGQWoJhNeLFyrCeYFjzc5ZIsmCGRTwRkgonE2VTW8H3fJifQNx7svrJ1RkdNweoXOnvhGNZvu03IHFWdtdIPwtpzEu9QKlsh3WwKiLdSEyknmaUTR4RYDWizXgw9vvZQGLiFHC3PxHghzeftWA39DMqEr7cVyXdBC98w8twx6zvELEHJnNLQlA3zwpXabPwOhP7myQi3XR2xD++MRjePIILzETArY1ZZVSym6XIWcw16NMb9cXyUurlRHcbUgFWVGZVXgR1V1qYsKNmrOp7rOdFXntTfwhnoWVZSXMU3ibZ0VYxpGJZ1tnWBotahidTB5ljZW7tOd8BJVddb4wBxciQNNcTblKgE8fC8gT0EnhzAzcyCOVfvc6Cou+LKNe3D1pPTEgCu6LIE4ChFsaR0CLFtm0tQ8sJs3z+R57HObak0T8E2SVCCNutZRhoBKUZzlfG4xmIsVIMAKuPpPoQWLdx0pnZYppXnC3/HcQId+CyoYZ2fPGX0FRIWKsgllRWrTthyhcomOg3xFrtJ8ovqdM7VSFXlX9iK9tDRlog6mV5h7dV1QlB6yjBZVyjo5yUY0dXapHS6xcczKmKq6pLSIWBJAfHwX15AWkZFYn7ndCZfwnMkV+OhUtVpDAwZoyhlNMZfZTS7XV8KYMbhnZE52gaQkW37LqCbEIyb33qSLbGLXVnMIA8XYS08YgkOrGoVAoqezIoWXo7IiofHsENiYZPXM+mSNCc2yKXm4RrP7oWZMSl4hpmLAar5p8FlKskOaJjdpuXuGtH41ebUTOp6bUmnr/gn+c0Hbgyeo2z5hsG3xKsbJbZUVM+16XSrrVPqnHN9gRV5TlmevShr4aj1LD7nKDi6s5/rKdQPtOZ4qypSp47kBtcOebGGjcjgQMFknUVum80DXVOoS2D2rLJeRNzGOgefrdthi6ZYI2YAQYvAlPwviAXljn8DWLkllWFYgKJzoNI85dkALE/AraWuSheA655XQsCdwLc0eZs3A6vhI8hzrRk8dvKMsH/Gq8nLmKHrK8TwqIIemJHxuPB3Xp6yYsHrxvTYVJcLxHBlSarkc41KUHVC/e9YsUNJUAo3ZOqDmAtk9w/XnVa6pQkunFNjhOFmVUpRPyHMCljwcK/S72vdCqisUPHms1ipp2oKy4h2DGKI0jfnQQIi286ok4HPwztqtjgLMIDA2hEijRtAAvYA0CiqqXMXpFMzUaZbydYCB6JiEFDeWZaG42pR6GJsn12hhckD6dV2qMGBvDrgQr/lgcpml3nVbpIqxHkTXVEFXyNvQSZ0pgE9zOFdkQ7abnM9hacZ+yvIxvxd4HUrzkYZx7rQ2rbTzb95+i96PScCjNkLKUU1aUgskKlJaU4nOyzzjT+dV3uw+7JBO2FOh19VKmQDISL3Eb/KQjCqOo6nUhSqTGYVBSL1Wm3PTgB3gxUyiMR2M93Ve5LBbnIzHSgXAk0BTymhMgZi0HzYNHtZmHa8Ch3qc5QcqzkZ0Mnwx+tPUcHaDcy3oyxjNrrNkKidw6jqvqU5Lj7cUl5bbbkVpwpCRD6bmnaVX8FrYh6KcSfKGg56MX+N54LXUYHyTVvoXebXzzvhaSGWcM7aRR6MGquE9SFLA9GeZLU+sCmg8O9Chn1Dgt/m4MIB4DglHXahkntDlCA/GVlNojlzRfIfQp6gKSrOIZvFE8CNuCJQgb14/ZN1rU+G84G3ZwoSj6oULzagoobY6CrYyTg513o959yXZUEOw5GKlVw+qynUDchxfeboLLx8YvD0uknsIhDhJ3ixLTGVNBKCpLqmqJmxYXTdQcXbIgRrRms6KCTPPc0Io9IWcmqiCIxVpZHYbe0M4wXzHWa/EZrJkKdD/Kf89rWaqUjm1ArjGHrXDDq2vbPIyTIgApFIBssaJplFKt3dvk3YqWlpaYvZWJad5rGNm+its7wxjr+sadoUAABAASURBVKbZROqVeE1YKGehkXEwcLryaHf4hFpbugdoEKvHvJjoQXogup+NNsoakea0O8bjU3jjwqOVFoyEiwMrSLTntgwxbK5ffmydp+Q8xMUDh+1OqaA2HI/yKlKzZJfWly+yIc+LGQ0m1+nUxotMk8R8TIGaq1euigbaic0jDSDEqT24obC1wIRQhuiggBbVy56DpjxqdQJaXe3S5uYKndjo0tnzy7RxokPrqy0aT3O6fWumblwf0I0b99J0mtBkktJsmlKRl6hs5ueo3oYLjPMD12eyo4MTkXiF1lvrXDQtt418zpJDyvIZTWY3qagS8ryWHke3LaXFQeHnpqRTUvO82728DB3l5ORQoLN8Qmk2oqXemSagsMbGFJybvSk6fb5DxP2D9wR9HacDDWbsDb+s+llEWTGlWbxDrWCVWuEye1nCNMfYAe6UFPUnaWRWWtAhroOuZEAHcgH1rGZmAFsJW6HuFCHwdUZFR6MZXCdVQN9OErrdQasRWl8zOjwEUkuUZTUd7M9UEqccZ0A4QeQ0AZAo9sB14dubSguCywrDCuMsldOc+K8LGk2u00r/PN3ef4IFBtcpvWwoJZk3n0vYP+/44bwAPEJqa0/rTq11BvIpqJZSvB3leYiEHapqeAYIhtCrx5ZAEsTSkWdKiKzqMCEUVwH4VFWFHkc3UepBruvTcHqNeuUG5WVC60v3NHgOdDiycZLZFryEmzqUB5yIjQQSLCurfXY26qrWwIiA9YNocZwB21dhu62QRUVn/Nbmsj55qqum45S+nI7I8X2Kohg+Dq1tLKnDA62iaaVd34GPhIY69BtwkRc8InTN8+QUg9ZiYePoNvXa60zYOB3AqEL3a9AN18f6z+AWBjox8WLz2qg4UXilXnM8rirOxlRrH5LJdjAvYvK9Dn89QcBVldTrbLGe56Q4PKamLouLqUVfNvUxoqTQaSPviDNX16UeR9sMbR9OruqN5Uuq3erzjpAGh8ZvZw0LDZ0XcH0V19+juyYIQ91qheSHHm1srlK3G1Kv36KwFdDGiT6d2Ojpfj/gBMpwEOvZLKfpNFNpWnBdUIBSxZx0px1wsJDEGbucXIsK2ZTaIRkygNKHulKwdQejy3o4uUxpPlAtf4lm8Z7GjoDR5UDQQgOL7VYs+9aIN92CrJLb3jpW6HhZvke+B9cyFAjYcXRZpQY8cCjPY/Tr8bALkWxAtj7bCOutSNgzB6nEaWtCTLMz5n20+DfJhnQ40dRO+9TvbkFvwtc3ZT/wmSCJpQ3ppIfW89gOAOuhnGg0mFISpRQnueq027wZ0bAHgcHGWdvoMPOXl2HTSC0vtXUU5bSzPWFVh/lD0yBlvV7kBRUZF1tJDSp7U1rtja7Q6tIZGs+2eeFpOtF5HnEOCp9pyjyakNcwocHHGH6mskzZdc8LqOQxLfXOkdZ57RXVZ9CuTLXOmw9DZVRVxhCAYD+kizJSWR6hnog6rTVVVTnDvWwsbeTKZZzzQi4pQTYENHvPFvZ7XkhZkWgcc5aM2eCFflv7Xkst97b4qyFcTj42l02yB9Hptqjbb3PDH9aKCmk0Djqu0kmS0TPP7NPKapvLGD0PLnJNo3FBN29N9WgUoXpBl0VBWZbT8GDGJSeAsdteQNSGvwPoHHGRT9e3n9QHo6sqgk2rwdTWgmveONUN4ee0sI0pNaqnWAUl2YEKg4tMC9A3K4aEkQYekS9d1Kb6npuQ61xP4m2FIEtOBnQvZe5BOtvhCpBRNY5u8emWemfZALM7WZV8DJsTMAVYdriEeFUGjvZUYOKFihFDlGzgj6PZLl9Rv7NOq0undbvdR9GkNGogF5wWXB7SX+rwLIyNEz06eXqV1tZ6tLoS0qlTHUIdFNR3lFTUmRZ0YqPDqqbIYTcQW4DFUguVxVC9cONIR2mkknQPwkHXd77Etg/Ipki7Ib94BKbJHHLhUZqPtaM9CryeiJ+u2BlZ7p2lNBuosswY8EyyAdNhFt8mxym056iLWilgMrbDi/tBGF7Dh+28HkehWdlV2BnwlhDd5cWUdVzo9XjwkQNdOXyKep1TsBnMaYTlDRxqQxlTxeDYsgbeEYGCB2UrCgQp5QQRpx1F+jvK81GzmXN/cLsTUqsTUqcb6jQuaOzE1O248HjUPZeWaHOrpw/2E/aYGN5ziEajlK5cGdDwcKZbLeA6Mt7hcHyLRuNDtX1wmfJ8ZoIluMDw1xnwFhHlLn+hiUApsiPSbAjHhVrBCjsRWZ4xlCNpyoztWJpC6ms0nON7VVVWFaJzKb81lXuLKRZTt8nvAsUT1NJVIPws3pb6cFIUc8BRsc8P7yAIeqToFGXFjMJwSWBkJOXZt7Zgm8xeAOYPhstUK5tGBjSN+T++aoUBe3PsoxeVjtKCazWdqqbdnRE36+1uh7Sy2qXV9a6K44I2Nto8W+7ylbHKslLv7iW0uxPRLEpUlpY6DF1a3+jReBxTldcotAUOpFwnoBMrF2w5NMMqZZlzDxqYhAYSXBPUkQUiICBwYsoq02GwBKeVpV1KaEqKgSqzqkaclDQwDWAThLxerW9XSm0hi7kwQs9WQ9tWhiYQY7nM8nHTiq3rgqbJLkMSMNbwXfIiRnRMh+Pn6NLp17LhxkJ63ZO85cXDrrkJA94SoOyyKFhKuKQDwITyFJiKKgSUFdpdjwIuP/QRAzARV1Y61Ou39ebJZer1Quq0XX3mTFe1QnR8arq9m9JwVFKvJ+MHILRgwKwmjDjQJcmgphMbFzTqQNMkwfQsvriiSClHYqXMDfSiFAqxxMBCjbHKNMEp7GVOSXqoASpWdcnek6gcxBDzDKNYSL+uKKw9pZckwmpgA3nFQtAEq0ATxeWc4yC2BNjX2BFgznh2g/dLnB7qvIxVkh7SeHaDsffdweN077lHqRUsEwx6GPR0VRXzbmTjxuWVmYIGL8MT84TFIM3YX+7wiBppXcXwpJQmk4SC0Fc3bg708kpHn9js0d7+hJaWW7S1ic9rOnWmS72+r3pLoR4Op3r79kQd7E8pmqI+p2YVB4gbSCpsjecxdoc6JO0UilIu90Xyxae8nFKSDmh16RJd2/6kLqsYRYEaBC7LGGqZQn+JFS03vTRUNWPY5oECX6WndB8+jgBSTRew7V001JZCa4sYNBOvJGGvFRc/CWqp2j58cOnza/VOEQwaDHgn7FNdoewF8MDzdP7UH1eO6jflBXwKnjpligylP5grUXhcAHlUpi45gS8DnfjcJslduvhRrg7JV23yVIuo8mn7dknjUUGYjgVmzaaJiqNM+36Xtk60aBb2aDqOKIP7WaHryyNoQj42T02sMfmGeoBTyhlF8YCKIqfdwXNwPJjYcFjsTDvxhMAkqRkSZ8SitAuRsLTisjX3XHfJdZwhKo8Nh2QY2Xwcl/EeTZOq6C8JsYuyVMDst1ZOU6/dJUcV7CkVRcJGWTJIGQWBJCqi2ROUJajASOjW9r8nB4CdLZi1SW6u8xQFyGznqFtAD4lDzDA/YVrTRG0nnyCRImhBk+2SAmE03cEtIqXCQAqAUd+JAI97wuyYATPjAc/5fNJ/wGuDbWv7S7S1skZRfJOyIlZllWjkKrg6xDLBwBBGtJqmc3ONpv0rINdrk6f57wb3ZqUixUim2tZ0TyzAQFzyh6ppRec370VhKu0Pv0zP7D9Pk9kelTIE5L/bh+95tNo/Q5srl+jS1gWaJInaG93i8kkLRVjYwYjJguSbliGZoaN0fRHlstyr1RRRQdZN5Gq6mxfCDUACZaq6rRU6s36Wdg6/QI/d+rSUeZhHk7D/Qx/2hI2tufP13CdY+MKRT9/tiHd9HD/FXQ90BCxvUgLyzPbMlSXtDa/xT+CF9OD5V9ODZ15C1w+uUlml7O0t1m1BDc2VuZl9J3M1tNI3a2+dcoWMGFrwzfCNJuc5TweIa5gXqTq5dp6W2h59+ql/TnEG7N80KvPH5lUIRxr17NUt1OY3pNC2iMk2ayy0mthmzGY22JyA+i6/6Ss8P/7dF2JOUxlsXi3O8zKCaMA1hz2kJy7/Zzqx/By9+NKb1Pb4QCdI1AuM0SR3mhohx6WiQOImxHPHcYeSMuWJVjwCAcMhuD/T6Pt5ZgjEP7NxD/nOjD7y+X/eEN5WCSw2UVpm3PG44z3d/J43gbMBXGRPgzAdl9zjv+84nUULFnoL593yx5/Iw5YmctWdKUo+9jEz7Jvdaf7s/vgmffzJD9FrXvJ2tT3ydNwwwfjxtq2KiFO6dbCkloMOhYCkIwoo4A4s5EJLNiamycQ4I4g8M7W5ep58J6aPffFfzwnFuVRZ1ubKi+jU+iPUa580DBESiM2xBbv2ITi7ksiSfWxAuzf3P01I5MwDwPkesYRuHOAjR5v/ffF9DG4V7B4VSU1X7xGmzac9CvFlYJ8ZtmNem/PdRWMBMJRoHaUsf/DEh+ibv+Ht6tawZGhGVLu4npKwKlCMhbJ9ndelSnTleIWuldQ4aE7GtMIVxj+ahghdUr+zRqv9kD78mQ8a4luxkjW9/P7vpQub3yIeFPeFzctJjiqEZofbQh3ivgJH0dbyQ3TfqdfRFy7/C3Vj/zNHdsIxqT5C+ONEX5TkBdvEXStNX8OiNBsGW2JfvHCJ3vIdf5o+/ZmP08c/8fvN+8fPufgawSVHxEVCT1z+LXrkvj+lLu8+p9G6hWqSqipUu7XG9EUtG2yFU/iqLEr4TgFPBCnyCePUvtclz+ugzt+YX4/Obpylzz71q0ekwrqiD53/Nnr43KMUJwfNuuD2raz1VJqUOkMPgIyKMAs2XDFvLS2FNJshG5VzluiVD7ydpsk2jWa37mDCIvFeyHZbZwFrfPjhF9Pp0+foox/9z5RlPKnrCBPs7rLXdPLkafr3v/kH9MD9p2gyJfqf3vJ6+tjHP8IpUelufOEHmIDA62B8i/aHT9DWyv10ONkDDK2QsO+0N1j3YzoqhDovpoCIKy+hNq1QxCUhkhLMFUJp1P1Pk32698wrae/wizSY7vIJbHEsl387AT145rXkUqpbPjJm84FFVVajYlq5bUC4pkHYlETINhDyecojBG+1hyR6Qa2wQw+d/5P0iS998A4iH3dS7iaVjiHWW7/7z9Av/+L/Q90u0W/+1u/R//y2N/H7TV+yOaRaYMA3vepb6NLFU3T5yojOn1uh17/+25gB1q2UOXkSjyyopjkTjLA8de2/0Le+7EVq5LY0MCLMa82yKZABrjViuF/KOLWXZ8/XSdbmuhVJtqBWv2JjAReqE/j0OKayL5zAPjrhMq101hiGbnWREEETmpQWNnp7ISeGInepspbEAEHFFTWhMwVkRPMzehROLJ0zBJ9Ptf9qDK8tb8TjB9/5YwxJb2/H6s1vfJS+6VWv0SCmJTZGkeEgECj7HSRy0PUU+AFGUmpEvXJcsUmYR2Efx1WTXKtMkwQysHv4BPXal2h/OCN0CSUZNIRBIEylNw+i0vRsnRcPcpLZ1Ahp6KokG9Mwt60sAAAQAElEQVTa8mk1ml2mOBN4luv0j1yw5gZkFOCGbUSXLgEWhkrjlj0TPHP/Vq254x0LKDIZ76UMgfnya01e6HLWaDhbOMdd3ZA7d4Z9Yu1SWRYKCAl2bZZJl80CMfURYnIqwDiNNjxpKq4hVNiZIf3QD/0Ybaxv0vt/5X105cplLiau7mCCvL65/0X6hnsumsJdUaW2x0DGqTBNkA/wCwHiUOdJOs/R6ySQ93JnRR+MvviC8Q10dL+D4iiUEyKeVxT2OmYWh5kgtVCI67eEAZlTmHpSaq4Wmamg5eowaKtOiHvKHCXwfIDgUeLz8CZIo3GH52trJr5KbsEQCoRH58yb3/Sd/Mff/u1/w8HVwnHnJsJWGRDRe//hB+gH/8L3Epj66Bu+nR79H15Bs2h2xGOTyxSPZxwdUlUn1GmtqKKIpczG2kABshl/A2o2NdMWTOZWDCyQPwzFPhzfNIub53PVguSsoAnOCxslATLYsZKAedn+YiaDbAkW+nYPCXHjjTZqQzFxMBAGbazHH3czuI3byH1pUsbeqAXjbi1Qs/n+z7/vQ/Tnf+BtfIwP/Mr/TT/0rj9r5eCogJnf6+vr9OiffBPt7miVpol++KH76Rte8lL6xCf+wJSczw30vPBEU5QeUK+1pAd5PB9fZqolSCMLpiOvqtOh6VxmxWGqQinwOwxsIbIzrL0j8sRBVzttcjxJYPNoSYz3IqIbe0O6vrOv15Z66v7Tm3if62/Q8cjSiaCPbOWyVNFDH3fCLh1M5gw4fpsfOkb8zc2T9MpvfBU99vnP0vb2rcZjsUNCGuNshoE/+MDD9Kfe+jba2ZHxCt/5lj9Df/fv/RRdvXZ5AUCz5zHRUK0pSRO1srzGfWhFibE4cxW2uMJFAZ3Fh7S6tGWqkLED7A7l/oNY6yry6jrfJaXHjnJWEPyZ8cNcYIVqL9se1AxpWjgl6NjrBBT4IcYqcHPc7jCineGU9odjrjQbTiL9VLmtMLrgnlPrtN4OuXgW+QbFRb6QWhlkgMAuDFrUawcLZzo6ImeR+Pff9xD9xq9/hC5d3KQbNwf0XW99PX3pqSfm0tx4+QscxJTiDDle2DtFaQKI/A9/QJdblsos8Ds18/FIPc0jPg/PQuKeNNnusJVVXRzUdTX2ag0G1NsOBSsawwIUbnAjmPh8MO/dH7wDljrcRoRO9y88f1uPpglb+BAFOOicdEknWanjeKqGk5he/uAZdW6T86YKJ9sdTvXNvRHN4kw9ct8WLXdDWuoa13WB7kdcTcOAv/DOd9P99+IeAGO6eGGN3vGOv0g/8dfeZSlmvy7JOzubbu6LyLOFqX7H4ZQmAXUXMt+NMs39cprjzWtd57sLw0BcKurkqsZgKdSwV3X5jOd1HkZFGNcm87hgcyuRr3ACqKjBJKUvXb2mY9TVFBX129y1ohawFIVqBh6mVFf0+edu62vbQ3Xv6Q29N47o+g5yEVy7rz/6+FU6tRGpWTpdvN6m0aW5/AYdQ/JbbvqAiTl2Ig0zaYGKkjUU6s6BVXPbt2Mg3wJl74ZmLeyphQ/e8WThCwaOaG5kAfcT9bM6+RzTEP+kyeT3W0tr38WTSxdaKdGUZw88P/PcIKOM5JNPXdUuavbh07ou7Y0PVZIntNpd0f12l/FzJrBCYt5lBkZxoT/7zE3upufBGBgNaeryD8eJvnYwaDh/pCX3+JNmgKAULx+h2LzI4LgcLQAYi7fMemFYQwh5lAkv8LEjH2gFnYWWVWcBFfEoT/QnGgYk2eHvrtAl3C8Ak3T5ACCO64YU+iigktuL2EUuXD83uM3ShMbRmCbRjIq65CF1o+mE2zzPbJympU6PC2zzotBFWdBoNqY0TyktMnPzHk2n1japHbZpFe2lx9zQF7pqubFD49cd+fN85sURNNRS865BddMKfPyUx05uhlHPd84C8xcP3A5XuQsHAKcU6vKkUU/XapBn409ZBqisGHyxqJLHArf1x2qqAAK5XFpBPi11t2h/dP3oWcwDXsvlnes0jbmhmUe0c9MzR5mIHGt1Zfs6tYJAd9tdmsxQ0iFhuMu3L1E276Bu7G0zjHDmREmD6Yi+qscLwaJHP3OUMfyPKe25m5JZhJSOf+8FHncg8eY3Si4nSabh0JhRz5WjPDdJZ/8pL68fwIxi3B7GwpZpevgvW0uX/pg2RUTgGoYOnVq7nxkgwNhRQAq7JM5xcyU0Njtqe/BlOrX2gA7cFv6Gm2+R74bc7T6YANrA+GWMhzEdOWQqYXnaozQC7g72aTCbq6CvhHjymElzyUfB5nngdQeObD4ozJfzWuOL3bgImFropRkwtUDgRYN9JAlk4PdO2KNOe5P2Jte4O1K+UynkgqNkjzF9WCGUfTFVp9H1f7bcv/CTSqnlssxrVEePogGd37iXHPVhU89z9IGAraxj2p9eV6vdkzRLhzRLD2mjf15FyR5NkgO6sPESDHkkX9qgpJfcgFtpjuoBxa2ubb9LYdCm0GvxzJ3Fx93UHx64cxLfZbAWz60p7uLcLcrjGaXkbQZDjQfuNYCR9zLtXAbE2u/xHAg7864W446HHWMPLE/o4PPxj6+R12dc9jMnHqKEJzOirpU7K2vH8fyqoquzePvfGFnA7Gh2zLy8GO8lyfSftcLOj6bZsPb9tou7yWWlS5dOvUw9f/sxXuwiI8Dp3eFlnZUR9xYg0BjH++jF0nkZoaZSjZNdLjE/sYQCYGnMiLKxAk6eFugWl12FAt1+e5lWe1umGXpBaF/g+dNPPUn9PuqD2rrXJ7q9fb35287uLVpeBsDWYVnd3paIfnfnNo1GIzp9ep1fb++OaThETzTRzZvXePRwv9enTpdob3eH3x+NR3R4uEf33rOlZ7MWF/xu79ye744FwbAo6cn1R2h7tK99Vj/c7FLDpo4m1/5JWQ2y5gYO9nv4ZzB55j3ryw/+uVpXHXQTYrzM4fSQLp1+NV3bfdzM22luSUFJjhkLe1wxneYTLmBN8ylKEqVKWhPd2P+SbodLKvBaXIM1jg7R7Yj2UAKIJ+07QtZxPKS8qun28KlGro7bTzxs6P9Pfuln6IEHHqb/8c3fTb/8y79L/+jn39N85q//jXfTxsYJunjhAfrZ9/00Pf3Mkyzhh4NDeteP/C/0f/6dn+d44qf+5rtpOBywRH/6M5+gv/bXf5z+0rt+nP71r/8u/dMP/iJfLyCSH/7Rd9B7f+YDDMb9/X/wN+nq1ctH8gQSIIqAPnjh1VTpDpXVHl93mo1Qi+Tr2tseTZ/+BSv9vCONXCH08rJ85+Y0av1MGK78VJINi37ntJekYxrFa/SKB95Cn3rq101BlMznxFHQ9b0ZPMJDuu0cCewMnrxoSjHAnJ3Rszw1EdXTAKl8tweAyrb+8RLAmLKM1MHkqa9o+izghd//6195J/3k33g3xbFEtBa7v3XrBn37W15LrbBF6P+VJg/uc6D/9OHfoW9+zYMNcaES4Z3h8XP/6D30i7/0s4TuSns8fOcLjz9Gf+LRl1MYhpzckRTj3CYyWlxXtNxdo3Nbf5wu71yl0ENHp6ZZvFst9865o9mV/70oR5PFm7ot3EdMLOwsufnTntd9mxv492PSd5YP3N0B0T2nX0wPnnsVPXPjU00yHouYJDeV64S00r1noRnt7kTTPGLMoTif6E6AiYgxl7m3/VUza2GmLu/9HqXF5A6U8YWYwDMf4liwHjOKwM6Nw28Qn0E6QyyTC2iIt/ickzMYSZbnzfftj/0ciH88Q2ahesDwr3j4e+j24FDz7nY8lWZj3O0imMa3P3Y4+uIvcWi+cEe9xRu5gQgu2hei+Oaf9b3OH+AK8yKqfa+nbh/cUBdOvh44Oz2//VhT/wMVMYyepzjbo177NHluu7lD9dw7OIbmaFJJtt8QuOX3FfKkB9OndVEltnhs8Rt3PMSLtJN8ZdeZgroj02o5eyfEmns3VpXO1ZkNJDTbODPhdvG8JpvGhz9CfGsXFdG3PPL9NIkVZ79wS0nfX6trjepqJxlPn/8BoTsXBlUvcCtDbhD28nL8qVly+3/TVL3XcZw8y4de4LXpxv5Nunjm2zDunr7w/O81eg9XnpVTyqbP0Nf5UHfg63cBuY6smP+58/PHXUU++At8ZxFrMiMI736u+QjEBnIG8fudZfqmF38vHUwymsbbnPsdTW9SGC5XZZkFUbz7I0U5fZbvzUNH7yd5l5t58gfcOLn1s67jX2qFa++u6ypXyvMR9V7dfZ5Orz9Cr3vZWfrCl3+LRrN9c3G2Oe0O6rxASLPw3lHK3BVpPPaNu77+Q/62iPncNYS7Axe686jmbobzcpwHzr6SLp75E3Q4jWh/eMWoQi7hL+LkIEyyw/8rybbfzzUqx4j/le4nzHZxGl39y0p5y2Gw/P1Rulv02ptuUdxWl29/gU6uP0SvfPgHaDx5mq7ufo4OxjfF5/2jPDT9t3q8kAb7us7YCtp0ev0BOn/qVeS4G3RjD61aoG1FaTZFuX7p+91wOHnun45nX/6rhrd31th8BQbIpArS9WT2/A/0uxemS92zP5Lk4zpOD6vA77roGtwdTOn0xovopfc/TEU54u2XpAc0S4bcempn9JgJ7k2gYimj5kWrc3otJNbn89iOq5P5MKajo9P0cQjV9JHYO6na8khjN+aSPq8DtDckbU4FABFDW1vUbq1Sv7NFndYWVXVAo2hMs/gy1TVu8tyiNB/WntuC8Q2SePgLk+jqAjb+tTHAuKY89rqeRld/tKrSp8s6fy8p7de6zKN0z4PXMppu0zhyOYMWJzm1g1N0z5lXmwQ+98DD6jWd95K/vQOiIcuI5u45DT/mzBGSmlSOIegci7P3qT/G9DliKgM6bHHBETXXhFEN2619Oxg9S732Fsc6qAXNK02zcURRcgXDSTAFXU/jHQqDpYq7VaiiaXzwU7Poyt82xz5y99SvgQELKyJy4nTnHxdl9rF+99wHaqd4ec2TtMCIXVSZOhgUPot3BVKe7tNq7xJXC6OxoRNuEFo9O22MQYO3clRilRTDy8yCuQDYPzX7wVYXmhk9prLO7oQG7jX3t+QE65HSWqVrleYjagerVGLqht19TXqG0P/GASV3wxRT2hs+Tf3ukAvW8mJCy93TXFgFcRhNr2nf61RFGcF7RA/SjUl0451puv878/s0vjDxvxoGWEqwd1SUw88PJ5NXdtpn/0orWPsxzw1PounY3KQYqB9uhe7AmUIVyDjaZrHLXV8l2Y7qd09o18HIsgpFMVpoY+5FMr+5mx2gJ7BlUzVtJFlm3TQ7QJjSZJvkJtHsRpbo0TU3xgYNMNogo1l8nUK/Q+1gjeuf8D5nqEoZsjGaPqfQbJjlI4qSbR6Lg6KVJN3lGtbDyXN14HV1rUudlxO/qnPH81pFlk9+YRbf+Mm6zsZ383a+HgZYPiCKAnJaRfG19yTpzvvb4eZfbAUr73Bc/37+hHSg1Gk+LPdGT+ECVV0XKiswqrFUeENstQAAAnZJREFUOSqDdcXtrZurLwZkoTG1HRLJUoUCYS6UshuPN5+p4ljQzUb1yCD+mrsUfTdUvtfhuywMJs9SN1wn3+/xLKN2uE67gyewG7kvDSN1cO7A7yioFxShDcbPaHR08rgdjppnZoCy1pgIY+wV3+sRu1pu2eMP0nz4r5J0731FOX1SFvfVE/9rZABfudQvkXLrOhtEyY2/E6fb7wmD5TcF/vJ3+173NUr59/meH6DQi+nW3GEVk6pucT6grCIKsKXLGXpoyVt+mLd9nO7zRBUYMu6n5dtfSasQ3z69GdQt5X3oV4ZxPBw/xXq61znNnYsYG4OgRyfbjFGt9M6jMo1XgZtCT+PbXIiGIuS6ynnKCZrvStNGCtVj718vF2HJxE3lu0URfTorJv82z0e/UdXJnvmjKXv46on/R2CAcMGchBmhdZmn2eG/xQ+sv+u2X+x7/W/03NYjjuPf65B7mpS76ii3W5SxJ4N9PT2YXjbj1Fy9M3iMfLersmKi1lfuUZ7bQ9WEckpX+26r5tsIomOO7+FbOLN8x8Fdk2bJtmr5yzVm2c3i23qW7DICiKa+WbwrG0c5+nD8rCkLQWmDIE84L6qWDyfPmZHFpp5fdhdu25bVuppoXe7XurhSV8WTZVl8NqtGn6urBFPOLVPMLR6OJUv+GzLgbozgmgsY5bqePlYU08cWFghpainldeR8otxt3Zq2BYXaw3QVJ8qeV1WpdO0Fjs7yGjX+ci9jwQYwAiuvUldVKJ15g6P11brWz+D+FcaT5N5JfNTeUc503JqBQ2bIny0vkNziwn2x5NIwtSPTuko4Y3PnQ24nLjPIviaJP/74/wAxprvtgLDBQQAAAABJRU5ErkJggg==">
+    <div><b>CP Плеер</b><small>Гайд для Windows</small></div>
+  </div>
+  <nav aria-label="Разделы гайда">
+    <a data-n="01" href="#start">Первый запуск</a>
+    <a data-n="02" href="#cable">VB-CABLE</a>
+    <a data-n="03" href="#obs">Звук в OBS</a>
+    <a data-n="04" href="#widget">Панель и виджет</a>
+    <a data-n="05" href="#check">Проверка записи</a>
+    <a data-n="06" href="#tracks">Дорожки и VOD</a>
+    <a data-n="07" href="#twitch">Заказы Twitch</a>
+    <a data-n="08" href="#help">Если что-то не так</a>
+  </nav>
+</aside>
+<main>
+<header>
+  <h1>Как вывести музыку в OBS</h1>
+  <p>Вы слушаете трек в наушниках. Зрители слышат его через виртуальный кабель. Громкость можно менять отдельно для себя и для эфира.</p>
+  <figure aria-label="Два пути звука из CP Плеера">
+    <div class="route">
+      <span><small>В плеере</small>Себе</span><i aria-hidden="true"></i>
+      <span class="end"><small>Ваш выход</small>Наушники</span>
+    </div>
+    <div class="route">
+      <span><small>В плеере</small>На стрим</span><i aria-hidden="true"></i>
+      <span><small>Вход кабеля</small>CABLE Input</span><i aria-hidden="true"></i>
+      <span><small>Выход кабеля</small>CABLE Output</span><i aria-hidden="true"></i>
+      <span><small>В OBS</small>Микшер</span>
+    </div>
+  </figure>
+  <p>Эта схема рассчитана на один компьютер. Для обычного прослушивания достаточно <a href="#start">запустить плеер</a>. Twitch понадобится только для заказов за баллы канала.</p>
+</header>
+
+<section id="start">
+  <h2>Первый запуск и плейлисты</h2>
+  <ol>
+    <li>Распакуйте <b>весь ZIP</b> в папку, где можно сохранять файлы, например в «Документы». Оставьте папку <code>tools</code> рядом с <code>CP_Player.exe</code>.</li>
+    <li>Запустите <b>CP_Player.exe</b>. При первом запуске откроется вкладка «Twitch». Для проверки звука сразу перейдите в <b>«Плейлисты»</b>. Если окно закрыто, нажмите на значок с луной в трее рядом с часами.</li>
+    <li>Выберите плейлист или создайте свой. Введите название песни или вставьте ссылку, например с YouTube или SoundCloud. Нажмите <b>Enter</b> или <b>+</b>. При поиске по названию выберите нужный результат.</li>
+    <li>Нажмите <b>▶</b> у трека. Откройте <b>«Сейчас»</b>, убавьте «Себе» до комфортного уровня и убедитесь, что слышите музыку.</li>
+  </ol>
+  <p>На вкладке «Сейчас» можно поставить трек на паузу, перемотать или переключить. Кнопка <b>♥</b> сохраняет песню в ваш плейлист. Чтобы изменить порядок треков или заказов, перетащите их в списке.</p>
+  <p>Закрытие вкладки оставляет плеер работать. Чтобы полностью его закрыть, нажмите правой кнопкой на значок в трее и выберите <b>«Выход»</b>.</p>
+</section>
+
+<section id="cable">
+  <h2>Установка VB-CABLE и выбор выходов</h2>
+  <p>Если в Windows уже есть устройства <b>CABLE Input</b> и <b>CABLE Output</b> от VB-Audio, сразу переходите к настройке плеера.</p>
+  <h3>В Windows</h3>
+  <ol>
+    <li>Сохраните работу перед перезагрузкой. Скачайте с <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">сайта VB-Audio</a> пакет <b>VB-CABLE Driver</b> для Windows. Для этой схемы достаточно одного кабеля. Драйвер устанавливается отдельно от плеера.</li>
+    <li>Распакуйте все файлы драйвера. Запустите подходящий для вашей системы установщик от имени администратора, для обычной 64-битной Windows — версию x64. Нажмите <b>Install Driver</b> и перезагрузите компьютер.</li>
+    <li>В «Параметры → Система → Звук» проверьте, что Windows по умолчанию выводит звук в ваши наушники или колонки, а для ввода выбран ваш микрофон. Кабель понадобится только плееру и OBS.</li>
+  </ol>
+  <h3>В CP Плеере</h3>
+  <ol>
+    <li>Запустите плеер и откройте <b>«Настройки» → «Звук»</b>.</li>
+    <li>В поле <b>«Себе — наушники»</b> выберите свои наушники.</li>
+    <li>В поле <b>«На стрим»</b> выберите <b>CABLE Input (VB-Audio Virtual Cable)</b>. Через этот вход плеер отправляет музыку в кабель.</li>
+    <li>Нажмите <b>«Сохранить»</b> внизу страницы. <b>Запустите следующий трек</b>, чтобы плеер применил новые устройства.</li>
+  </ol>
+  <p>Откройте «Сейчас». Поставьте оба ползунка выше нуля. <b>«Себе»</b> меняет громкость в наушниках, <b>«Зрителям»</b> меняет уровень сигнала на входе OBS.</p>
+</section>
+
+<section id="obs">
+  <h2>Отдельный источник музыки в OBS</h2>
+  <ol>
+    <li>Откройте нужную сцену в <a href="https://obsproject.com/download" target="_blank" rel="noopener noreferrer">OBS Studio</a>. В блоке <b>«Источники»</b> нажмите <b>+ → «Захват входного аудиопотока»</b> (Audio Input Capture).</li>
+    <li>Выберите «Создать новый», назовите источник <b>«Музыка CP»</b> и нажмите «ОК». В списке устройств выберите <b>CABLE Output (VB-Audio Virtual Cable)</b>. Через этот выход OBS получает музыку. Нажмите «ОК».</li>
+    <li>Запустите трек. В микшере OBS должна двигаться шкала «Музыка CP». Откройте <b>«Расширенные свойства аудио»</b> из меню микшера. В строке «Музыка CP» оставьте <b>мониторинг выключенным</b> (Monitor Off). Вы уже слышите плеер напрямую.</li>
+    <li>Чтобы музыка звучала в другой сцене, добавьте там такой же тип источника и выберите <b>«Добавить существующий» → «Музыка CP»</b>.</li>
+  </ol>
+  <div class="note"><b>Проверьте, откуда OBS ещё получает звук.</b> Если «Звук рабочего стола» захватывает ваши наушники, в эфир попадёт вторая копия музыки. Ползунок «Себе» тогда тоже будет влиять на эфир.</div>
+  <h3>Как убрать дублирование и сохранить звук игры</h3>
+  <ol>
+    <li>Если игра и голосовой чат сейчас слышны только через рабочий стол, сначала добавьте их по отдельности. В «Источники → +» выберите <b>«Захват аудио приложения»</b> (Application Audio Capture) и укажите нужное окно. Если источник игры уже передаёт звук, оставьте его как есть.</li>
+    <li>Проверьте шкалы игры, чата и микрофона. В <b>«Настройки → Аудио»</b> отключите «Звук рабочего стола» для наушников, куда играет плеер. Проверьте и отдельные источники захвата этого выхода в сценах. Сохраните микрофон включённым.</li>
+    <li>Убедитесь, что <b>CABLE Output</b> захватывается только через «Музыка CP». Если кабель также назначен глобальному входу «Микрофон/Aux», уберите его оттуда. Проверьте все сцены, которыми пользуетесь.</li>
+  </ol>
+  <p>У OBS есть отдельные инструкции про <a href="https://obsproject.com/kb/audio-sources" target="_blank" rel="noopener noreferrer">звуковые устройства</a> и <a href="https://obsproject.com/kb/application-audio-capture-guide" target="_blank" rel="noopener noreferrer">захват звука приложений</a>.</p>
+</section>
+
+<section id="widget">
+  <h2>Панель для вас и виджет для зрителей</h2>
+  <p>Оставьте CP Плеер запущенным. Адреса ниже работают при стандартном порте на этом компьютере. Если порт другой, скопируйте актуальные ссылки в <b>«Настройки → Ссылки для OBS»</b> в плеере.</p>
+  <h3>Управление внутри OBS</h3>
+  <div class="address">
+    <a href="http://127.0.0.1:8735/panel" target="_blank" rel="noopener noreferrer">http://127.0.0.1:8735/panel</a>
+    <button type="button" aria-live="polite" hidden>Скопировать</button>
+  </div>
+  <p>В OBS откройте <b>«Док-панели → Пользовательские док-панели браузера»</b>. Введите имя «CP Плеер», вставьте адрес панели в поле URL и нажмите «Применить». Закрепите панель в удобном месте. Если показываете весь экран, убедитесь, что зрителям не видны настройки и коды входа.</p>
+  <h3>Анимированный виджет на сцене</h3>
+  <div class="address">
+    <a href="http://127.0.0.1:8735/widget" target="_blank" rel="noopener noreferrer">http://127.0.0.1:8735/widget</a>
+    <button type="button" aria-live="polite" hidden>Скопировать</button>
+  </div>
+  <ol>
+    <li>В выбранной сцене нажмите <b>«Источники → + → Браузер»</b>. Создайте источник «Текущий трек». Снимите флажок «Локальный файл» и вставьте URL виджета.</li>
+    <li>Для обложки укажите ширину <b>500</b> и высоту <b>170</b>. Для клипа задайте <b>500 × 440</b>. Нажмите «ОК» и расположите виджет поверх изображения игры.</li>
+    <li>В плеере откройте <b>«Сейчас → Виджет на стриме»</b>. Выберите «Обложка» или «Клип» и включите музыку. Ползунок «Раскрыт после смены трека» задаёт время до сворачивания в капсулу. При 0 секунд сразу видна капсула.</li>
+  </ol>
+  <p><a href="https://obsproject.com/kb/browser-source" target="_blank" rel="noopener noreferrer">Источник «Браузер»</a> здесь показывает графику. Клип воспроизводится без звука. Громкость музыки регулируйте через «Зрителям» и источник «Музыка CP».</p>
+</section>
+
+<section id="check">
+  <h2>Проверка перед эфиром</h2>
+  <p>Проверьте звук без запуска трансляции. Перед тестом запомните свои уровни громкости. Отмечайте каждый пункт по мере проверки.</p>
+  <label><input type="checkbox"><span>Включите песню. Убавьте <b>«Себе» до 0</b>. В наушниках музыка исчезнет, а шкала «Музыка CP» в OBS продолжит двигаться. Верните громкость.</span></label>
+  <label><input type="checkbox"><span>Убавьте <b>«Зрителям» до 0</b>. Шкала «Музыка CP» должна замереть, а вы по-прежнему услышите трек. Верните громкость.</span></label>
+  <label><input type="checkbox"><span>Убедитесь, что для тестовой записи выбрана та же дорожка, что для эфира. Нажмите <b>«Начать запись»</b>. Поговорите в микрофон, включите звуки игры. На середине записи выключите звук <b>только у «Музыка CP»</b> в микшере OBS, затем включите обратно. Через 20 секунд остановите запись.</span></label>
+  <label><input type="checkbox"><span>Поставьте плеер на паузу. В OBS выберите <b>«Файл → Показать записи»</b> и прослушайте файл. В середине должны остаться игра и голос без музыки. Если песня слышна весь ролик, <a href="#obs">проверьте захват рабочего стола</a>.</span></label>
+  <label><input type="checkbox"><span>Верните настройки записи, если меняли их для проверки. Убедитесь, что «Музыка CP» включена, запустите трек и проверьте виджет в предпросмотре.</span></label>
+</section>
+
+<section id="tracks">
+  <h2>Как оставить музыку только в эфире</h2>
+  <p>Этот шаг нужен, если вы хотите сохранить запись или архив Twitch (VOD) без музыки. Сначала убедитесь, что музыка идёт в OBS только через кабель. В <b>«Расширенных свойствах аудио»</b> микшера расставьте флажки по примеру.</p>
+  <table aria-label="Пример распределения источников по звуковым дорожкам">
+    <thead><tr><th scope="col">Источник</th><th scope="col">1 · Эфир</th><th scope="col">2 · Без музыки</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Микрофон</th><td>Включить</td><td>Включить</td></tr>
+      <tr><th scope="row">Игра и чат</th><td>Включить</td><td>Включить</td></tr>
+      <tr><th scope="row">Музыка CP</th><td>Включить</td><td class="off">Снять флажок</td></tr>
+    </tbody>
+  </table>
+  <p>В OBS откройте <b>«Настройки → Вывод»</b> и выберите расширенный режим вывода. Если эти номера уже заняты, подставьте свои в таблице и в настройках.</p>
+  <ul>
+    <li><b>Для Twitch.</b> На вкладке «Трансляция» выберите звуковую дорожку <b>1</b>. Включите <a href="https://obsproject.com/kb/twitch-vod-track-guide" target="_blank" rel="noopener noreferrer">Twitch VOD Track</a> и укажите <b>2</b>. Эта опция относится к архиву на Twitch.</li>
+    <li><b>Для файла на компьютере.</b> На вкладке «Запись» оставьте только дорожку <b>2</b>, если нужен один вариант без музыки. Для монтажа можно <a href="https://obsproject.com/kb/multiple-audio-track-recording-guide" target="_blank" rel="noopener noreferrer">записать обе дорожки</a> в MKV. При просмотре такого файла переключайте звуковую дорожку вручную.</li>
+  </ul>
+  <p>Сделайте ещё одну пробную запись с выбранными настройками. На второй дорожке должны остаться голос и игра.</p>
+</section>
+
+<section id="twitch">
+  <h2>Заказы за баллы Twitch</h2>
+  <p>Подключайте Twitch, если на вашем канале доступны награды за баллы. Настраивайте вход вне эфира.</p>
+  <ol>
+    <li>Включите двухфакторную аутентификацию для аккаунта Twitch. В <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener noreferrer">консоли разработчика</a> нажмите <b>Register Your Application</b>.</li>
+    <li>Задайте уникальное имя. В OAuth Redirect URL добавьте <code>http://localhost</code>. Выберите категорию <b>Other</b> и тип клиента <b>Public</b>. После <a href="https://dev.twitch.tv/docs/authentication/register-app/" target="_blank" rel="noopener noreferrer">регистрации</a> нажмите <b>Manage</b> и скопируйте <b>Client ID</b>. Секретный ключ не требуется.</li>
+    <li>В плеере откройте <b>«Twitch»</b>, вставьте Client ID и нажмите «Сохранить». Нажмите <b>«Войти через Twitch»</b> и подтвердите вход на странице Twitch от имени владельца канала. Используйте только код, который показал ваш плеер.</li>
+    <li>В разделе <b>«Новая награда»</b> задайте название, цену в баллах, перезарядку и подсказку «Вставьте ссылку или напишите название песни». Нажмите «Создать». Плеер управляет наградами, которые вы создали через это приложение Twitch.</li>
+  </ol>
+  <h3>Очередь и фильтры</h3>
+  <p>Заказы поступают в <b>«Сейчас → Заказы»</b>. Обычно текущая песня доигрывает, затем идут заказы. В «Настройки → Заказы зрителей» можно включить <b>«Заказ играет сразу»</b>. Тогда заказ прервёт музыку плейлиста, а остальные заказы будут ждать своей очереди.</p>
+  <p>Там же можно ограничить длительность, число просмотров и лайков. Значение 0 отключает соответствующую проверку. Для списка разрешённых сайтов вводите по одному домену в строке. Поиск по названию использует YouTube.</p>
+  <p>В <b>«Стоп-лист»</b> добавляйте ссылки, целые слова или начало слова со звёздочкой, например <code>ремикс*</code>. Плеер проверяет название и исполнителя. Текст песни он не проверяет.</p>
+  <p>Плеер проверяет заказы в порядке поступления. Он принимает до 128 незавершённых заказов одновременно. За следующий заказ при полной очереди плеер запросит возврат баллов.</p>
+  <p>Плеер запрашивает возврат за отклонённый или удалённый из очереди заказ. При ручном пропуске возврат действует, пока прозвучало меньше 30 секунд. Перемотка вперёд не увеличивает это время.</p>
+  <p>Во вкладке <b>«История»</b> видны последние 200 заказов. Если написано «Ожидает подтверждения Twitch», плеер ещё сверяет результат. При сбое сети он повторит запрос автоматически. Перед удалением награды дождитесь завершения всех её заказов.</p>
+</section>
+
+<section id="help">
+  <h2>Если что-то не так</h2>
+  <details open>
+    <summary>Слышу музыку, но шкала OBS не двигается</summary>
+    <p>Проверьте «На стрим → CABLE Input» в плеере и «Музыка CP → Свойства → CABLE Output» в OBS. Сохраните настройки, запустите следующий трек и поднимите «Зрителям» выше нуля. Если кабеля нет в списке, убедитесь, что установили драйвер и перезагрузили Windows.</p>
+  </details>
+  <details>
+    <summary>Шкала двигается, а зрители музыку не слышат</summary>
+    <p>Выберите нужную сцену и включите в ней источник. Уберите заглушение в микшере, проверьте флажок дорожки трансляции и выключите мониторинг. Режим «Только мониторинг» исключает источник из эфира.</p>
+  </details>
+  <details>
+    <summary>Музыка двоится или слышна с задержкой</summary>
+    <p>Если дубль слышен в наушниках, выключите мониторинг музыки в OBS. Нажмите Win + R, введите <code>mmsys.cpl</code>. В «Запись → CABLE Output → Свойства → Прослушать» снимите «Прослушивать с данного устройства». Если дубль есть в записи, проверьте <a href="#obs">второй захват в OBS</a>.</p>
+  </details>
+  <details>
+    <summary>Пропал звук игры, чата или микрофона</summary>
+    <p>Проверьте устройства по умолчанию в Windows. В OBS добавьте недостающее приложение отдельным источником. Для микрофона укажите реальное устройство и проверьте его дорожки. При необходимости временно верните прежний захват рабочего стола и заглушите «Музыка CP» до конца настройки.</p>
+  </details>
+  <details>
+    <summary>Виджет пустой или панель не открывается</summary>
+    <p>Проверьте значок плеера в трее. Скопируйте адреса заново из «Настройки → Ссылки для OBS». Запустите песню, снимите паузу и выберите «Обложка» вместо «Скрыт». В OBS проверьте видимость источника и обновите страницу в свойствах «Браузера».</p>
+  </details>
+  <details>
+    <summary>Заказ на паузе из-за устройства «На стрим»</summary>
+    <p>Проверьте, что CABLE Input доступен в Windows и выбран в «Настройки → Звук → На стрим». Если меняли устройство, сохраните настройки. Нажмите ▶, затем проверьте шкалу «Музыка CP» в OBS. Плеер может проверить передачу звука на устройство. Громкость и выбор дорожки в OBS проверяйте по <a href="#check">тестовой записи</a>.</p>
+  </details>
+  <details>
+    <summary>Плейлист не сохранился</summary>
+    <p>Оставьте плеер открытым. Проверьте свободное место и доступ к папке с программой. Если появилась кнопка «Повторить», нажмите её один раз после устранения причины. Добавлять песни заново не нужно. Если исходный файл недоступен при запуске, плеер защищает его от перезаписи. Восстановите доступ и перезапустите программу.</p>
+  </details>
+  <details>
+    <summary>Песня оборвалась и плеер встал на паузу</summary>
+    <p>При раннем обрыве потока плеер дважды пытается продолжить уже начавшийся трек с места остановки. Если попытки не удались, прочитайте уведомление, проверьте соединение и нажмите ▶ для повтора. Кнопка «Следующий» пропустит трек.</p>
+  </details>
+  <details>
+    <summary>Как обновить Portable и сохранить плейлисты?</summary>
+    <p>Закройте приложение через «Выход» в трее. Сохраните резервную копию папки. Распакуйте новую версию, заменив программу, гайд и папку <code>tools</code> в старой папке. Оставьте рядом с EXE файлы <code>player.json</code>, <code>playlists.json</code>, <code>history.json</code>, <code>loudness.json</code> и <code>player_token.json</code>, если они есть.</p>
+    <p>Файл <b>player_token.json</b> содержит данные входа Twitch. Если хотите поделиться программой, отправляйте исходный ZIP.</p>
+  </details>
+</section>
+<footer><a href="#top">Вернуться к схеме звука</a></footer>
+</main>
+</div>
+<script>
+for (const button of document.querySelectorAll(".address button")) {
+  const link = button.previousElementSibling;
+  button.hidden = false;
+  let reset;
+  button.onclick = async () => {
+    clearTimeout(reset);
+    try {
+      await navigator.clipboard.writeText(link.textContent);
+      button.textContent = "Скопировано";
+    } catch {
+      const selection = window.getSelection();
+      selection.selectAllChildren(link);
+      button.textContent = "Нажмите Ctrl + C";
+    }
+    reset = setTimeout(() => { button.textContent = "Скопировать"; }, 3000);
+  };
+}
+const links = [...document.querySelectorAll("nav a")];
+const sections = links.map(a => document.querySelector(a.hash));
+function markSection() {
+  const current = sections.filter(s => s.getBoundingClientRect().top <= 90).pop();
+  for (const link of links) {
+    if (current && link.hash === "#" + current.id) link.setAttribute("aria-current", "location");
+    else link.removeAttribute("aria-current");
+  }
+}
+window.addEventListener("scroll", markSection, {passive: true});
+markSection();
+window.addEventListener("beforeprint", () => {
+  for (const item of document.querySelectorAll("details:not([open])")) {
+    item.dataset.print = "";
+    item.open = true;
+  }
+});
+window.addEventListener("afterprint", () => {
+  for (const item of document.querySelectorAll("details[data-print]")) {
+    item.open = false;
+    delete item.dataset.print;
+  }
+});
+</script>
+</body>
+</html>
