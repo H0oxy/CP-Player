@@ -57,6 +57,8 @@ The widget is silent. For independent headphone and stream mixes, install [VB-CA
 
 CP Player is written in Rust and embeds the panel and widget. See [development and testing](docs/development.md) for the Windows x64 toolchain, build scripts and tests. [Playback and integration notes](docs/bugs.md) document fixes and remaining edge cases.
 
+See the [post-review fixes report](docs/review-fixes.md) for the verified changes, regression coverage and remaining limitations in 0.7.1.
+
 Both 0.7.1 downloads include [yt-dlp 2026.10.26](https://github.com/yt-dlp/yt-dlp/tree/2026.10.26), [Deno 2.9.8](https://github.com/denoland/deno/tree/v2.9.8) and the [Gyan Windows build](https://www.gyan.dev/ffmpeg/builds/) of [FFmpeg 9.0.2](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2). See each upstream project for source code and license terms. No separate Python, Rust or JavaScript runtime is required to run the player.
 
 ---
