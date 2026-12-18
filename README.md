@@ -4,7 +4,7 @@
 
 A Windows music player for Twitch streamers. Viewers request songs with Channel Points, your playlists fill the gaps, and an animated OBS widget shows what's playing.
 
-[**Download Portable ZIP**](https://github.com/H0oxy/CP-Player/releases/download/v0.7.1/CP_Player_Portable_0.7.1.zip) · [Windows installer](https://github.com/H0oxy/CP-Player/releases/download/v0.7.1/CP_Player_Setup_0.7.1.exe) · [All releases](https://github.com/H0oxy/CP-Player/releases) · [Russian setup guide](https://github.com/H0oxy/CP-Player/releases/download/v0.7.1/CP_Player_Guide_RU.html)
+[**Download Portable ZIP**](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Portable_0.7.2.zip) · [Windows installer](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Setup_0.7.2.exe) · [All releases](https://github.com/H0oxy/CP-Player/releases) · [Russian setup guide](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Guide_RU.html)
 
 ![The OBS widget displays track details, folds into a compact bar, fades out and opens again](docs/images/widget.gif)
 
@@ -47,6 +47,12 @@ The widget is silent. For independent headphone and stream mixes, install [VB-CA
 2. In OBS, add an **Audio Input Capture** source and select **CABLE Output**.
 3. Play a song and check the OBS mixer. Keep monitoring off for that source if you already hear the player in your headphones. Avoid capturing the cable twice or mixing in a second copy through Desktop Audio.
 
+## How the next track is chosen
+
+CP Player prepares up to two tracks ahead. Viewer requests take priority, and the active playlist fills any remaining slots. Moving a request or switching playlists updates the selection while the current song plays.
+
+If a YouTube track cannot start, the player looks for a matching recording on SoundCloud. It checks the artist, title and available duration data. Remove `soundcloud.com` from the allowed sites to disable this search. Once playback starts, recovery stays on the same recording.
+
 ## If playback stops
 
 - **Interrupted track** — the player retries twice from the position reached by the output device. If neither attempt succeeds after playback has started, it pauses and keeps the queue in place. Press Play to retry or Skip to advance.
@@ -59,7 +65,7 @@ CP Player is written in Rust and embeds the panel and widget. See [development a
 
 See the [post-review fixes report](docs/review-fixes.md) for the verified changes, regression coverage and remaining limitations in 0.7.1.
 
-Both 0.7.1 downloads include [yt-dlp 2026.10.26](https://github.com/yt-dlp/yt-dlp/tree/2026.10.26), [Deno 2.9.8](https://github.com/denoland/deno/tree/v2.9.8) and the [Gyan Windows build](https://www.gyan.dev/ffmpeg/builds/) of [FFmpeg 9.0.2](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2). See each upstream project for source code and license terms. No separate Python, Rust or JavaScript runtime is required to run the player.
+Both 0.7.2 downloads include [yt-dlp 2026.10.26](https://github.com/yt-dlp/yt-dlp/tree/2026.10.26), [Deno 2.9.8](https://github.com/denoland/deno/tree/v2.9.8) and the [Gyan Windows build](https://www.gyan.dev/ffmpeg/builds/) of [FFmpeg 9.0.2](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2). See each upstream project for source code and license terms. No separate Python, Rust or JavaScript runtime is required to run the player.
 
 ---
 
@@ -73,9 +79,9 @@ Both 0.7.1 downloads include [yt-dlp 2026.10.26](https://github.com/yt-dlp/yt-dl
 
 ### Скачать и запустить
 
-- **[Portable ZIP](https://github.com/H0oxy/CP-Player/releases/download/v0.7.1/CP_Player_Portable_0.7.1.zip)** — распакуйте архив целиком в папку, где можно сохранять файлы. Запустите `CP_Player.exe`. Оставьте папку `tools` рядом с программой.
-- **[Установщик EXE](https://github.com/H0oxy/CP-Player/releases/download/v0.7.1/CP_Player_Setup_0.7.1.exe)** — установите плеер для текущего пользователя. Ярлык появится в меню «Пуск». При желании можно добавить его и на рабочий стол.
-- **[Гайд на русском](https://github.com/H0oxy/CP-Player/releases/download/v0.7.1/CP_Player_Guide_RU.html)** — скачайте HTML-файл и откройте его в браузере. Внутри пошаговые инструкции по настройке плеера, Twitch, OBS и VB-CABLE. В Portable он уже есть под именем `Гайд.html`.
+- **[Portable ZIP](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Portable_0.7.2.zip)** — распакуйте архив целиком в папку, где можно сохранять файлы. Запустите `CP_Player.exe`. Оставьте папку `tools` рядом с программой.
+- **[Установщик EXE](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Setup_0.7.2.exe)** — установите плеер для текущего пользователя. Ярлык появится в меню «Пуск». При желании можно добавить его и на рабочий стол.
+- **[Гайд на русском](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Guide_RU.html)** — скачайте HTML-файл и откройте его в браузере. Внутри пошаговые инструкции по настройке плеера, Twitch, OBS и VB-CABLE. В Portable он уже есть под именем `Гайд.html`.
 
 Нажмите на значок плеера в трее, чтобы открыть [панель управления](http://127.0.0.1:8735/panel). Во вкладке «Плейлисты» найдите трек по названию, вставьте ссылку или импортируйте целый плейлист. Для этого вход в Twitch не нужен.
 
@@ -103,6 +109,12 @@ Both 0.7.1 downloads include [yt-dlp 2026.10.26](https://github.com/yt-dlp/yt-dl
 1. В настройках плеера выберите свои наушники в поле «Себе» и **CABLE Input** в поле «На стрим».
 2. В OBS добавьте источник «Захват входного аудиопотока» и выберите **CABLE Output**. Если уже слышите плеер в наушниках, оставьте мониторинг этого источника выключенным.
 3. Включите музыку и убавьте «Себе» до нуля. В наушниках станет тихо, а индикатор в микшере OBS должен продолжать двигаться. Верните громкость. Если в записи слышно эхо, проверьте, не попадает ли музыка в эфир ещё и через «Звук рабочего стола».
+
+### Как плеер выбирает следующий трек
+
+Плеер заранее готовит до двух треков. Сначала он берёт заказы зрителей, затем дополняет очередь треками из активного плейлиста. Если переставить заказ или сменить плейлист, плеер сразу обновит выбор.
+
+Если трек с YouTube не запускается, плеер ищет на SoundCloud запись с тем же исполнителем и названием. Если известна длительность, он сверяет и её. Чтобы отключить поиск, уберите `soundcloud.com` из разрешённых сайтов. Если музыка уже заиграла, плеер восстанавливает ту же запись.
 
 ### Если трек оборвался
 
