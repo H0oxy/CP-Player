@@ -1,5 +1,6 @@
 //! Resolve catalog metadata and signed stream URLs using the standalone yt-dlp.
-use anyhow::{Context, Result, bail, ensure};
+pub mod fallback;
+use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, sync::LazyLock, time::Duration};
@@ -111,11 +112,59 @@ pub fn sanitize(error: &str) -> String {
     clean.trim().chars().take(400).collect()
 }
 
+// Only an explicit rights restriction is final. A generic "Video unavailable"
+// can also be a transient extraction or network failure.
+#[derive(Clone, Debug)]
+pub struct Unavailable(pub String);
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+fn extraction_error(stderr: &str) -> anyhow::Error {
+    let error = sanitize(stderr);
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("[youtube]") {
+        let claim = "blocked due to the claimed content by ";
+        if let Some(i) = lower.find(claim) {
+            let owner = error[i + claim.len()..]
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('.');
+            let suffix = if owner.is_empty() || owner.chars().count() > 80 {
+                String::new()
+            } else {
+                format!(" ({owner})")
+            };
+            return Unavailable(format!(
+                "YouTube заблокировал видео по требованию правообладателя{suffix}"
+            ))
+            .into();
+        }
+        if lower.contains("on copyright grounds") || lower.contains("due to a copyright claim") {
+            return Unavailable("YouTube заблокировал видео по требованию правообладателя".into())
+                .into();
+        }
+    }
+    anyhow::anyhow!(
+        "yt-dlp: {}",
+        error.lines().next().unwrap_or("ошибка получения трека")
+    )
+}
+
 async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
     // Shared across lookups from the player, Twitch and simultaneous imports.
     static SLOTS: Semaphore = Semaphore::const_new(3);
     ensure!(
-        http(query) || query.starts_with("ytsearch1:") || query.starts_with("ytsearch5:"),
+        http(query)
+            || query.starts_with("ytsearch1:")
+            || query.starts_with("ytsearch5:")
+            || query.starts_with("scsearch5:"),
         "Нужна ссылка HTTP или HTTPS"
     );
     let _slot = SLOTS.acquire().await?;
@@ -156,11 +205,7 @@ async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
     .context("истекло время ожидания yt-dlp")?
     .context("не удалось запустить yt-dlp")?;
     if !result.status.success() {
-        let error = sanitize(&String::from_utf8_lossy(&result.stderr));
-        bail!(
-            "yt-dlp: {}",
-            error.lines().next().unwrap_or("ошибка получения трека")
-        );
+        return Err(extraction_error(&String::from_utf8_lossy(&result.stderr)));
     }
     serde_json::from_slice(&result.stdout).context("не удалось прочитать данные yt-dlp")
 }
@@ -248,7 +293,14 @@ async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
     } else {
         opts.extend(["-f", FORMAT]);
     }
-    let mut data = extract(q, proxy, &opts).await?;
+    let lookup = extract(q, proxy, &opts);
+    let mut data = if fallback::youtube(q) || q.starts_with("ytsearch1:") {
+        timeout(Duration::from_secs(18), lookup)
+            .await
+            .context("YouTube не ответил вовремя")??
+    } else {
+        lookup.await?
+    };
     if data["entries"].is_array() {
         ensure!(data["entries"][0].is_object(), "ничего не найдено");
         return Ok(data["entries"][0].take());
@@ -281,10 +333,30 @@ async fn rutube_likes(info: &Value, proxy: &str) -> Result<Value> {
     Ok(v["positive"].take())
 }
 
-pub async fn vet(text: &str, s: &Value) -> Result<Value> {
+pub async fn vet(text: &str, s: &Value, imminent: bool) -> Result<(Value, Option<Track>)> {
     let q = query(text, s)?;
     let proxy = string(s, "music_proxy");
-    let mut info = one(&q, proxy, true).await?;
+    // Resolve imminent orders while the old track is still playing. Farther
+    // down the queue a signed URL can expire, so just validate the metadata.
+    let can_switch = (fallback::youtube(&q) || q.starts_with("ytsearch1:")) && fallback::enabled(s);
+    let mut lookup = one(&q, proxy, !imminent).await;
+    if can_switch && lookup.as_ref().is_err_and(|e| !e.is::<Unavailable>()) {
+        lookup = one(&q, proxy, !imminent).await;
+    }
+    let mut info = match lookup {
+        Err(err) if can_switch => {
+            let Ok(original) = fallback::order_meta(&q, proxy).await else {
+                anyhow::bail!("{err}. Укажите исполнителя и название трека вместо ссылки");
+            };
+            let track = fallback::find(&original, s, true)
+                .await
+                .map_err(|why| anyhow::anyhow!("{err}. {why}"))?;
+            let mut meta = track.meta.clone();
+            meta["from_youtube"] = json!(true);
+            return Ok((meta, Some(track)));
+        }
+        result => result?,
+    };
     if info["extractor_key"] == "Rutube"
         && info["like_count"].is_null()
         && s["music_min_likes"].as_u64().unwrap_or(0) > 0
@@ -292,7 +364,8 @@ pub async fn vet(text: &str, s: &Value) -> Result<Value> {
         info["like_count"] = rutube_likes(&info, proxy).await.unwrap_or_default();
     }
     check(&info, s)?;
-    Ok(metadata(&info))
+    let track = imminent.then(|| parse_track(&info, proxy)).transpose()?;
+    Ok((metadata(&info), track))
 }
 
 #[derive(Clone, Debug)]
@@ -348,8 +421,12 @@ fn parse_track(info: &Value, proxy: &str) -> Result<Track> {
         .iter()
         .find(|f| f["vcodec"] != "none")
         .and_then(|v| Stream::from_format(v, info).ok());
+    let mut meta = metadata(info);
+    for key in ["view_count", "like_count"] {
+        meta[key] = info[key].clone();
+    }
     Ok(Track {
-        meta: metadata(info),
+        meta,
         site: host(string(info, "webpage_url")),
         audio: Stream::from_format(audio, info)?,
         video,
@@ -365,6 +442,18 @@ pub async fn resolve(page: &str, proxy: &str) -> Result<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_claim_is_final_but_network_failure_can_retry() {
+        let err = extraction_error(
+            "ERROR: [youtube] BclvXpOt-GO: Video unavailable. It was blocked due to the claimed content by WMG.",
+        );
+        assert!(err.is::<Unavailable>());
+        assert!(err.to_string().contains("WMG"));
+        assert!(
+            !extraction_error("ERROR: [youtube] Video unavailable. Connection timed out")
+                .is::<Unavailable>()
+        );
+    }
     #[test]
     fn restrict_orders_and_redirects() {
         let s = json!({"music_sites":["youtube.com","rutube.ru"],"music_max_minutes":10,"music_min_views":50,"music_min_likes":2});

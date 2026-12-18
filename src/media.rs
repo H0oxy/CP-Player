@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -200,7 +200,7 @@ pub struct Cached {
 
 struct Data {
     ready: VecDeque<Cached>,
-    busy: HashSet<String>,
+    busy: HashMap<String, tokio::task::AbortHandle>,
     gains: Value,
 }
 
@@ -220,7 +220,7 @@ impl Cache {
         Arc::new(Self {
             data: Mutex::new(Data {
                 ready: VecDeque::new(),
-                busy: HashSet::new(),
+                busy: HashMap::new(),
                 gains: levels,
             }),
             slots: Semaphore::new(2),
@@ -242,6 +242,17 @@ impl Cache {
     pub fn gain(&self, key: &str) -> f64 {
         self.data.lock().gains[key].as_f64().unwrap_or_default()
     }
+    // Drop stale work, including downloads still waiting on a semaphore.
+    // Completed files remain in the session cache for repeats.
+    pub fn retain_jobs(&self, wanted: &HashSet<String>) {
+        self.data.lock().busy.retain(|key, job| {
+            if !wanted.contains(key) {
+                job.abort();
+                return false;
+            }
+            !job.is_finished()
+        });
+    }
 
     pub fn fetch(self: &Arc<Self>, key: String, track: Arc<Track>, expected: f64, normalize: bool) {
         let mut d = self.data.lock();
@@ -251,11 +262,13 @@ impl Cache {
             .find(|item| item.key == key)
             .map(|c| c.path.clone());
         let measure = normalize && d.gains[&key].is_null();
-        if (cached.is_some() && !measure) || !d.busy.insert(key.clone()) {
+        if (cached.is_some() && !measure) || d.busy.get(&key).is_some_and(|job| !job.is_finished())
+        {
             return;
         }
         let cache = self.clone();
-        tokio::spawn(async move {
+        let job_key = key.clone();
+        let job = tokio::spawn(async move {
             let _slot = cache.slots.acquire().await.unwrap();
             let path = if let Some(path) = cached {
                 Some(path)
@@ -264,6 +277,7 @@ impl Cache {
                     Ok((path, seconds)) => {
                         let path = Arc::new(path);
                         let mut d = cache.data.lock();
+                        d.ready.retain(|entry| entry.key != key);
                         d.ready.push_back(Cached {
                             key: key.clone(),
                             path: path.clone(),
@@ -297,8 +311,8 @@ impl Cache {
                     crate::log(format!("loudness.json: {e}"))
                 }
             }
-            cache.data.lock().busy.remove(&key);
         });
+        d.busy.insert(job_key, job.abort_handle());
     }
 }
 

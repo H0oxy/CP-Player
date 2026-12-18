@@ -43,6 +43,7 @@ The last command needs a Windows desktop with Explorer, an audio output, Windows
 - `src/main.rs` and `src/tray.rs` handle startup, desktop integration and shutdown.
 - `src/engine.rs` owns the queue, playback generation, position, order replies and history.
 - `src/music.rs` handles search, metadata, thresholds and format selection via yt-dlp.
+- `src/music/fallback.rs` matches YouTube tracks to available SoundCloud recordings and rechecks order restrictions.
 - `src/media.rs` manages FFmpeg, streaming, cache validation and loudness measurement.
 - `src/audio.rs` implements dual-device playback and the five-band analyzer.
 - `src/server.rs` and `src/store.rs` implement the loopback API, validation and persistent data.

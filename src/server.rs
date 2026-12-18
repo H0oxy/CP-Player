@@ -359,6 +359,9 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
         }
         _ => result = e.command(&d).ok_or(StatusCode::BAD_REQUEST)?,
     }
+    if old_rev != e.lib.rev || matches!(cmd, "q_move" | "remove") {
+        e.wake();
+    }
     if (cmd.starts_with("pl_") || old_rev != e.lib.rev)
         && let Some(message) = e.lib.save_error()
     {

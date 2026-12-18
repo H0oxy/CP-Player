@@ -106,5 +106,17 @@
 ## Clip lags the music by 1-6 s
 - `-ss` with `-c:v copy` starts at the keyframe before the seek point plus ffmpeg/browser buffering. Cover and Hidden modes do not have this lag.
 
-## Orders accepted after a quick check, sound resolved in the background
-- `music::vet` uses lightweight metadata extraction. Background preparation and active playback share a single pending stream lookup per entry.
+## Track changes stalled after a playlist switch or a queue edit
+
+- **Symptom** Switching playlists or moving a request while another song played could leave a long silence at the next transition.
+- **Cause** Preparation picked one item after resolving the current track. Edits could leave that prediction stale, and playback ignored notifications that did not interrupt the current decoder. Orders near the front also incurred two separate lookups.
+- **Fix in 0.7.2** Predict the next two positions, taking orders first and filling the remaining positions from the active playlist, including a suspended track. Refresh the prediction when the queue or library changes. Reuse an in-flight lookup when its track starts and cancel obsolete work. Imminent orders retain the stream from validation. Later requests use lightweight metadata until they approach the front.
+- **Verification** Queue tests cover edits, wraparound, playlist selection and immediate requests. A loopback test reorders three new requests during playback, waits for the two predicted files, disconnects the server and starts the new first request. The session still retains at most 12 completed files. A late request may need time to resolve or buffer.
+
+## Repeated attempts to play unavailable YouTube recordings
+
+- **Symptom** A video blocked by a rights holder could stall the queue through repeated attempts to open the same URL.
+- **Cause** All extraction errors went through the same retry path. Failed background lookups discarded the reason.
+- **Fix in 0.7.2** Recognize explicit rights claims immediately. Before any audio has played, retry a temporary YouTube lookup failure once and search SoundCloud if allowed. The search examines five results, resolves up to two matching candidates and has an 18-second budget. Require matching artist and title and compare duration when available. Exclude marked previews, DRM-protected formats and mismatched versions. Apply the blacklist and enforce request limits on the alternate recording. Keep the playlist URL and use the actual media URL for the audio cache.
+- **Verification** Tests exercise the WMG error, network failures, version and duration mismatches, blocked links, request limits and a single refund for an unavailable order. An isolated player test with a simulated catalogue selected the exact recording after a remix and kept the original playlist URL.
+- **Limits** Removing `soundcloud.com` from allowed sites disables the fallback. A blocked link without public metadata may require the viewer to supply an artist and title. Matching uses metadata, so it cannot guarantee identical audio. Once a song has started, recovery stays on that recording.

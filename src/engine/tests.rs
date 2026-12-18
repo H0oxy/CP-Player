@@ -14,6 +14,75 @@ fn enqueue(e: &mut Engine, n: u8) -> u64 {
 }
 
 #[test]
+fn lookahead_follows_orders_and_playlist_edits_without_consuming_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, (1..=4).map(track).collect());
+    e.take_next();
+    let titles = |e: &mut Engine| {
+        e.lookahead()
+            .iter()
+            .map(|t| t.meta["title"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&mut e), [json!("Song 2"), json!("Song 3")]);
+    e.command(&json!({"cmd":"pl_move","url":track(4)["url"],"to":1}));
+    assert_eq!(titles(&mut e), [json!("Song 4"), json!("Song 2")]);
+    let a = enqueue(&mut e, 5);
+    assert_eq!(titles(&mut e), [json!("Song 5"), json!("Song 4")]);
+    let b = enqueue(&mut e, 6);
+    let c = enqueue(&mut e, 7);
+    e.command(&json!({"cmd":"q_move","eid":c,"to":0}));
+    assert_eq!(titles(&mut e), [json!("Song 7"), json!("Song 5")]);
+    e.command(&json!({"cmd":"remove","eid":a}));
+    assert_eq!(titles(&mut e), [json!("Song 7"), json!("Song 6")]);
+    e.position = 42.;
+    e.play_now(c);
+    assert_eq!(titles(&mut e), [json!("Song 6"), json!("Song 1")]);
+    e.finish(true);
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().id, b);
+    assert_eq!(titles(&mut e), [json!("Song 1"), json!("Song 4")]);
+    e.finish(true);
+    e.take_next();
+    assert_eq!(e.position, 41.);
+    assert_eq!(e.current.as_ref().unwrap().meta["title"], "Song 1");
+    let other = e.lib.create("Other", true, "");
+    e.lib.add(&other, vec![track(8), track(9)]);
+    e.lib.set_pos(&other, 1);
+    assert_eq!(titles(&mut e), [json!("Song 9"), json!("Song 8")]);
+    assert_eq!(e.lib.peek().unwrap().1, 1);
+}
+
+#[tokio::test]
+async fn unavailable_preload_refunds_once_and_does_not_skip_the_next_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let generation = {
+        let mut e = app.inner.lock();
+        enqueue(&mut e, 1);
+        enqueue(&mut e, 2);
+        let item = e.orders.front().unwrap();
+        assert!(
+            item.ready
+                .set(Err(music::Unavailable("WMG".into())))
+                .is_ok()
+        );
+        e.take_next();
+        e.generation
+    };
+    play_current(&app.inner, generation).await;
+    assert_eq!(replies.try_recv().unwrap(), ("1".into(), false));
+    assert!(replies.try_recv().is_err());
+    let mut e = app.inner.lock();
+    assert!(e.log[0]["reason"].as_str().unwrap().contains("WMG"));
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().meta["title"], "Song 2");
+}
+
+#[test]
 fn failed_reconnect_keeps_order_position_and_next_item() {
     let dir = tempfile::tempdir().unwrap();
     let (app, mut answers) = App::new(dir.path());
@@ -22,9 +91,9 @@ fn failed_reconnect_keeps_order_position_and_next_item() {
     let next = enqueue(&mut e, 2);
     e.take_next();
     e.position = 45.25;
-    assert!(e.retry(0, "reset"));
-    assert!(e.retry(1, "timeout"));
-    assert!(!e.retry(2, "offline"));
+    assert!(e.retry(0, &anyhow::anyhow!("reset")));
+    assert!(e.retry(1, &anyhow::anyhow!("timeout")));
+    assert!(!e.retry(2, &anyhow::anyhow!("offline")));
     assert_eq!(e.snapshot()["now"]["eid"], first);
     assert_eq!(e.snapshot()["queue"][0]["eid"], next);
     assert_eq!(e.elapsed(), 45.25);
@@ -230,6 +299,86 @@ async fn full(headers: axum::http::HeaderMap) -> axum::response::Response {
 }
 
 #[tokio::test]
+#[ignore = "Requires FFmpeg and an audio output. Uses a private loopback server and silence."]
+async fn arriving_orders_are_cached_while_playing_and_switch_offline() {
+    use axum::{Router, routing::get};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let routes = Router::new().route("/{name}", get(full));
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let add = |engine: &mut Engine, n| {
+        let id = enqueue(engine, n);
+        let item = engine.orders.back_mut().unwrap();
+        let url = format!("{base}/{n}.wav");
+        item.meta["url"] = json!(url);
+        item.meta["duration"] = json!(3.);
+        let t = Track {
+            meta: item.meta.clone(),
+            site: "localhost".into(),
+            audio: Stream {
+                url,
+                headers: String::new(),
+            },
+            video: None,
+            proxy: String::new(),
+        };
+        assert!(item.ready.set(Ok(Arc::new(t))).is_ok());
+        id
+    };
+    let first = {
+        let mut engine = app.inner.lock();
+        engine.s["normalize"] = json!(false);
+        engine.s["volume_self"] = json!(0.);
+        add(&mut engine, 1)
+    };
+    let worker = tokio::spawn(run(app.inner.clone()));
+    let wait_playing = async |id: u64| {
+        timeout(Duration::from_secs(3), async {
+            loop {
+                let state = app.inner.lock().snapshot();
+                if state["now"]["playing"] == true && state["now"]["eid"] == id {
+                    break;
+                }
+                sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    wait_playing(first).await;
+    let (cache, third) = {
+        let mut e = app.inner.lock();
+        add(&mut e, 2);
+        add(&mut e, 3);
+        let third = add(&mut e, 4);
+        e.command(&json!({"cmd":"q_move","eid":third,"to":0}));
+        e.wake();
+        (e.cache.clone(), third)
+    };
+    timeout(Duration::from_secs(3), async {
+        while [2, 4]
+            .iter()
+            .any(|n| cache.file(&url_key(&format!("{base}/{n}.wav"))).is_none())
+        {
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(cache.file(&url_key(&format!("{base}/3.wav"))).is_none());
+    assert_eq!(app.inner.lock().snapshot()["now"]["eid"], first);
+    server.abort();
+    let _ = server.await;
+    app.inner.lock().command(&json!({"cmd":"skip"}));
+    wait_playing(third).await;
+    assert_eq!(replies.try_recv().unwrap(), ("1".into(), false));
+    assert!(replies.try_recv().is_err());
+    worker.abort();
+}
+
+#[tokio::test]
 #[ignore = "Requires FFmpeg and an audio output. Uses a private loopback server and muted audio."]
 async fn cached_order_survives_offline_catalog_and_missing_cable() {
     use axum::{Router, routing::get};
@@ -347,7 +496,7 @@ async fn check_recovery(duration: f64) {
             proxy: String::new(),
             video: None,
         };
-        assert!(item.ready.set(Arc::new(track)).is_ok());
+        assert!(item.ready.set(Ok(Arc::new(track))).is_ok());
         let (id, key) = (item.id, item.key());
         engine.select_entry(item, 0.);
         (id, engine.generation, key)

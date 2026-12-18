@@ -23,7 +23,21 @@ use tokio::{
 
 const REFUND_BEFORE: f64 = 30.;
 const RETRIES: u8 = 2;
-type Ready = Arc<OnceCell<Arc<Track>>>;
+const LOOKAHEAD: usize = 2;
+type Ready = Arc<OnceCell<Result<Arc<Track>, music::Unavailable>>>;
+
+struct Preload {
+    item: Entry,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lookup {
+    Preload,
+    Start,
+    Alternate,
+    Recover,
+}
 
 #[derive(Clone)]
 enum Origin {
@@ -39,6 +53,8 @@ struct Entry {
     meta: Value,
     user: String,
     ready: Ready,
+    // Keep the playlist URL stable when an alternate recording plays.
+    alternative: Option<String>,
     // Audio actually rendered across pauses, seeks and requeues. A seek is not listening time.
     heard: f64,
 }
@@ -64,11 +80,77 @@ impl Entry {
         json!({"eid":self.id,"title":string(&self.meta,"title"),"artist":string(&self.meta,"artist"),
           "duration":self.duration(),"thumbnail":string(&self.meta,"thumbnail"),"user":self.user})
     }
-    async fn resolve(&self, proxy: &str) -> Result<Arc<Track>> {
+    fn audio_key(&self) -> String {
+        if let Some(page) = &self.alternative {
+            return url_key(page);
+        }
+        if let Some(t) = self.track()
+            && t.site == "soundcloud.com"
+            && music::fallback::youtube(self.url())
+        {
+            return url_key(string(&t.meta, "url"));
+        }
+        self.key()
+    }
+
+    async fn resolve(&self, settings: &Value, mode: Lookup) -> Result<Arc<Track>> {
+        // Share both successful lookups and definite rights blocks with
+        // playback. Network errors leave the cell empty for recovery.
         self.ready
-            .get_or_try_init(|| async { music::resolve(self.url(), proxy).await.map(Arc::new) })
-            .await
-            .cloned()
+            .get_or_try_init(|| async {
+                let page = self.alternative.as_deref().unwrap_or(self.url());
+                let can_switch = mode != Lookup::Recover
+                    && self.heard == 0.
+                    && music::fallback::youtube(page)
+                    && music::fallback::enabled(settings);
+                let proxy = string(settings, "music_proxy");
+                let result = if mode == Lookup::Alternate && can_switch {
+                    // The decoder received no audio from either YouTube URL.
+                    Err(anyhow::anyhow!("YouTube не отдал звук"))
+                } else {
+                    let lookup = music::resolve(page, proxy).await;
+                    if can_switch
+                        && lookup
+                            .as_ref()
+                            .is_err_and(|e| !e.is::<music::Unavailable>())
+                    {
+                        // Retry transient extraction failures during prefetch,
+                        // so the fallback can be ready before the switch.
+                        music::resolve(page, proxy).await
+                    } else {
+                        lookup
+                    }
+                };
+                match result {
+                    Ok(track) => Ok(Ok(Arc::new(track))),
+                    Err(err) if can_switch => {
+                        let other = music::fallback::find(
+                            &self.meta,
+                            settings,
+                            matches!(self.origin, Origin::Order(_)),
+                        )
+                        .await;
+                        match other {
+                            Ok(track) => Ok(Ok(Arc::new(track))),
+                            // A temporary outage during prefetch can be over by
+                            // the time the listener actually reaches this song.
+                            Err(_)
+                                if mode == Lookup::Preload && !err.is::<music::Unavailable>() =>
+                            {
+                                Err(err)
+                            }
+                            Err(why) => Ok(Err(music::Unavailable(format!("{err}. {why}")))),
+                        }
+                    }
+                    Err(err) => err.downcast::<music::Unavailable>().map(Err),
+                }
+            })
+            .await?
+            .clone()
+            .map_err(Into::into)
+    }
+    fn track(&self) -> Option<&Arc<Track>> {
+        self.ready.get()?.as_ref().ok()
     }
     fn fill(&mut self, t: &Track) {
         for k in ["title", "artist", "thumbnail"] {
@@ -96,7 +178,7 @@ pub struct Engine {
     orders: VecDeque<Entry>,
     previous: VecDeque<Entry>,
     resume: Option<(Entry, f64)>,
-    upcoming: Option<Entry>,
+    upcoming: Vec<Preload>,
     position: f64,
     playback: Playback,
     paused: bool,
@@ -140,7 +222,7 @@ impl Engine {
             orders: VecDeque::new(),
             previous: VecDeque::new(),
             resume: None,
-            upcoming: None,
+            upcoming: Vec::new(),
             position: 0.,
             playback: Playback::new(),
             paused: false,
@@ -168,6 +250,7 @@ impl Engine {
             meta,
             user,
             ready: Ready::default(),
+            alternative: None,
             heard: 0.,
         }
     }
@@ -312,6 +395,7 @@ impl Engine {
             self.save_history();
         }
         self.added = Value::Null;
+        self.wake();
     }
     fn answer(&mut self, e: &Entry, accepted: bool, reason: &str) {
         if let Origin::Order(oid) = &e.origin {
@@ -357,12 +441,15 @@ impl Engine {
     fn playlist_entry(&mut self, pid: &str, index: usize) -> Option<Entry> {
         let meta = self.lib.get(pid)?.tracks.get(index)?.clone();
         let key = url_key(string(&meta, "url"));
-        if self
-            .upcoming
-            .as_ref()
-            .is_some_and(|e| e.key() == key && matches!(&e.origin,Origin::Playlist(id) if id==pid))
-        {
-            return self.upcoming.take();
+        if let Some(job) = self.upcoming.iter().find(|job| {
+            job.item.key() == key
+                && matches!(&job.item.origin,Origin::Playlist(id) if id==pid)
+                && self.current.as_ref().is_none_or(|e| e.id != job.item.id)
+        }) {
+            return Some(Entry {
+                meta,
+                ..job.item.clone()
+            });
         }
         Some(self.entry(Origin::Playlist(pid.into()), meta, String::new()))
     }
@@ -394,42 +481,76 @@ impl Engine {
         }
     }
 
-    fn prefetch(&self, item: Entry) {
-        let key = item.key();
-        if self.cache.file(&key).is_some() {
-            return;
-        }
-        let proxy = string(&self.s, "music_proxy").to_owned();
-        let normalize = self.s["normalize"] == true;
-        let cache = self.cache.clone();
-        tokio::spawn(async move {
-            if let Ok(t) = item.resolve(&proxy).await {
-                let duration = t.meta["duration"]
-                    .as_f64()
-                    .filter(|d| *d > 0.)
-                    .unwrap_or(item.duration());
-                cache.fetch(key, t, duration, normalize);
-            }
-        });
-    }
-    fn prefetch_next(&mut self) {
-        if let Some(order) = self.orders.front() {
-            self.prefetch(order.clone());
-            return;
-        }
+    // Predict take_next without advancing a playlist or consuming an order.
+    fn lookahead(&mut self) -> Vec<Entry> {
+        let mut next: Vec<_> = self.orders.iter().take(LOOKAHEAD).cloned().collect();
         let Some((p, i)) = self.lib.peek() else {
-            return;
+            return next;
         };
-        let url = string(&p.tracks[i], "url");
-        if self.upcoming.as_ref().is_some_and(|e| e.url() == url)
-            || self.current.as_ref().is_some_and(|e| e.url() == url)
-        {
-            return;
+        let (pid, len) = (p.id.clone(), p.tracks.len());
+        for offset in 0..len.min(LOOKAHEAD - next.len()) {
+            let index = (i + offset) % len;
+            if offset == 0
+                && let Some((e, _)) = &self.resume
+                && matches!(&e.origin, Origin::Playlist(id) if id == &pid)
+                && e.url() == string(&self.lib.get(&pid).unwrap().tracks[index], "url")
+            {
+                next.push(e.clone());
+            } else if let Some(item) = self.playlist_entry(&pid, index) {
+                next.push(item);
+            }
         }
-        let id = p.id.clone();
-        if let Some(e) = self.playlist_entry(&id, i) {
-            self.prefetch(e.clone());
-            self.upcoming = Some(e);
+        next
+    }
+
+    fn prefetch_next(&mut self) {
+        let mut wanted = HashSet::new();
+        if let Some(current) = &self.current {
+            wanted.insert(current.audio_key());
+            wanted.insert(current.key());
+        }
+        let mut next = self.lookahead();
+        next.retain(|e| {
+            let fresh = wanted.insert(e.key());
+            wanted.insert(e.audio_key());
+            fresh
+        });
+        self.cache.retain_jobs(&wanted);
+        let mut old = std::mem::take(&mut self.upcoming);
+        for item in next {
+            if let Some(i) = old.iter().position(|job| job.item.id == item.id) {
+                self.upcoming.push(old.swap_remove(i));
+                continue;
+            }
+            let cache = self.cache.clone();
+            let settings = self.s.clone();
+            let pending = item.clone();
+            let task = tokio::spawn(async move {
+                if cache.file(&pending.audio_key()).is_none()
+                    && let Ok(t) = pending.resolve(&settings, Lookup::Preload).await
+                {
+                    let duration = t.meta["duration"]
+                        .as_f64()
+                        .filter(|d| *d > 0.)
+                        .unwrap_or(pending.duration());
+                    cache.fetch(
+                        pending.audio_key(),
+                        t,
+                        duration,
+                        settings["normalize"] == true,
+                    );
+                }
+            });
+            self.upcoming.push(Preload { item, task });
+        }
+        for job in old {
+            // A promoted item shares its in-flight lookup with play_current.
+            if self.current.as_ref().is_some_and(|e| e.id == job.item.id) && !job.task.is_finished()
+            {
+                self.upcoming.push(job);
+            } else {
+                job.task.abort();
+            }
         }
     }
 
@@ -469,10 +590,16 @@ impl Engine {
                 string(&e.meta, "title")
             ));
             self.fails += 1;
-            if self.fails >= 3 && self.orders.is_empty() {
+            let limit = self
+                .lib
+                .peek()
+                .map_or(3, |(p, _)| p.tracks.len().min(3) as u8);
+            if self.fails >= limit && self.orders.is_empty() {
                 self.paused = true;
                 self.fails = 0;
-                self.notice("Три трека подряд не открылись — плейлист на паузе. Проверьте интернет или прокси");
+                self.notice(
+                    "Не удалось открыть треки. Плейлист на паузе. Проверьте ссылки и подключение",
+                );
             }
         }
     }
@@ -646,13 +773,13 @@ impl Engine {
         if self.paused || cur.id != eid || !seek.is_finite() {
             return None;
         }
-        clip(cur.ready.get()?, seek)
+        clip(cur.track()?, seek)
     }
 
     pub fn snapshot(&self) -> Value {
         let now = self.current.as_ref().map(|e| {
             let mut view = e.view();
-            let track = e.ready.get();
+            let track = e.track();
             let live = self.playback.live();
             let name = match &e.origin {
                 Origin::Playlist(p) => self.lib.get(p).map(|p| p.name.as_str()).unwrap_or_default(),
@@ -692,14 +819,17 @@ impl Engine {
 }
 
 pub async fn order(inner: Shared, oid: String, user: String, text: String) {
-    let settings = inner.lock().s.clone();
-    let result = music::vet(&text, &settings).await;
+    let (settings, imminent) = {
+        let e = inner.lock();
+        (e.s.clone(), !e.paused && e.orders.len() < LOOKAHEAD)
+    };
+    let result = music::vet(&text, &settings, imminent).await;
     let mut engine = inner.lock();
-    let item = result.and_then(|m| match store::banned(&engine.s, &m) {
+    let item = result.and_then(|(m, track)| match store::banned(&engine.s, &m) {
         Some(reason) => Err(anyhow::anyhow!(reason)),
-        None => Ok(m),
+        None => Ok((m, track)),
     });
-    let meta = match item {
+    let (meta, track) = match item {
         Ok(m) => m,
         Err(err) => {
             let reason = err.to_string();
@@ -712,9 +842,8 @@ pub async fn order(inner: Shared, oid: String, user: String, text: String) {
         }
     };
     let e = engine.entry(Origin::Order(oid), meta, user);
-    // Only the next customer needs prefetch. Do not start a resolver per purchase.
-    if engine.orders.is_empty() && engine.current.is_some() && !engine.paused {
-        engine.prefetch(e.clone());
+    if let Some(track) = track {
+        let _ = e.ready.set(Ok(Arc::new(track)));
     }
     let id = e.id;
     engine.added = json!({"id":id,"title":e.meta["title"],"artist":e.meta["artist"],"user":e.user,"thumbnail":e.meta["thumbnail"]});
@@ -738,7 +867,7 @@ enum Failure {
 }
 
 impl Engine {
-    fn retry(&mut self, attempt: u8, error: &str) -> bool {
+    fn retry(&mut self, attempt: u8, error: &anyhow::Error) -> bool {
         let pos = self.elapsed();
         let heard = self.playback.heard();
         crate::log(format!(
@@ -752,7 +881,7 @@ impl Engine {
         self.position = pos;
         self.playback = Playback::new();
         e.heard += heard;
-        if attempt < RETRIES {
+        if attempt < RETRIES && !error.is::<music::Unavailable>() {
             if attempt == 0 && pos > 0. {
                 self.notice(format!(
                     "Звук прервался на {pos:.1} с. Восстанавливаю воспроизведение"
@@ -761,41 +890,68 @@ impl Engine {
             return true;
         }
         if pos > 0. || e.heard > 0. {
-            if self.cache.file(&e.key()).is_none() {
+            if self.cache.file(&e.audio_key()).is_none() {
                 e.ready = Ready::default();
             }
             self.paused = true;
             self.notice(format!("Не удалось продолжить с {pos:.1} с. Нажмите ▶ для повтора или пропустите трек. {error}"));
         } else {
-            self.failed(error);
+            self.failed(&error.to_string());
         }
         false
     }
 }
 
-async fn attempt(inner: &Shared, generation: u64, item: Entry) -> std::result::Result<(), Failure> {
-    let (cache, settings) = {
+async fn attempt(
+    inner: &Shared,
+    generation: u64,
+    item: Entry,
+    last_try: bool,
+) -> std::result::Result<(), Failure> {
+    let (cache, settings, at_start) = {
         let e = inner.lock();
-        (e.cache.clone(), e.s.clone())
+        (e.cache.clone(), e.s.clone(), e.position == 0.)
     };
-    let key = item.key();
     // A verified local file is sufficient even when the catalogue is offline.
-    let cached = cache.file(&key);
+    let cached = cache.file(&item.audio_key());
     let track = if let Some(c) = &cached {
-        let _ = item.ready.set(c.track.clone());
+        let _ = item.ready.set(Ok(c.track.clone()));
         c.track.clone()
     } else {
-        item.resolve(string(&settings, "music_proxy"))
+        let mode = if !at_start || item.heard > 0. {
+            Lookup::Recover
+        } else if last_try {
+            Lookup::Alternate
+        } else {
+            Lookup::Start
+        };
+        item.resolve(&settings, mode)
             .await
             .map_err(Failure::Stream)?
     };
+    let key = item.audio_key();
     let cached = cached.or_else(|| cache.file(&key));
     let (expected, playback, seek) = {
         let mut engine = inner.lock();
         if engine.generation != generation {
             return Ok(());
         }
+        let alternate = track.site == "soundcloud.com"
+            && (music::fallback::youtube(item.url()) || item.meta["from_youtube"] == true);
+        if alternate {
+            if let Some(reason) = store::banned(&engine.s, &item.meta) {
+                return Err(Failure::Rejected(reason));
+            }
+            music::fallback::recheck(&track, &engine.s, matches!(item.origin, Origin::Order(_)))
+                .map_err(|err| Failure::Rejected(err.to_string()))?;
+            if item.alternative.is_none() {
+                engine.notice("YouTube недоступен. Нашёл этот трек на SoundCloud");
+            }
+        }
         let current = engine.current.as_mut().unwrap();
+        if alternate {
+            current.alternative = Some(string(&track.meta, "url").to_owned());
+        }
         current.fill(&track);
         if current.duration() <= 0.
             && let Some(c) = &cached
@@ -807,7 +963,6 @@ async fn attempt(inner: &Shared, generation: u64, item: Entry) -> std::result::R
             return Err(Failure::Rejected(reason));
         }
         engine.session += 1;
-        engine.prefetch_next();
         engine.sync_volume();
         if matches!(item.origin, Origin::Order(_)) && !string(&settings, "device_stream").is_empty()
         {
@@ -887,12 +1042,16 @@ async fn play_current(inner: &Shared, generation: u64) {
             }
             // The cache may have finished during the retry delay. Keep its stream
             // metadata for offline playback. Otherwise obtain a fresh signed URL.
-            if number > 0 && e.cache.file(&e.current.as_ref().unwrap().key()).is_none() {
+            if number > 0
+                && e.cache
+                    .file(&e.current.as_ref().unwrap().audio_key())
+                    .is_none()
+            {
                 e.current.as_mut().unwrap().ready = Ready::default();
             }
             e.current.clone().unwrap()
         };
-        let outcome = attempt(inner, generation, item).await;
+        let outcome = attempt(inner, generation, item, number == RETRIES).await;
         {
             let mut e = inner.lock();
             if e.generation != generation {
@@ -910,7 +1069,7 @@ async fn play_current(inner: &Shared, generation: u64) {
                     ));
                 }
                 Err(Failure::Stream(error)) => {
-                    if e.retry(number, &error.to_string()) {
+                    if e.retry(number, &error) {
                         continue;
                     }
                 }
@@ -928,6 +1087,9 @@ pub async fn run(inner: Shared) {
             if !e.paused && e.current.is_none() {
                 e.take_next();
             }
+            if !e.paused {
+                e.prefetch_next();
+            }
             (!e.paused && e.current.is_some()).then_some(e.generation)
         };
         let Some(generation) = generation else {
@@ -939,7 +1101,11 @@ pub async fn run(inner: Shared) {
         loop {
             tokio::select! {
                 biased;
-                _=changed.notified()=>if inner.lock().generation!=generation {break},
+                _=changed.notified()=>{
+                    let mut e = inner.lock();
+                    if e.generation != generation {break}
+                    e.prefetch_next();
+                },
                 _=&mut play=>break,
             }
         }
