@@ -563,10 +563,11 @@ async function cmd(c, extra) {
   const result = await post("/api/cmd", {cmd: c, ...extra});
   // При поиске и добавлении ошибка выводится рядом с полем ввода.
   if (!result.ok && c !== "pl_search" && c !== "pl_add") toast(result.error);
-  // Ползунок меняется локально на каждом шаге, остальное состояние обновит обычный опрос.
-  if (c !== "volume" || !result.ok) tick();
+  // Смена трека и очереди уже будит поток состояния. Ползунок двигается локально.
+  if (!result.ok || (c !== "volume" && !(liveUpdates() && playbackCommands.has(c)))) tick();
   return result;
 }
+const playbackCommands = new Set(["pause","seek","skip","ban","back","play_now","pl_play","pl_select","q_move","remove","pl_move"]);
 
 function toast(text) {
   const t = h("div", {class: "toast", text});
@@ -584,6 +585,9 @@ function go(name) {
   if (name === "hist") loadHistory();
   if (name === "set") loadSettings();
   if (name === "tw") loadTwitch();
+  if ((name === "lists" || name === "ban") && S && S.rev !== libRev) loadLibrary();
+  if (name === "lists" && lib) markCurrent();
+  if (name === "now") scheduleFrame();
   try { localStorage.setItem("cp-tab", name); } catch (e) {}
   scrollTo(0, 0);
 }
@@ -593,6 +597,35 @@ document.addEventListener("click", e => { const g = e.target.closest("[data-goto
 /* --- состояние --- */
 let S = null, lib = null, libRev = 0, lastNotice = null, base = 0, at = 0, dur = 0, moving = false, dragging = null;
 let stateRequest = 0, stateApplied = 0;
+const pendingReads = new Map();
+async function read(path) {
+  pendingReads.get(path)?.abort();
+  const controller = new AbortController();
+  pendingReads.set(path, controller);
+  const timer = setTimeout(() => controller.abort(), path === "/api/settings" ? 15000 : 2500);
+  try {
+    const r = await fetch(path, {cache:"no-store", signal:controller.signal});
+    if (r.ok === false) throw new Error();
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+    if (pendingReads.get(path) === controller) pendingReads.delete(path);
+  }
+}
+
+let updates = null, lastPush = -Infinity;
+const liveUpdates = () => updates?.readyState === 1 && performance.now() - lastPush < 1600;
+function subscribe() {
+  if (updates || typeof EventSource === "undefined") return;
+  updates = new EventSource("/api/updates");
+  updates.addEventListener("state", event => {
+    const s = JSON.parse(event.data);
+    lastPush = performance.now();
+    stateApplied = ++stateRequest;
+    pendingReads.get("/api/state")?.abort();
+    applyState(s);
+  });
+}
 
 $("library-retry").onclick = async () => {
   $("library-retry").disabled = true;
@@ -610,9 +643,9 @@ function renderLibraryWarning(s) {
 async function tick() {
   const request = ++stateRequest;
   let s;
-  try { s = await (await fetch("/api/state", {cache: "no-store"})).json(); }
+  try { s = await read("/api/state"); }
   catch {
-    if (request > stateApplied) {
+    if (request === stateRequest) {
       stateApplied = request;
       $("dj").classList.remove("on"); $("dj").lastChild.textContent = "Плеер выключен";
     }
@@ -620,6 +653,10 @@ async function tick() {
   }
   if (request < stateApplied) return;
   stateApplied = request;
+  applyState(s);
+  subscribe();
+}
+function applyState(s) {
   if (S && s.instance !== S.instance) {
     libRev = 0; histRev = -1; lastNotice = null; twClientId = null;
     historyApplied = ++historyRequest;
@@ -639,8 +676,8 @@ async function tick() {
     dj.lastChild.textContent = s.twitch.login ? s.twitch.login + (s.twitch.online ? "" : " — нет связи")
       : s.twitch.busy ? "Twitch подключается…" : s.twitch.client_id ? "Twitch: войдите" : "Twitch: нет Client ID";
   }
-  if (tab === "tw") loadTwitch();
-  if (tab === "hist" && s.hist !== histRev) loadHistory();
+  if (tab === "tw" && !pendingReads.has("/api/twitch")) loadTwitch();
+  if (tab === "hist" && s.hist !== histRev && !pendingReads.has("/api/history")) loadHistory();
   renderNow(s);
   renderVol(s);
   document.querySelectorAll("#wmode button").forEach(b => b.classList.toggle("sel", b.dataset.mode === s.widget));
@@ -650,14 +687,15 @@ async function tick() {
   if (lastNotice === null) lastNotice = maxId;  // старые сообщения при открытии панели не показываем
   for (const n of s.notices) if (n.id > lastNotice) toast(n.text);
   lastNotice = Math.max(lastNotice, maxId);
-  if (s.rev !== libRev) loadLibrary();
+  if (s.rev !== libRev && (!lib || tab === "lists" || tab === "ban") && !pendingReads.has("/api/library")) loadLibrary();
   else if (tab === "lists") markCurrent();
 }
 
 let coverSrc = null;
 function renderNow(s) {
   const n = s.now;
-  $("np-title").textContent = n ? n.title : "Тишина";
+  const title = n ? n.title : "Тишина";
+  if ($("np-title").textContent !== title) $("np-title").textContent = title;
   $("np-artist").textContent = n ? [n.artist, n.site].filter(Boolean).join(" · ") || " "
                                  : (s.paused ? "Пауза" : "Заказов нет, плейлист пуст");
   const chip = $("np-chip");
@@ -665,7 +703,11 @@ function renderNow(s) {
   if (n) {
     const order = n.kind === "order" || (n.kind === "replay" && n.user);
     chip.classList.toggle("order", n.kind === "order");
-    chip.firstChild.replaceWith(icon(order ? "user" : "lists"));
+    const symbol = order ? "user" : "lists";
+    if (chip.dataset.symbol !== symbol) {
+      chip.dataset.symbol = symbol;
+      chip.firstChild.replaceWith(icon(symbol));
+    }
     chip.lastChild.textContent = n.kind === "order" ? (n.refundable === false ? "без возврата · " : "заказал ") + n.user
       : n.kind === "replay" ? "повтор" : "плейлист «" + n.playlist + "»";
   }
@@ -685,16 +727,26 @@ function renderNow(s) {
   $("b-like").classList.toggle("on", !!(n && n.liked));
   for (const b of ["b-like", "b-ban", "b-skip"]) $(b).disabled = !n;
   sk.classList.toggle("off", !(n && n.duration > 0));
+  scheduleFrame();
 }
 
-function frame() {  // плавный прогресс между опросами
+let framePending = false;
+function scheduleFrame() {
+  if (framePending || tab !== "now") return;
+  framePending = true;
+  requestAnimationFrame(frame);
+}
+function frame() {
+  framePending = false;
+  if (tab !== "now") return;
   const el = seekTo ?? base + (moving ? (performance.now() - at) / 1000 : 0);
   const pct = dur > 0 ? Math.min(100, el / dur * 100) + "%" : "0";
   $("np-fill").style.width = pct;
   $("np-knob").style.left = pct;
-  $("np-el").textContent = S && S.now ? fmt(el) : "0:00";
-  $("np-dur").textContent = dur > 0 ? fmt(dur) : "";
-  requestAnimationFrame(frame);
+  const elapsed = S?.now ? fmt(el) : "0:00", duration = dur > 0 ? fmt(dur) : "";
+  if ($("np-el").textContent !== elapsed) $("np-el").textContent = elapsed;
+  if ($("np-dur").textContent !== duration) $("np-dur").textContent = duration;
+  if (moving || seekTo !== null) scheduleFrame();
 }
 
 const volumeBusy = new Set();
@@ -841,7 +893,7 @@ function seek(t, target = currentTrack()) {
 sk.onpointerdown = ev => {
   if (!canSeek() || ev.button !== 0) return;
   seekTarget = currentTrack();
-  sk.setPointerCapture(ev.pointerId); sk.classList.add("drag"); seekTo = seekAt(ev);
+  sk.setPointerCapture(ev.pointerId); sk.classList.add("drag"); seekTo = seekAt(ev); scheduleFrame();
 };
 sk.onpointermove = ev => { if (seekTo !== null) seekTo = seekAt(ev); };
 sk.onpointerup = () => { if (seekTo === null) return; const t = seekTo; seekTo = null; sk.classList.remove("drag"); seek(t, seekTarget); };
@@ -886,7 +938,7 @@ async function loadLibrary() {
   if (sorting) return;
   const request = ++libraryRequest;
   let latest;
-  try { latest = await (await fetch("/api/library", {cache: "no-store"})).json(); } catch (e) { return; }
+  try { latest = await read("/api/library"); } catch (e) { return; }
   if (sorting || request < libraryApplied) return;
   libraryApplied = request;
   lib = latest;
@@ -924,10 +976,14 @@ function renderLists() {
       h("button", {class: "mini del", title: "Убрать из плейлиста", onclick: () => cmd("pl_remove", {id: p.id, url: t.url})}, icon("x"))))));
   if (!p.tracks.length) $("pl-tracks").replaceChildren(h("li", {class: "empty",
     text: p.source ? "Подборка пуста." : "Пусто. Вставьте ссылку на трек или плейлист — или жмите ♥ у играющего трека."}));
-  markCurrent();
+  markCurrent(true);
 }
-function markCurrent() {
+let markedUrl, markedPlaying;
+function markCurrent(force = false) {
   const url = S && S.now && S.now.url;
+  const playing = !!S?.now?.playing;
+  if (!force && url === markedUrl && playing === markedPlaying) return;
+  markedUrl = url; markedPlaying = playing;
   document.querySelectorAll("#pl-tracks .item").forEach(li => {
     const cur = !!url && li.dataset.url === url;
     li.classList.toggle("cur", cur);
@@ -1032,7 +1088,7 @@ function when(t) {
 async function loadHistory() {
   const request = ++historyRequest;
   let r;
-  try { r = await (await fetch("/api/history", {cache: "no-store"})).json(); } catch (e) { return; }
+  try { r = await read("/api/history"); } catch (e) { return; }
   if (request < historyApplied) return;
   historyApplied = request;
   histRev = r.rev;
@@ -1085,7 +1141,7 @@ $("tw-retry").onclick = async () => {
 async function loadTwitch() {
   const request = ++twitchRequest;
   let latest;
-  try { latest = await (await fetch("/api/twitch", {cache: "no-store"})).json(); } catch (e) { return; }
+  try { latest = await read("/api/twitch"); } catch (e) { return; }
   if (request < twitchApplied) return;
   twitchApplied = request;
   tw = latest;
@@ -1182,7 +1238,7 @@ $("tw-save").onclick = async () => {
 /* --- настройки --- */
 async function loadSettings() {
   let s;
-  try { s = await (await fetch("/api/settings", {cache: "no-store"})).json(); } catch (e) { return; }
+  try { s = await read("/api/settings"); } catch (e) { return; }
   const fill = (sel, first, cur) => {
     const names = s.devices.includes(cur) || !cur ? s.devices : [cur, ...s.devices];
     sel.replaceChildren(h("option", {value: "", text: first}),
@@ -1229,6 +1285,7 @@ document.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
   if (t && $("t-" + t)) go(t);
 }
 addEventListener("hashchange", () => { const t = location.hash.slice(1); if ($("t-" + t)) go(t); });
-setInterval(tick, 700); tick(); frame();
+setInterval(() => { if (!liveUpdates() && !pendingReads.has("/api/state")) tick(); }, 700);
+tick();
 </script>
 </body></html>

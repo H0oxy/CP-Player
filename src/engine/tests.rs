@@ -315,6 +315,7 @@ async fn arriving_orders_are_cached_while_playing_and_switch_offline() {
         item.meta["url"] = json!(url);
         item.meta["duration"] = json!(3.);
         let t = Track {
+            initial: None,
             checked: Instant::now(),
             meta: item.meta.clone(),
             site: "localhost".into(),
@@ -402,6 +403,7 @@ async fn cached_order_survives_offline_catalog_and_missing_cable() {
     let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     let meta = json!({"url":url,"title":"Offline copy","duration":1.,"repeatable":true});
     let track = Arc::new(Track {
+        initial: None,
         checked: Instant::now(),
         meta: meta.clone(),
         audio: Stream {
@@ -511,6 +513,7 @@ async fn check_recovery(duration: f64) {
         let meta = json!({"title":"Test","duration":duration,"url":format!("{base}/full.wav")});
         let item = engine.entry(Origin::Order("oid".into()), meta.clone(), "tester".into());
         let track = Track {
+            initial: None,
             checked: Instant::now(),
             meta,
             site: "localhost".into(),
@@ -560,3 +563,5 @@ async fn check_recovery(duration: f64) {
 mod latency;
 #[path = "regression.rs"]
 mod regression;
+#[path = "switching.rs"]
+mod switching;

@@ -90,6 +90,7 @@ pub fn check_duration(end: f64, duration: f64) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct Source {
     pub track: Arc<Track>,
     pub local: Option<Arc<CacheFile>>,
@@ -144,6 +145,11 @@ impl Source {
         } else {
             if fast {
                 cmd.args(["-probesize", "32768", "-analyzeduration", "100000"]);
+                if url::Url::parse(&self.track.audio.url)
+                    .is_ok_and(|url| url.path().to_ascii_lowercase().ends_with(".wav"))
+                {
+                    cmd.args(["-seekable", "0"]);
+                }
             }
             music::direct::restrict(&mut cmd, &self.track);
             remote(&mut cmd, &self.track.audio, &self.track.proxy, seek);
@@ -160,6 +166,14 @@ impl Source {
     }
 
     pub async fn prepare(&self, seek: f64) -> Result<Prepared> {
+        if self.local.is_none()
+            && seek == 0.
+            && self.gain == 0.
+            && let Some(start) = &self.track.initial
+            && let Some(pcm) = start.take()
+        {
+            return Ok(pcm);
+        }
         let mut fast = self.local.is_none() && seek == 0. && fast_probe(&self.track.audio.url);
         loop {
             let mut child = self.decoder(seek, fast)?;
@@ -205,11 +219,36 @@ impl Source {
 }
 
 impl Prepared {
+    // The direct-file probe has already verified the container duration.
+    // Keep reading this decoder from the exact first frame it produced.
+    pub async fn from_probe(
+        mut child: Child,
+        errors: tokio::task::JoinHandle<Result<String>>,
+        expected: f64,
+    ) -> Option<Self> {
+        let mut bytes = Vec::with_capacity(16384);
+        let stdout = child.stdout.as_mut()?;
+        while bytes.len() < 4 {
+            if stdout.read_buf(&mut bytes).await.ok()? == 0 {
+                return None;
+            }
+        }
+        Some(Self {
+            child,
+            errors,
+            bytes,
+            seek: 0.,
+            expected,
+            _local: None,
+        })
+    }
+
     pub async fn play(
         mut self,
         playback: Playback,
         settings: &Value,
         notice: impl Fn(String) + Send + 'static,
+        draining: impl FnOnce(),
     ) -> Result<()> {
         let mut out = Output::open(
             playback.clone(),
@@ -233,6 +272,9 @@ impl Prepared {
             Ok::<_, anyhow::Error>(timeout(Duration::from_secs(5), self.child.wait()).await??)
         }
         .await;
+        if stream.as_ref().is_ok_and(|status| status.success()) && self.expected > 0. {
+            draining();
+        }
         out.finish().await?;
         validate(
             stream?.success(),
@@ -272,6 +314,91 @@ struct Data {
     ready: VecDeque<Cached>,
     busy: HashMap<String, tokio::task::AbortHandle>,
     gains: Value,
+    next: Option<Next>,
+    decoder: Option<Standby>,
+}
+
+// Keep just one decoder ahead. A verified local copy can wait indefinitely.
+// The engine supplies a remote stream only while draining the last PCM buffer.
+pub struct Next {
+    pub key: String,
+    pub position: f64,
+    pub gain: Option<f64>,
+    pub remote: Option<(Arc<Track>, f64)>,
+}
+
+struct Standby {
+    source: Source,
+    seek: f64,
+    created: std::time::Instant,
+    task: tokio::task::JoinHandle<Result<Prepared>>,
+}
+
+impl Drop for Standby {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Standby {
+    fn matches(&self, source: &Source, seek: f64) -> bool {
+        self.seek == seek
+            && self.source.gain == source.gain
+            && self.source.expected == source.expected
+            && match (&self.source.local, &source.local) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => {
+                    Arc::ptr_eq(&self.source.track, &source.track)
+                        && self.created.elapsed() < Duration::from_secs(3)
+                }
+                _ => false,
+            }
+    }
+}
+
+impl Data {
+    fn prime(&mut self) {
+        let Some(next) = &self.next else {
+            self.decoder = None;
+            return;
+        };
+        let (track, local, expected, seek) =
+            if let Some(c) = self.ready.iter().find(|c| c.key == next.key) {
+                (
+                    c.track.clone(),
+                    Some(c.path.clone()),
+                    c.seconds,
+                    next.position.min((c.seconds - 0.5).max(0.)),
+                )
+            } else if let Some((track, duration)) = &next.remote {
+                (track.clone(), None, *duration, next.position)
+            } else {
+                self.decoder = None;
+                return;
+            };
+        let gain = next
+            .gain
+            .unwrap_or_else(|| self.gains[&next.key].as_f64().unwrap_or_default());
+        let source = Source {
+            track,
+            local,
+            gain,
+            expected,
+        };
+        if self
+            .decoder
+            .as_ref()
+            .is_some_and(|d| d.matches(&source, seek))
+        {
+            return;
+        }
+        self.decoder = Some(Standby {
+            source: source.clone(),
+            created: std::time::Instant::now(),
+            seek,
+            task: tokio::spawn(async move { source.prepare(seek).await }),
+        });
+    }
 }
 
 pub struct Cache {
@@ -293,6 +420,8 @@ impl Cache {
                 ready: VecDeque::new(),
                 busy: HashMap::new(),
                 gains: levels,
+                next: None,
+                decoder: None,
             }),
             slots: Semaphore::new(2),
             bytes: Arc::new(Semaphore::new(CACHE_BYTES)),
@@ -309,7 +438,33 @@ impl Cache {
             .cloned()
     }
     pub fn invalidate(&self, key: &str) {
-        self.data.lock().ready.retain(|item| item.key != key);
+        let mut d = self.data.lock();
+        d.ready.retain(|item| item.key != key);
+        d.prime();
+    }
+    pub fn prime(&self, next: Option<Next>) {
+        let mut d = self.data.lock();
+        d.next = next;
+        d.prime();
+    }
+
+    pub async fn prepare(&self, source: &Source, seek: f64) -> Result<Prepared> {
+        let pending = {
+            let mut d = self.data.lock();
+            if d.decoder.as_ref().is_some_and(|p| p.matches(source, seek)) {
+                d.next = None;
+                d.decoder.take()
+            } else {
+                None
+            }
+        };
+        if let Some(mut pending) = pending
+            && let Ok(Ok(ready)) = (&mut pending.task).await
+        {
+            return Ok(ready);
+        }
+        // A speculative failure is not a failed playback attempt.
+        source.prepare(seek).await
     }
     pub fn gain(&self, key: &str) -> f64 {
         self.data.lock().gains[key].as_f64().unwrap_or_default()
@@ -383,6 +538,7 @@ impl Cache {
                         if d.ready.len() > 12 {
                             d.ready.pop_front();
                         }
+                        d.prime();
                         Some(path)
                     }
                     Err(e) => {
@@ -403,6 +559,7 @@ impl Cache {
                     map.remove(&old);
                 }
                 map.insert(key.clone(), json!(gain));
+                d.prime();
                 if let Err(e) = store::write_json(&cache.gains, &d.gains) {
                     crate::log(format!("loudness.json: {e}"))
                 }
@@ -527,6 +684,7 @@ mod tests {
 
     pub(super) fn track(url: String, seconds: u32) -> Arc<Track> {
         Arc::new(Track {
+            initial: None,
             checked: std::time::Instant::now(),
             meta: json!({"url":url,"duration":seconds}),
             site: "localhost".into(),
@@ -637,7 +795,33 @@ mod tests {
             gain: 0.,
             expected: seconds,
         };
-        let mut prepared = local.prepare(1.).await.unwrap();
+        let next = |gain| Next {
+            key: "test".into(),
+            position: 1.,
+            gain,
+            remote: None,
+        };
+        cache.prime(Some(next(None)));
+        {
+            let mut data = cache.data.lock();
+            assert!(data.decoder.is_none());
+            data.ready.push_back(Cached {
+                key: "test".into(),
+                path: local.local.clone().unwrap(),
+                track: local.track.clone(),
+                seconds,
+            });
+            data.prime();
+            let decoder = data.decoder.as_ref().unwrap();
+            assert!(decoder.matches(&local, 1.));
+            assert!(!decoder.matches(&local, 0.));
+            data.gains["test"] = json!(2.);
+            data.prime();
+            assert!(!data.decoder.as_ref().unwrap().matches(&local, 1.));
+        }
+        cache.prime(Some(next(Some(0.))));
+        let mut prepared = cache.prepare(&local, 1.).await.unwrap();
+        assert!(cache.data.lock().decoder.is_none());
         let mut pcm = prepared.bytes;
         prepared
             .child

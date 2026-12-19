@@ -186,6 +186,7 @@ test("widget shows an order immediately, updates it in place and queues the next
   let events;
   class EventSource {
     constructor(url) { this.url = url; events = this; }
+    addEventListener(type, cb) { this["on" + type] = cb; }
     close() { this.closed = true; }
   }
   const state = {instance: 1, widget:"cover", orders_seq:7};
@@ -193,7 +194,7 @@ test("widget shows an order immediately, updates it in place and queues the next
   const {get, timers, posts, tick} = await page("widget",data,{EventSource});
   const emit = (seq,id,status,title) => events.onmessage({lastEventId:"1:" + seq,
     data: JSON.stringify({id,seq,status,title,user:"Listener"})});
-  assert.equal(events.url, "/api/orders?instance=1&after=7");
+  assert.equal(events.url, "/api/orders?instance=1&after=7&updates=true");
   emit(7, 0, "accepted", "Old");
   assert.equal(posts.length,0);
   emit(8, 1, "received", "Raw");
@@ -219,7 +220,7 @@ test("widget shows an order immediately, updates it in place and queues the next
   state.instance++; state.orders_seq = 0;
   await tick();
   assert.equal(old.closed,true);
-  assert.equal(events.url, "/api/orders?instance=2&after=0");
+  assert.equal(events.url, "/api/orders?instance=2&after=0&updates=true");
   old.onmessage({lastEventId:"1:13",data:JSON.stringify({seq:13, id:1, status:"accepted"})});
   assert.equal(posts.length,4);
 });
@@ -235,6 +236,47 @@ test("widget recovers late order events when push delivery is unavailable", asyn
   assert.equal(get("n-title").textContent,"A");
   timers.get(1800)();
   assert.equal(get("n-title").textContent,"B");
+});
+
+test("the state stream wins over an older poll, suppresses HTTP while healthy and falls back on disconnect", async () => {
+  for (const name of ["widget", "panel"]) {
+    let source;
+    class EventSource {
+      constructor(url) { this.url = url; source = this; this.readyState = 1; }
+      addEventListener(type, cb) { this["on" + type] = cb; }
+      close() { this.readyState = 2; }
+    }
+    const intervals = new Map();
+    const track = id => ({instance: 9, widget:"cover", rev:0, queue:[], notices:[], orders_seq:0, expand:8,
+      now:{eid:id,session:id,title:"Track" + id,artist:"Track" + id,playing:true,duration:90,elapsed:0}});
+    const initial = track(1);
+    const data = {"/api/state":initial};
+    const {get,run,tick} = await page(name,data,{EventSource,setInterval(fn,ms){ intervals.set(ms,fn); }});
+    const title = () => get(name === "panel" ? "np-title" : "sub").textContent;
+    assert.equal(title(),"Track1");
+    assert.match(source.url,name === "panel" ? /updates$/ : /orders.*updates=true/);
+    run("let complete, calls = 0; const original = fetch; fetch = () => new Promise(resolve => {calls++; complete = resolve})");
+    const pending = tick();
+    source.onstate({data:JSON.stringify(track(2))});
+    assert.equal(title(),"Track2");
+    run("complete({ok:true,json:async()=>({instance:1,widget:'off',rev:0,queue:[],notices:[]})})");
+    await pending;
+    assert.equal(title(),"Track2");
+    const check = intervals.get(name === "panel" ? 700 : 300);
+    check();
+    if (name === "widget") {
+      source.onlevels({data:"[-40,-35,-42,-23,-60]"});
+      assert.equal(get("island").classList.contains("live"),true);
+      await run("levels()");
+    }
+    assert.equal(run("calls"),1);
+    run("fetch = original");
+    data["/api/state"] = track(3);
+    source.readyState = 0;
+    check();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(title(),"Track3");
+  }
 });
 
 test("history ignores a response superseded by a newer revision", async () => {

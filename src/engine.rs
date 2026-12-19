@@ -117,6 +117,12 @@ impl Entry {
                     && music::fallback::youtube(page)
                     && music::fallback::enabled(settings);
                 let proxy = string(settings, "music_proxy");
+                if matches!(self.origin, Origin::Playlist(_))
+                    && mode != Lookup::Recover
+                    && let Some(track) = music::direct::playlist(page, settings).await
+                {
+                    return Ok(Ok(Arc::new(track)));
+                }
                 let result = if mode == Lookup::Alternate && can_switch {
                     // The decoder received no audio from either YouTube URL.
                     Err(anyhow::anyhow!("YouTube не отдал звук"))
@@ -163,6 +169,9 @@ impl Entry {
     }
     fn fill(&mut self, t: &Track) {
         for k in ["title", "artist", "thumbnail"] {
+            if t.meta["direct_format"].is_string() && !string(&self.meta, k).is_empty() {
+                continue;
+            }
             if !string(&t.meta, k).is_empty() {
                 self.meta[k] = t.meta[k].clone();
             }
@@ -184,6 +193,7 @@ pub struct Engine {
     pub(crate) instance: u32,
     pub(crate) events: crate::server::OrderEvents,
     checking: HashMap<String, Entry>,
+    checks: Vec<std::sync::Weak<orders::Check>>,
     traces: VecDeque<(u64, Instant)>,
     history_blocked: bool,
     history_dirty: bool,
@@ -204,6 +214,7 @@ pub struct Engine {
     upcoming: Vec<Preload>,
     position: f64,
     playback: Playback,
+    draining: bool,
     prepared: Option<Start>,
     paused: bool,
     fails: u8,
@@ -223,6 +234,7 @@ impl Engine {
             instance: rand::random(),
             events: Default::default(),
             checking: HashMap::new(),
+            checks: Vec::new(),
             traces: VecDeque::new(),
             history_blocked: false,
             history_dirty: false,
@@ -241,6 +253,7 @@ impl Engine {
             upcoming: Vec::new(),
             position: 0.,
             playback: Playback::new(),
+            draining: false,
             prepared: None,
             paused: false,
             fails: 0,
@@ -308,6 +321,7 @@ impl Engine {
     }
 
     pub fn wake(&self) {
+        self.events.state_changed();
         self.changed.notify_one();
     }
     fn elapsed(&self) -> f64 {
@@ -321,8 +335,9 @@ impl Engine {
             item.heard += self.playback.heard();
         }
         self.prepared = None;
+        self.draining = false;
         self.generation += 1;
-        self.playback = Playback::new();
+        self.playback = self.playback.successor();
         self.sync_volume();
         self.position = pos;
         self.wake();
@@ -555,6 +570,7 @@ impl Engine {
             return;
         }
         self.proxy = proxy.to_owned();
+        self.cache.prime(None);
         for job in self.upcoming.drain(..) {
             job.task.abort();
         }
@@ -579,6 +595,38 @@ impl Engine {
             wanted.insert(current.key());
         }
         let mut next = self.lookahead();
+        // Wait until the current decoder has claimed its slot. A priority
+        // request can reuse the same file even under a different entry ID.
+        if self.current.is_none() {
+            self.cache.prime(None);
+        } else if immediate.is_none() && self.playback.live() {
+            self.cache.prime(next.first().map(|item| {
+                let at = self
+                    .resume
+                    .as_ref()
+                    .filter(|(e, _)| e.id == item.id)
+                    .map_or(item.resume_at, |(_, at)| *at);
+                let gain = item
+                    .gain
+                    .or_else(|| (self.s["normalize"] != true).then_some(0.));
+                let remote = item
+                    .track()
+                    .filter(|t| self.draining && t.proxy == self.proxy)
+                    .map(|t| {
+                        let duration = t.meta["duration"]
+                            .as_f64()
+                            .filter(|v| *v > 0.)
+                            .unwrap_or(item.duration());
+                        (t.clone(), duration)
+                    });
+                crate::media::Next {
+                    key: item.audio_key(),
+                    position: at,
+                    gain,
+                    remote,
+                }
+            }));
+        }
         next.retain(|e| {
             let fresh = wanted.insert(e.key());
             wanted.insert(e.audio_key());
@@ -593,6 +641,7 @@ impl Engine {
             }
             let cache = self.cache.clone();
             let settings = self.s.clone();
+            let changed = self.changed.clone();
             let pending = item.clone();
             let (promoted, priority) = tokio::sync::watch::channel(false);
             let task = tokio::spawn(async move {
@@ -615,6 +664,8 @@ impl Engine {
                         duration,
                         settings["normalize"] == true,
                     );
+                    // The stream and its final cache key are now available.
+                    changed.notify_one();
                 }
             });
             self.upcoming.push(Preload {
@@ -919,8 +970,8 @@ impl Engine {
         clip(cur.track()?, seek)
     }
 
-    pub fn snapshot(&self) -> Value {
-        let now = self.current.as_ref().map(|e| {
+    fn now(&self, panel: bool) -> Option<Value> {
+        self.current.as_ref().map(|e| {
             let mut view = e.view();
             let track = e.track();
             let live = self.playback.live();
@@ -929,13 +980,17 @@ impl Engine {
                 _ => "",
             };
             view["kind"] = json!(e.kind());
-            view["url"] = json!(e.url());
-            view["site"] = json!(track.map(|t| t.site.as_str()).unwrap_or_default());
             view["elapsed"] = json!(self.elapsed());
             view["playing"] = json!(live);
             view["loading"] = json!(!self.paused && !live);
             view["playlist"] = json!(name);
             view["clip"] = json!(track.is_some_and(|t| t.video.is_some()));
+            view["session"] = json!(self.session);
+            if !panel {
+                return view;
+            }
+            view["url"] = json!(e.url());
+            view["site"] = json!(track.map(|t| t.site.as_str()).unwrap_or_default());
             let liked = match self.like_cache.get() {
                 Some((id, rev, value)) if id == e.id && rev == self.lib.rev => value,
                 _ => {
@@ -945,9 +1000,17 @@ impl Engine {
                 }
             };
             view["liked"] = json!(liked);
-            view["session"] = json!(self.session);
             view
-        });
+        })
+    }
+
+    pub fn widget_snapshot(&self) -> Value {
+        json!({"instance":self.instance,"now":self.now(false),"paused":self.paused,
+            "widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let now = self.now(true);
         let next = self
             .lib
             .peek()
@@ -981,7 +1044,8 @@ impl Engine {
             return false;
         };
         self.position = pos;
-        self.playback = Playback::new();
+        self.playback = self.playback.successor();
+        self.draining = false;
         e.heard += heard;
         if attempt < RETRIES && !error.is::<music::Unavailable>() {
             if attempt == 0 && pos > 0. {
@@ -1014,6 +1078,8 @@ pub async fn run(inner: Shared) {
             }
             if !e.paused {
                 e.prefetch_next();
+            } else {
+                e.cache.prime(None);
             }
             (!e.paused && e.current.is_some()).then_some(e.generation)
         };

@@ -7,7 +7,7 @@ use cpal::{
 use parking_lot::Mutex;
 use std::{
     collections::VecDeque,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 use tokio::{sync::Notify, time};
@@ -18,6 +18,8 @@ const CAPACITY: usize = 2 * RATE * FRAME;
 const MAX_LAG: usize = RATE / 4;
 const KEEP: usize = RATE / 10;
 const WINDOW: usize = 2048;
+mod devices;
+use devices::Devices;
 
 #[derive(Debug)]
 pub struct StreamUnavailable(String);
@@ -80,6 +82,8 @@ struct Buffers {
     // Each CPAL stream has its own clock. Wait for a later callback on the
     // same device to cross the playback timestamp of its final source frame.
     pending: [Option<StreamInstant>; 2],
+    #[cfg(test)]
+    callbacks: [Option<(Instant, Instant)>; 2],
     last_frame: Option<Instant>,
     volume: [f32; 2],
     failure: Option<String>,
@@ -97,6 +101,8 @@ impl Default for Buffers {
             stream_frames: 0,
             stream_position: 0,
             pending: [None; 2],
+            #[cfg(test)]
+            callbacks: [None; 2],
             last_frame: None,
             volume: [0.5, 0.7],
             failure: None,
@@ -164,11 +170,25 @@ pub struct Playback {
     buffers: Arc<Mutex<Buffers>>,
     consumed: Arc<Notify>,
     first: Arc<Notify>,
+    idle: Option<Arc<Mutex<Weak<Devices>>>>,
 }
 
 impl Playback {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // Keep devices engine-local, but never share audio, clocks or errors.
+    pub fn successor(&self) -> Self {
+        Self {
+            idle: Some(self.idle.clone().unwrap_or_default()),
+            ..Self::new()
+        }
+    }
+
+    #[cfg(test)]
+    pub fn callback_times(&self, mirror: bool) -> (Instant, Instant) {
+        self.buffers.lock().callbacks[usize::from(mirror)].expect("no source frames yet")
     }
 
     pub fn played(&self) -> f64 {
@@ -240,6 +260,15 @@ impl Playback {
         } else {
             b.render(out)
         };
+        #[cfg(test)]
+        if n > 0 {
+            let now = Instant::now();
+            b.callbacks[usize::from(mirror)].get_or_insert((now, now)).1 = now;
+        }
+        let copied = mirror
+            && n > 0
+            && b.pcm.is_empty()
+            && b.mirror.as_ref().is_some_and(VecDeque::is_empty);
         let end = &mut b.pending[usize::from(mirror)];
         let drained = n == 0 && end.is_some_and(|t| timestamp.callback >= t);
         if n > 0 {
@@ -251,46 +280,9 @@ impl Playback {
         if first && n > 0 {
             self.first.notify_one();
         }
-        if !mirror || drained {
+        if !mirror || copied || drained {
             self.consumed.notify_one();
         }
-    }
-
-    fn start(&self, device: Device, mirror: bool) -> Result<Stream> {
-        // WASAPI в общем режиме сам пересчитывает частоту под устройство.
-        let config = StreamConfig {
-            channels: 2,
-            sample_rate: RATE as u32,
-            buffer_size: cpal::BufferSize::Default,
-        };
-        let output = self.clone();
-        let errors = self.clone();
-        let stream = device.build_output_stream(
-            config,
-            move |out: &mut [i16], info| {
-                output.render_output(out, mirror, info.timestamp());
-            },
-            move |e| {
-                if matches!(
-                    e.kind(),
-                    ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
-                ) {
-                    return;
-                }
-                let mut buf = errors.buffers.lock();
-                if mirror {
-                    buf.mirror = None;
-                    buf.pending[1] = None;
-                    buf.warning = Some(format!("Устройство на стрим отключилось: {e}"));
-                } else {
-                    buf.failure = Some(e.to_string());
-                }
-                errors.consumed.notify_one();
-            },
-            None,
-        )?;
-        stream.play()?;
-        Ok(stream)
     }
 }
 
@@ -316,7 +308,7 @@ fn bands(mut x: [f64; WINDOW]) -> Vec<f32> {
 
 pub struct Output {
     playback: Playback,
-    _streams: Vec<Stream>,
+    devices: Option<Arc<Devices>>,
     notice: Box<dyn Fn(String) + Send>,
 }
 
@@ -327,31 +319,10 @@ impl Output {
         stream: &str,
         notice: impl Fn(String) + Send + 'static,
     ) -> Result<Self> {
-        let main = match device(own) {
-            Ok(d) => d,
-            Err(e) if !own.is_empty() => {
-                notice(format!("{e}, использую системное"));
-                device("")?
-            }
-            Err(e) => return Err(e),
-        };
-        let mut streams = vec![playback.start(main, false)?];
-        if !stream.is_empty() {
-            playback.buffers.lock().mirror = Some(VecDeque::with_capacity(MAX_LAG));
-            match device(stream).and_then(|d| playback.start(d, true)) {
-                Ok(s) => streams.push(s),
-                Err(e) => {
-                    playback.buffers.lock().mirror = None;
-                    if playback.buffers.lock().stream_required {
-                        bail!(StreamUnavailable(format!("Нет звука на стрим: {e}")));
-                    }
-                    notice(format!("Нет звука на стрим: {e}"));
-                }
-            }
-        }
+        let devices = Devices::open(&playback, own, stream, &notice)?;
         Ok(Self {
             playback,
-            _streams: streams,
+            devices: Some(devices),
             notice: Box::new(notice),
         })
     }
@@ -405,6 +376,7 @@ impl Output {
     }
 
     pub async fn finish(&mut self) -> Result<()> {
+        let keep_open = self.playback.idle.is_some() && self.devices.is_some();
         self.check()?;
         while self.playback.buffers.lock().pcm.len() >= FRAME {
             self.wait().await?;
@@ -419,7 +391,9 @@ impl Output {
                     .mirror
                     .as_ref()
                     .map_or(!buf.stream_required, VecDeque::is_empty);
-                if mirror_done && buf.pending == [None; 2] {
+                // Reused devices keep playing already-submitted frames during
+                // the handoff. A one-shot output must wait before closing.
+                if mirror_done && (keep_open || buf.pending == [None; 2]) {
                     return Ok(());
                 }
                 if time::Instant::now() >= deadline {
@@ -443,6 +417,9 @@ impl Output {
 
 impl Drop for Output {
     fn drop(&mut self) {
+        if let Some(devices) = self.devices.take() {
+            devices.release(&self.playback);
+        }
         let mut buf = self.playback.buffers.lock();
         buf.pcm.clear();
         buf.mirror = None;
@@ -462,7 +439,7 @@ mod tests {
         let playback = Playback::new();
         let output = Output {
             playback: playback.clone(),
-            _streams: vec![],
+            devices: None,
             notice: Box::new(|message| panic!("{message}")),
         };
         (playback, output)

@@ -3,6 +3,7 @@ use std::{
     fs,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::Result;
@@ -219,15 +220,39 @@ fn norm(s: &str) -> String {
 }
 
 pub struct Blacklist {
+    rules: Value,
     urls: HashSet<String>,
-    words: Vec<Regex>,
+    words: Vec<Arc<Regex>>,
 }
 
 impl Blacklist {
-    pub fn new(s: &Value) -> Self {
+    pub fn new(s: &Value) -> Arc<Self> {
+        // Settings snapshots can differ while an order is being checked.
+        // Reuse only an exact match and never hold this lock during compilation.
+        static LAST: parking_lot::Mutex<Option<Arc<Blacklist>>> = parking_lot::Mutex::new(None);
+        let rules = &s["blacklist"];
+        let previous = LAST.lock().clone();
+        if let Some(list) = &previous
+            && list.rules == *rules
+        {
+            return list.clone();
+        }
+        let list = Arc::new(Self::compile(rules, previous.as_deref()));
+        *LAST.lock() = Some(list.clone());
+        list
+    }
+
+    fn compile(rules: &Value, previous: Option<&Self>) -> Self {
+        // An edit may add, remove or reorder rules. Keep the new order when
+        // reporting the first match, sharing any unchanged regular expressions.
+        let compiled: HashMap<_, _> = previous
+            .into_iter()
+            .flat_map(|b| &b.words)
+            .map(|rx| (rx.as_str(), rx))
+            .collect();
         let mut urls = HashSet::new();
         let mut words = Vec::new();
-        for item in s["blacklist"]
+        for item in rules
             .as_array()
             .into_iter()
             .flatten()
@@ -238,12 +263,19 @@ impl Blacklist {
                 urls.insert(url_key(item));
             } else if !item.trim_matches('*').is_empty() {
                 let pattern = regex::escape(&norm(item)).replace(r"\*", r"\w*");
-                if let Ok(rx) = Regex::new(&format!(r"\b{pattern}\b")) {
-                    words.push(rx);
+                let pattern = format!(r"\b{pattern}\b");
+                if let Some(&rx) = compiled.get(pattern.as_str()) {
+                    words.push(rx.clone());
+                } else if let Ok(rx) = Regex::new(&pattern) {
+                    words.push(Arc::new(rx));
                 }
             }
         }
-        Self { urls, words }
+        Self {
+            rules: rules.clone(),
+            urls,
+            words,
+        }
     }
 
     pub fn reason(&self, t: &Value) -> Option<String> {
@@ -256,6 +288,9 @@ impl Blacklist {
         }
         let title = t["title"].as_str().unwrap_or_default();
         let artist = t["artist"].as_str().unwrap_or_default();
+        if self.words.is_empty() || (title.is_empty() && artist.is_empty()) {
+            return None;
+        }
         let text = norm(&format!("{title} {artist}"));
         self.words
             .iter()
@@ -265,6 +300,9 @@ impl Blacklist {
 }
 
 pub fn banned(s: &Value, t: &Value) -> Option<String> {
+    if s["blacklist"].as_array().is_none_or(Vec::is_empty) {
+        return None;
+    }
     Blacklist::new(s).reason(t)
 }
 
@@ -599,6 +637,27 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn blacklist_edits_reuse_patterns_and_keep_the_new_match_order() {
+        let song = json!({"title":"Весна и ёжик", "url":"https://example.test/song"});
+        let old = Blacklist::compile(&json!(["Весна", "ёж*"]), None);
+        let new = Blacklist::compile(&json!(["ЕЖ*", "зима", "весна"]), Some(&old));
+        assert!(Arc::ptr_eq(&old.words[0], &new.words[2]));
+        assert!(Arc::ptr_eq(&old.words[1], &new.words[0]));
+        assert_eq!(old.reason(&song).unwrap(), "«весна» в чёрном списке");
+        assert_eq!(new.reason(&song).unwrap(), "«ежик» в чёрном списке");
+
+        let mut settings = json!({"blacklist":["https://example.test/song"]});
+        let snapshot = Blacklist::new(&settings);
+        settings["blacklist"] = json!(["лето"]);
+        assert!(banned(&settings, &song).is_none());
+        assert!(snapshot.reason(&song).is_some());
+        settings["blacklist"] = json!(["весна"]);
+        assert!(banned(&settings, &song).is_some());
+        settings["blacklist"] = json!([]);
+        assert!(banned(&settings, &song).is_none());
     }
 
     #[test]

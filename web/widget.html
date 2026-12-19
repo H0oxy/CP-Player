@@ -4,7 +4,7 @@
      Новый трек — островок раскрывается вместе с первым звуком, через заданное на панели время сворачивается
      в компактную капсулу; тишина или долгая пауза — сжимается и исчезает. Заказы приходят по /api/orders.
      До принятия заказа не показываем текст зрителя. Волна — по настоящему звуку (/api/levels).
-     Вид (обложка / клип / скрыт) — кнопками на панели. Опросы редкие, кадры не перерисовываются зря: OBS не греет ПК. -->
+     Вид (обложка / клип / скрыт) — кнопками на панели. Состояние, заказы и уровни приходят по одному соединению. -->
 <style>
   :root{--tint:#b59cff;--rgb:181,156,255;--spring:cubic-bezier(.3,1.32,.48,1);--ease:cubic-bezier(.4,0,.2,1)}
   html,body{margin:0;background:transparent;overflow:hidden;font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
@@ -308,10 +308,22 @@ function connectOrders(seq) {
   events?.close(); events = null;
   cursor = seq;
   if (typeof EventSource === "undefined") return;
-  const source = events = new EventSource(`/api/orders?instance=${instance}&after=${cursor}`);
+  const source = events = new EventSource(`/api/orders?instance=${instance}&after=${cursor}&updates=true`);
   source.onmessage = e => {
     if (source === events && e.lastEventId.startsWith(instance + ":")) receive(JSON.parse(e.data));
   };
+  source.addEventListener("state", event => {
+    if (source !== events) return;
+    const s = JSON.parse(event.data);
+    lastPush = performance.now();
+    poll?.abort(); poll = null;
+    applyState(s, true);
+  });
+  source.addEventListener("levels", event => {
+    if (source !== events) return;
+    lastLevels = performance.now();
+    if (barsVisible()) drawLevels(JSON.parse(event.data));
+  });
 }
 // Восстанавливаем пропуски во время переподключения EventSource или в старом браузере.
 async function recoverOrders() {
@@ -340,7 +352,8 @@ V.addEventListener("error", () => {
 });
 
 /* --- состояние Плеера ------------------------------------------------------------------------------- */
-let instance, polling = false, missed = 0;
+let instance, poll = null, missed = 0, lastPush = -Infinity, lastLevels = -Infinity;
+const liveUpdates = () => events?.readyState === 1 && performance.now() - lastPush < 950;
 function resetPlayer() {
   clearTimeout(pauseTimer); pauseTimer = 0;
   clearNotices();
@@ -349,9 +362,8 @@ function resetPlayer() {
 }
 
 async function tick() {
-  if (polling) return;
-  polling = true;
-  const controller = new AbortController();
+  if (poll) return;
+  const controller = poll = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1800);
   let s;
   try {
@@ -360,19 +372,22 @@ async function tick() {
     s = await response.json();
   } catch {
     // Разовый сбой не должен мигать в эфире. При потере связи гасим островок штатной анимацией.
-    if (++missed === 3 || controller.signal.aborted) { resetPlayer(); render(); }
+    if (poll === controller && (++missed === 3 || controller.signal.aborted)) { resetPlayer(); render(); }
     return;
   } finally {
     clearTimeout(timer);
-    polling = false;
+    if (poll === controller) poll = null;
   }
+  if (!controller.signal.aborted) applyState(s, false);
+}
+function applyState(s, pushed) {
   missed = 0;
   if (s.instance !== instance) {
     resetPlayer(); instance = s.instance; failedClip = null;
     connectOrders(s.orders_seq || 0);
   }
   if (s.widget !== mode) { mode = s.widget; stopClip(); if (mode === "off") clearNotices(); }
-  if (s.orders_seq > cursor) recoverOrders();
+  if (!pushed && s.orders_seq > cursor) recoverOrders();
   const n = s.now;
   if (!n || mode === "off") {
     booted = true;
@@ -412,6 +427,7 @@ async function tick() {
 }
 
 function progress() {  // 4 раза в секунду, а не каждый кадр: полоса едет CSS-переходом
+  if (moving && want === "expanded" && performance.now() >= expandUntil) { want = "compact"; render(); }
   if (eid === null || (state !== "expanded" && state !== "clip")) return;
   const el = Math.min(dur || Infinity, audioNow());
   $("fill").style.width = dur > 0 ? el / dur * 100 + "%" : "0";
@@ -424,9 +440,14 @@ function progress() {  // 4 раза в секунду, а не каждый к�
 const BAR_ORDER = [3, 1, 0, 2, 4];  // бас в центре, высокие по краям
 const avg = [null, null, null, null, null], shown = [0, 0, 0, 0, 0];
 const bars = [...document.querySelectorAll(".bars")].map(b => [...b.children]);
-async function levels() {
+const barsVisible = () => moving && state !== "hidden" && state !== "pill" && state !== "notice";
+async function levels() {  // резерв при разрыве EventSource
+  if (liveUpdates() && performance.now() - lastLevels < 500 && barsVisible()) {
+    return setTimeout(levels, 400);
+  }
   let lv = [];
-  const seen = moving && state !== "hidden" && state !== "pill" && state !== "notice";  // волну не видно — не спрашивать
+  const seen = barsVisible();
+  const previous = lastLevels;
   if (seen) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1000);
@@ -435,6 +456,10 @@ async function levels() {
       if (Array.isArray(data)) lv = data;
     } catch {} finally { clearTimeout(timeout); }
   }
+  if (previous === lastLevels) drawLevels(lv);
+  setTimeout(levels, seen ? 66 : 400);
+}
+function drawLevels(lv) {
   if (lv.length !== 5 && I.classList.contains("live")) {  // звук кончился — столбики снова во власти CSS
     bars.flat().forEach(b => b.style.transform = ""); shown.fill(0); avg.fill(null);
   }
@@ -448,7 +473,7 @@ async function levels() {
       for (const g of bars) g[i].style.transform = `scaleY(${(.18 + .82 * shown[i]).toFixed(3)})`;
     });
   }
-  setTimeout(levels, seen ? 66 : 400);
 }
-setInterval(tick, 300); tick(); setInterval(progress, 250); levels();
+setInterval(() => { if (!liveUpdates()) tick(); }, 300);
+tick(); setInterval(progress, 250); levels();
 </script></body></html>

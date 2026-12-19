@@ -481,6 +481,7 @@ impl Stream {
 }
 
 pub struct Track {
+    pub initial: Option<direct::Initial>,
     pub checked: Instant,
     pub meta: Value,
     pub site: String,
@@ -525,6 +526,7 @@ fn parse_track(info: &Value, proxy: &str) -> Result<Track> {
                 .all(|k| !string(info, k).to_lowercase().contains("preview"))
     );
     Ok(Track {
+        initial: None,
         checked: Instant::now(),
         meta,
         site: host(string(info, "webpage_url")),

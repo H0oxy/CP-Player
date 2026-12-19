@@ -79,7 +79,7 @@ async fn prepare(
         gain,
         expected,
     };
-    let pcm = source.prepare(seek).await.map_err(|err| {
+    let pcm = cache.prepare(&source, seek).await.map_err(|err| {
         if local && seek == 0. {
             cache.invalidate(&key);
         }
@@ -196,13 +196,23 @@ async fn attempt(
         (e.cache.clone(), e.s.clone(), e.playback.clone())
     };
     let notify = inner.clone();
-    let play = pcm.play(playback.clone(), &settings, move |text| {
-        notify.lock().notice(text)
-    });
+    let play = pcm.play(
+        playback.clone(),
+        &settings,
+        move |text| notify.lock().notice(text),
+        || {
+            let mut e = inner.lock();
+            if e.generation == generation {
+                e.draining = true;
+                e.changed.notify_one();
+            }
+        },
+    );
     tokio::pin!(play);
     // Do not open a second connection until the output receives audio.
     let first = async {
         playback.first_output().await;
+        inner.lock().wake();
         timing(item.trace(), "first_output");
         cache.fetch(
             key.clone(),

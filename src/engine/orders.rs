@@ -4,7 +4,33 @@ use music::timing;
 
 const VALIDATION_BUDGET: Duration = Duration::from_secs(25);
 const METADATA_TTL: Duration = Duration::from_secs(300);
-pub type Validation = Result<(Value, Option<Arc<Track>>)>;
+const STREAM_TTL: Duration = Duration::from_secs(30);
+type Accepted = (Value, Option<Arc<Track>>);
+pub type Validation = Result<Accepted>;
+
+// Only concurrent, identical checks share catalogue work. The reservation,
+// rule check at insertion and Twitch decision still belong to each viewer.
+pub(super) struct Check {
+    query: String,
+    settings: Value,
+    imminent: bool,
+    result: OnceCell<Result<Accepted, String>>,
+}
+
+impl Check {
+    async fn lookup(&self, text: &str) -> Validation {
+        self.result
+            .get_or_init(|| async {
+                music::vet(text, &self.settings, self.imminent)
+                    .await
+                    .map(|(meta, track)| (meta, track.map(Arc::new)))
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .clone()
+            .map_err(anyhow::Error::msg)
+    }
+}
 
 impl Entry {
     pub(super) fn trace(&self) -> Option<(u64, Instant)> {
@@ -153,27 +179,62 @@ impl Engine {
         self.wake();
     }
 
-    fn repeat(&self, text: &str) -> Option<(Value, Option<Arc<Track>>)> {
-        let query = music::query(text, &self.s).ok()?;
+    fn check_for(&mut self, query: String) -> Arc<Check> {
+        let imminent = !self.paused && self.orders.len() < LOOKAHEAD;
+        self.checks.retain(|c| c.strong_count() > 0);
+        if let Some(check) = self
+            .checks
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .find(|c| c.query == query && c.imminent == imminent && c.settings == self.s)
+        {
+            return check;
+        }
+        let check = Arc::new(Check {
+            query,
+            settings: self.s.clone(),
+            imminent,
+            result: OnceCell::new(),
+        });
+        self.checks.push(Arc::downgrade(&check));
+        check
+    }
+
+    fn repeat(&self, query: &str, text: &str) -> Option<Accepted> {
         if query.starts_with("ytsearch") {
             return None;
         }
-        let key = url_key(&query);
-        let cached = self.cache.file(&key)?;
-        let track = cached.track;
-        if track.meta["repeatable"] != true
-            || track.checked.elapsed() > METADATA_TTL
-            || url_key(string(&track.meta, "url")) != key
-            || !cached.path.is_file()
-        {
-            return None;
-        }
+        let key = url_key(query);
+        let eligible =
+            |t: &Track| t.meta["repeatable"] == true && url_key(string(&t.meta, "url")) == key;
+        let (track, seconds) = if let Some(cached) = self.cache.file(&key) {
+            if !eligible(&cached.track)
+                || cached.track.checked.elapsed() > METADATA_TTL
+                || !cached.path.is_file()
+            {
+                return None;
+            }
+            (cached.track, cached.seconds)
+        } else {
+            // A second viewer can request a song while its verified catalogue
+            // stream is already in use but its cache download is unfinished.
+            let track = self
+                .current
+                .iter()
+                .chain(&self.orders)
+                .chain(self.upcoming.iter().map(|j| &j.item))
+                .chain(self.resume.iter().map(|(item, _)| item))
+                .filter_map(Entry::track)
+                .find(|t| {
+                    t.checked.elapsed() <= STREAM_TTL
+                        && t.proxy == string(&self.s, "music_proxy")
+                        && eligible(t)
+                })?;
+            (track.clone(), 0.)
+        };
         let mut meta = track.meta.clone();
         // Keep the catalogue duration if it is more restrictive.
-        let duration = meta["duration"]
-            .as_f64()
-            .unwrap_or_default()
-            .max(cached.seconds);
+        let duration = meta["duration"].as_f64().unwrap_or_default().max(seconds);
         meta["duration"] = json!(duration);
         music::recheck(text, &meta, &self.s).ok()?;
         Some((meta, Some(track)))
@@ -181,22 +242,22 @@ impl Engine {
 }
 
 pub async fn validate(inner: Shared, oid: String, text: String) -> Validation {
-    let (settings, imminent, trace) = {
-        let e = inner.lock();
+    let (check, trace) = {
+        let mut e = inner.lock();
         let trace = e.checking.get(&oid).context("Заказ отменён")?.trace();
         timing(trace, "validation_start");
-        if let Some(repeat) = e.repeat(&text) {
-            timing(trace, "cache_hit");
+        let query = music::query(&text, &e.s)?;
+        if let Some(repeat) = e.repeat(&query, &text) {
+            timing(trace, "repeat_hit");
             timing(trace, "validation_end");
             return Ok(repeat);
         }
-        (e.s.clone(), !e.paused && e.orders.len() < LOOKAHEAD, trace)
+        (e.check_for(query), trace)
     };
-    let lookup = music::URGENT.scope(trace, music::vet(&text, &settings, imminent));
+    let lookup = music::URGENT.scope(trace, check.lookup(&text));
     let result = tokio::time::timeout(VALIDATION_BUDGET, lookup).await;
     timing(trace, "validation_end");
-    let (meta, track) = result.context("Время проверки заказа истекло (25 с)")??;
-    Ok((meta, track.map(Arc::new)))
+    result.context("Время проверки заказа истекло (25 с)")?
 }
 
 #[cfg(test)]
@@ -204,4 +265,56 @@ pub async fn order(inner: Shared, oid: String, user: String, text: String) {
     inner.lock().received(&oid, &user, &text);
     let result = validate(inner.clone(), oid.clone(), text.clone()).await;
     inner.lock().commit_order(oid, user, text, result);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuse_requires_matching_rules_route_and_fresh_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let mut e = app.inner.lock();
+        let url = "https://youtu.be/abcdef12345";
+        let first = e.check_for(url.into());
+        assert!(Arc::ptr_eq(&first, &e.check_for(url.into())));
+        e.s["music_min_likes"] = json!(1);
+        assert!(!Arc::ptr_eq(&first, &e.check_for(url.into())));
+        drop(first);
+        let meta = json!({"url":url,"duration":20.,"like_count":2,"repeatable":true});
+        let item = e.entry(Origin::Order("old".into()), meta.clone(), "a".into());
+        let stream = |age| {
+            Arc::new(Track {
+                initial: None,
+                checked: Instant::now() - age,
+                meta: meta.clone(),
+                site: "youtube.com".into(),
+                audio: music::Stream {
+                    url: "https://cdn.test/track".into(),
+                    headers: String::new(),
+                },
+                video: None,
+                proxy: String::new(),
+            })
+        };
+        assert!(item.ready.set(Ok(stream(Duration::ZERO))).is_ok());
+        e.orders.push_back(item);
+        assert!(e.repeat(url, url).is_some());
+        assert!(e.repeat("https://youtu.be/abcdef12346", url).is_none());
+        e.s["music_proxy"] = json!("http://127.0.0.1:5000");
+        assert!(e.repeat(url, url).is_none());
+        e.s["music_proxy"] = json!("");
+        e.s["music_min_likes"] = json!(3);
+        assert!(e.repeat(url, url).is_none());
+        e.s["music_min_likes"] = json!(1);
+        e.orders[0].ready = Ready::default();
+        assert!(
+            e.orders[0]
+                .ready
+                .set(Ok(stream(STREAM_TTL + Duration::from_secs(1))))
+                .is_ok()
+        );
+        assert!(e.repeat(url, url).is_none());
+    }
 }

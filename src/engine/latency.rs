@@ -3,7 +3,7 @@ use super::*;
 use axum::{Router, routing::get};
 use std::time::Instant;
 
-fn report(label: &str, samples: &mut [f64]) {
+pub(super) fn report(label: &str, samples: &mut [f64]) {
     samples.sort_by(f64::total_cmp);
     let at = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1];
     println!(

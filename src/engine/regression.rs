@@ -147,13 +147,14 @@ fn final_policy_uses_new_limits_and_both_urls() {
     }
 }
 
-fn local(e: &mut Engine, origin: Origin, url: String) -> Entry {
+pub(super) fn local(e: &mut Engine, origin: Origin, url: String) -> Entry {
     let entry = e.entry(
         origin,
         json!({"title":"audio","url":url,"duration":3.}),
         String::new(),
     );
     let t = Track {
+        initial: None,
         checked: Instant::now(),
         meta: entry.meta.clone(),
         site: "localhost".into(),

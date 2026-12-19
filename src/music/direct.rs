@@ -1,6 +1,32 @@
 //! A small, explicit set of single-file audio formats. Never hand a viewer
 //! page, playlist, local path or redirect to the direct decoder.
 use super::*;
+use crate::media::Prepared;
+use parking_lot::Mutex;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+// Don't park remote connections behind earlier songs, validation or pause.
+// Only an immediate start can consume this one-shot decoder.
+pub struct Initial(Arc<Mutex<Option<Prepared>>>);
+
+impl Initial {
+    fn new(prepared: Prepared) -> Self {
+        let slot = Arc::new(Mutex::new(Some(prepared)));
+        let weak = Arc::downgrade(&slot);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if let Some(slot) = weak.upgrade() {
+                slot.lock().take();
+            }
+        });
+        Self(slot)
+    }
+
+    pub fn take(&self) -> Option<Prepared> {
+        self.0.lock().take()
+    }
+}
 
 fn input(cmd: &mut Command, format: &str) {
     cmd.args(["-max_redirects", "0", "-f", format]);
@@ -65,15 +91,31 @@ fn duration(log: &str) -> Option<f64> {
 // finite duration. Fall back to the catalogue on any ambiguity.
 pub async fn probe(page: &str, proxy: &str) -> Option<Track> {
     let format = format(page)?;
+    let trace = URGENT.try_with(|v| *v).ok().flatten();
+    timing(trace, "probe_start");
+    let result = timeout(Duration::from_secs(4), decode(page, proxy, format)).await;
+    timing(trace, "probe_end");
+    result.ok()?
+}
+
+fn failed(line: &str) -> bool {
+    ["[error]", "[fatal]", "[panic]"]
+        .iter()
+        .any(|tag| line.contains(tag))
+}
+
+async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
     let mut cmd = command("ffmpeg");
     cmd.args([
         "-hide_banner",
         "-nostdin",
         "-nostats",
+        "-loglevel",
+        "level+info",
         "-protocol_whitelist",
         "http,https,tcp,tls,httpproxy",
         "-rw_timeout",
-        "3000000",
+        "15000000",
     ]);
     if !proxy.is_empty() {
         cmd.args(["-http_proxy", proxy]);
@@ -81,36 +123,60 @@ pub async fn probe(page: &str, proxy: &str) -> Option<Track> {
     if matches!(format, "wav" | "mp3") {
         cmd.args(["-probesize", "32768", "-analyzeduration", "100000"]);
     }
+    // For WAV at offset zero a seekable input makes FFmpeg issue another
+    // Range request just to return to the first sample after the header.
+    if format == "wav" {
+        cmd.args(["-seekable", "0"]);
+    }
     input(&mut cmd, format);
     cmd.args([
-        "-i",
-        page,
-        "-map",
-        "0:a:0",
-        "-frames:a",
-        "1",
-        "-ac",
-        "1",
-        "-f",
-        "s16le",
-        "pipe:1",
+        "-i", page, "-map", "0:a:0", "-ac", "2", "-ar", "44100", "-f", "s16le", "pipe:1",
     ]);
-    let trace = URGENT.try_with(|v| *v).ok().flatten();
-    timing(trace, "probe_start");
-    let result = timeout(Duration::from_secs(4), cmd.output())
-        .await
-        .ok()?
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .ok()?;
-    timing(trace, "probe_end");
-    if !result.status.success() || result.stdout.len() < 2 {
-        return None;
-    }
-    let seconds = duration(&String::from_utf8_lossy(&result.stderr))?;
+    let mut lines = BufReader::new(child.stderr.take()?).lines();
+    let mut header = String::new();
+    let seconds = loop {
+        let line = lines.next_line().await.ok()??;
+        if failed(&line) || header.len() + line.len() > 64 * 1024 {
+            return None;
+        }
+        let text = line.strip_prefix("[info] ").unwrap_or(&line);
+        header.push_str(text);
+        header.push('\n');
+        if text.starts_with("  Duration: ") {
+            break duration(&header)?;
+        }
+        if text.starts_with("Stream mapping:") {
+            return None;
+        }
+    };
+    // Keep draining even after an error, just as on the ordinary playback path.
+    let errors = tokio::spawn(async move {
+        let mut message = String::new();
+        while let Some(line) = lines.next_line().await? {
+            if message.is_empty() && failed(&line) {
+                message = sanitize(&line);
+            }
+        }
+        Ok(message)
+    });
+    let pcm = Prepared::from_probe(child, errors, seconds).await?;
     let info =
         json!({"url":page,"webpage_url":page,"duration":seconds,"vcodec":"none","acodec":format});
     let mut track = parse_track(&info, proxy).ok()?;
     track.meta["direct_format"] = json!(format);
+    track.initial = Some(Initial::new(pcm));
     Some(track)
+}
+
+pub async fn playlist(page: &str, settings: &Value) -> Option<Track> {
+    format(page)?;
+    allow(page, settings).ok()?;
+    probe(page, string(settings, "music_proxy")).await
 }
 
 #[cfg(test)]

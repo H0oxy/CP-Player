@@ -1,8 +1,59 @@
-# CP Player 0.7.3 local latency measurements
+# CP Player local latency measurements
+
+## Track transitions in 0.7.4
+
+Baseline `a7d8379` (0.7.3) and 0.7.4 ran on the same Windows PC in the Cargo test profile with FFmpeg 9.0.2 on PATH. The test recorded callbacks that consumed actual source frames while both volume sliders were zero. Times are milliseconds, nearest rank, ten repetitions per configuration. With ten samples p95 is the slowest run.
+
+### Single output
+
+| Interval | p50 before → after | p95 before → after |
+| --- | ---: | ---: |
+| Playlist to next playlist song | 90.10 → 10.01 | 100.11 → 10.04 |
+| Order to next order | 90.10 → 10.00 | 90.17 → 10.06 |
+| Order to next order with a delayed origin | 340.16 → 10.00 | 360.08 → 10.70 |
+| Skip command to playlist audio | 50.78 → 8.51 | 120.06 → 10.04 |
+| Skip command to queued order audio | 50.29 → 8.64 | 60.09 → 10.68 |
+| Priority request for the prepared next URL to audio | 51.95 → 5.53 | 57.97 → 9.99 |
+| Priority request for a new direct WAV to audio | 126.85 → 39.98 | 140.00 → 49.98 |
+
+The first three rows start at the last callback carrying the previous song and end at the first one carrying its successor. At the observed 10 ms device cadence, consecutive blocks can be 10 ms apart even with no empty block between them. The other rows start at command or request submission inside the player. They include validation for priority requests. The playlist can continue during validation. An active viewer order retains its place. These numbers exclude browser clicks, Twitch delivery and downstream audio.
+
+The fixtures used a loopback server and 44.1 kHz stereo WAV. The previous song lasted 600 ms. Skips and priority requests arrived about 160 ms after the first callback. The first two tracks were cached. The cached priority request targeted the very track predicted by the playlist. A different cached song can still need a decoder launch. The delayed case held the cache download for four seconds and delayed the initial playback response by 220 ms. Its signed stream was already resolved. Slower responses can exceed the remaining PCM buffer. A new YouTube search still depends on yt-dlp and the network.
+
+### Two outputs
+
+The second CPAL stream targeted the first enumerated output. Both streams were muted. The table shows the last-to-first callback interval per output at an automatic transition. Separate clocks can land on different sides of a buffer boundary.
+
+| Transition | Primary p50 before → after | Primary p95 before → after | Stream p50 before → after | Stream p95 before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Playlist | 140.03 → 10.03 | 150.04 → 20.70 | 143.00 → 9.93 | 147.72 → 11.22 |
+| Orders | 139.95 → 10.00 | 169.36 → 10.57 | 140.76 → 9.96 | 169.84 → 10.54 |
+| Orders with delayed origin | 380.06 → 10.02 | 410.10 → 10.70 | 387.33 → 9.94 | 421.18 → 10.65 |
+
+This table uses the isolated run. In a separate run overlapping a Windows package build the primary playlist median was 19.32 ms. A prepared priority request took up to 219.84 ms to start under load, compared with 10.65 ms in isolation. Its callback interval stayed below 15 ms because the playlist played during preparation. The measurements do not test physical cable disconnection, OBS capture or viewer latency.
+
+### Browser updates and request checks
+
+On a local test server in Edge, the interval from publishing an already playing track to the first animation frame after changing its visible title fell from 319.34 to 5.02 ms in the panel and from 150.05 to 5.37 ms in the widget. Corresponding p95 values were 590.76 → 12.53 and 292.76 → 25.75 ms. Both builds showed 20 of 20 updates at 937 ms spacing. This test used the real HTML and simulated HTTP events. The Rust integration test checks the two event streams separately.
+
+In an optimized isolated comparison of two blacklist checks per request with 100 synthetic wildcard patterns, the median fell from 67.10 to 0.04 ms over 21 repetitions with unchanged rules. Initial compilation still took about 25 ms. These times overlap the request path and must not be added to the playback measurements.
+
+### Repeating the switch test
+
+Run in isolation with a Windows audio device and FFmpeg on PATH. For the baseline, copy the same switch fixture into a separate 0.7.3 tree. Expose the test helpers `latency::report` and `regression::local` to the parent module, add the callback timestamps from the new test instrumentation and omit the new `initial` field and the separate shared-probe test.
+
+```powershell
+$env:CP_PLAYER_SWITCH_SAMPLES = '10'
+cargo test --locked --bin cp-player switch_latency -- --ignored --nocapture --test-threads=1
+$env:CP_PLAYER_SWITCH_DUAL = '1'
+cargo test --locked --bin cp-player switch_latency -- --ignored --nocapture --test-threads=1
+```
+
+## Request latency in 0.7.3
 
 The baseline is `6675d74` (0.7.2). Timings are in milliseconds on the same Windows PC. Each row has its own start and end point. Several rows overlap, so adding them would double-count time.
 
-## From request receipt in the player to playback
+### From request receipt in the player to playback
 
 Each case used 10 orders per build and a local HTTP server serving a three-second stereo WAV. The order timer started before entering the engine. Acceptance ended at insertion into the queue. Output ended at the first observation of a positive rendered frame count on the muted primary CPAL output. The test polled that counter with a 1 ms requested sleep. Windows scheduling adds some measurement overhead. Playback started from idle with no other song ahead of the order.
 
@@ -21,7 +72,7 @@ These are nearest-rank percentiles. With ten observations p95 is the slowest sam
 - A repeat needs a matching URL key, a verified local copy and eligible metadata checked in the last five minutes. It must still pass the current restrictions. Missing evidence sends the request through regular validation.
 - The 25-second active validation timeout covers retry and fallback work. It excludes waiting for a validation slot, earlier FIFO results, pause and earlier songs. The audit's 58-second figure was an estimate of stacked timeouts.
 
-## Notifications and audio components
+### Notifications and audio components
 
 | Independent interval | Samples per build | p50 before → after | p95 before → after |
 | --- | ---: | ---: | ---: |
@@ -38,7 +89,7 @@ The audio fixture used a two-second 440 Hz stereo sine at 44.1 kHz. Every 20 ms 
 
 Local MKA decoding itself remained around 31 ms. With the new bounded streaming cache, seeking to 150 s in a 180 s fixture took 30.52 → 34.22 ms for WAV and 31.03 → 32.54 ms for MP3. This small regression is separate from the repeated-order gain, which comes from avoiding extraction.
 
-## Simulated catalogue checks
+### Simulated catalogue checks
 
 In separate temporary builds the extractor returned synthetic catalogue records after a requested 50 ms delay per lookup, after acquiring the real process permits. No YouTube or SoundCloud network calls were made. The fallback simulated a rights denial, a candidate search and selection of the matching recording. FFmpeg, loopback WAV and muted CPAL playback were real. The loaded cases again held three background tasks for 1600 ms. Each case used ten different titles. These checks isolate scheduling effects.
 
@@ -51,7 +102,7 @@ In separate temporary builds the extractor returned synthetic catalogue records 
 
 A separate simulated timeout during SoundCloud prefetch followed by a successful second response left the baseline unable to retry. The new player resolved the recording at playback.
 
-## Repeating the local tests
+### Repeating the local tests
 
 Run the following PowerShell commands in the Rust checkout with a Windows audio device and the development tools on PATH. The default ignored tests run one short pass unless the sample variables are set.
 

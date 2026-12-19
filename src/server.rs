@@ -30,17 +30,23 @@ use crate::{App, audio, engine::Engine, music, store};
 
 // A watch receiver can skip notifications. Keep the actual events together
 // with the cursor, so a slow widget and a reconnect both replay the same tail.
-pub struct OrderEvents(watch::Sender<VecDeque<Value>>);
+pub struct OrderEvents {
+    orders: watch::Sender<VecDeque<Value>>,
+    state: watch::Sender<()>,
+}
 
 impl Default for OrderEvents {
     fn default() -> Self {
-        Self(watch::channel(VecDeque::new()).0)
+        Self {
+            orders: watch::channel(VecDeque::new()).0,
+            state: watch::channel(()).0,
+        }
     }
 }
 
 impl OrderEvents {
     fn cursor(&self) -> u64 {
-        self.0
+        self.orders
             .borrow()
             .back()
             .and_then(|v| v["seq"].as_u64())
@@ -57,12 +63,18 @@ impl OrderEvents {
                 event[key] = data[key].clone();
             }
         }
-        self.0.send_modify(|events| {
+        self.orders.send_modify(|events| {
             if events.len() == 64 {
                 events.pop_front();
             }
             events.push_back(event);
         });
+    }
+
+    // Audio transitions never serialize JSON or wait for a browser. Each
+    // subscriber builds only the latest snapshot when it is ready to read.
+    pub fn state_changed(&self) {
+        let _ = self.state.send(());
     }
 }
 
@@ -111,6 +123,7 @@ pub fn router(app: App) -> Router {
         )
         .route("/api/identity", get(async || "CP Player"))
         .route("/api/state", get(state))
+        .route("/api/updates", get(updates))
         .route("/api/orders", get(orders))
         .route("/api/widget-shown", post(widget_shown))
         .route("/api/levels", get(levels))
@@ -138,14 +151,15 @@ async fn guard(State(port): State<u64>, req: Request, next: Next) -> Result<Resp
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    if req.method() != Method::GET {
+    let write = req.method() != Method::GET;
+    if write || matches!(req.uri().path(), "/api/orders" | "/api/updates") {
         let valid_origin = h.get_all(header::ORIGIN).iter().all(|v| {
             v.to_str()
                 .ok()
                 .and_then(|s| s.strip_prefix("http://"))
                 .is_some_and(local)
         });
-        if !valid_origin || !h.get("X-CP-Player").is_some_and(|v| v == "1") {
+        if !valid_origin || (write && !h.get("X-CP-Player").is_some_and(|v| v == "1")) {
             return Err(StatusCode::FORBIDDEN);
         }
     }
@@ -158,8 +172,17 @@ async fn guard(State(port): State<u64>, req: Request, next: Next) -> Result<Resp
 }
 
 async fn state(State(server): State<Server>) -> Json<Value> {
+    Json(snapshot(&server, false))
+}
+
+fn snapshot(server: &Server, widget: bool) -> Value {
     let mut state = {
         let e = server.app.inner.lock();
+        if widget {
+            let mut state = e.widget_snapshot();
+            state["orders_seq"] = json!(e.events.cursor());
+            return state;
+        }
         let mut state = e.snapshot();
         state["orders_seq"] = json!(e.events.cursor());
         state["library_error"] = json!(e.lib.save_error());
@@ -167,7 +190,41 @@ async fn state(State(server): State<Server>) -> Json<Value> {
         state
     };
     state["twitch"] = server.app.twitch.presence();
-    Json(state)
+    state
+}
+
+async fn updates(State(server): State<Server>) -> Response {
+    Sse::new(state_events(server, false)).into_response()
+}
+
+// Keep one connection per page. Periodic snapshots correct the playback clock,
+// refresh metadata and detect a stalled device even without a control command.
+fn state_events(
+    server: Server,
+    widget: bool,
+) -> impl futures_util::Stream<Item = Result<Event, Infallible>> {
+    use tokio::time::{Instant, sleep, sleep_until};
+    let rx = server.app.inner.lock().events.state.subscribe();
+    let sync = Duration::from_millis(if widget { 600 } else { 1000 });
+    stream::unfold(
+        (server, rx, Instant::now(), false),
+        move |(server, mut rx, next, meters)| async move {
+            tokio::select! {
+                biased;
+                change = rx.changed() => change.ok()?,
+                _ = sleep_until(next) => {},
+                _ = sleep(Duration::from_millis(66)), if meters => {
+                    let values = server.app.inner.lock().levels();
+                    let event = Event::default().event("levels").json_data(values).unwrap();
+                    return Some((Ok(event), (server,rx,next,meters)));
+                }
+            }
+            let data = snapshot(&server, widget);
+            let meters = widget && data["widget"] != "off" && data["now"]["playing"] == true;
+            let event = Event::default().event("state").data(data.to_string());
+            Some((Ok(event), (server, rx, Instant::now() + sync, meters)))
+        },
+    )
 }
 
 #[derive(Deserialize, Default)]
@@ -176,6 +233,7 @@ struct Cursor {
     instance: Option<u32>,
     after: Option<u64>,
     poll: bool,
+    updates: bool,
 }
 
 async fn orders(
@@ -185,7 +243,7 @@ async fn orders(
 ) -> Response {
     let (instance, mut rx, latest) = {
         let e = server.app.inner.lock();
-        (e.instance, e.events.0.subscribe(), e.events.cursor())
+        (e.instance, e.events.orders.subscribe(), e.events.cursor())
     };
     let resume = headers
         .get("Last-Event-ID")
@@ -226,6 +284,9 @@ async fn orders(
         }
     })
     .flatten();
+    if query.updates {
+        return Sse::new(stream::select(stream, state_events(server, true))).into_response();
+    }
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response()
@@ -704,7 +765,19 @@ mod tests {
         rebinding
             .headers_mut()
             .insert(header::HOST, "evil.test:8735".parse().unwrap());
-        for req in [no_header, remote, rebinding] {
+        let foreign_stream = |url| {
+            let mut req = get_request(url);
+            req.headers_mut()
+                .insert(header::ORIGIN, "https://example.com".parse().unwrap());
+            req
+        };
+        for req in [
+            no_header,
+            remote,
+            rebinding,
+            foreign_stream("/api/orders?updates=true"),
+            foreign_stream("/api/updates"),
+        ] {
             assert_eq!(
                 router.clone().oneshot(req).await.unwrap().status(),
                 StatusCode::FORBIDDEN
@@ -713,6 +786,79 @@ mod tests {
         let mut local = pause();
         local.headers_mut().remove(header::ORIGIN);
         assert_eq!(json_response(&router, local).await["ok"], true);
+    }
+
+    #[tokio::test]
+    async fn track_changes_reach_both_streams_before_the_clock_refresh() {
+        async fn read_event(body: &mut axum::body::BodyDataStream, kind: &str) -> Value {
+            let chunk = tokio::time::timeout(Duration::from_millis(400), body.next())
+                .await
+                .expect("transition did not wake subscriber")
+                .unwrap()
+                .unwrap();
+            let event = std::str::from_utf8(&chunk).unwrap();
+            assert!(event.contains(&format!("event: {kind}")));
+            let line = event
+                .lines()
+                .find_map(|s| s.strip_prefix("data: "))
+                .unwrap();
+            serde_json::from_str(line).unwrap()
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _rx) = App::new(dir.path());
+        let pid = app.inner.lock().lib.active.clone();
+        let tracks = ["first", "second"]
+            .map(|name| json!({"url":format!("https://example.test/{name}"),"title":name}))
+            .to_vec();
+        app.inner.lock().lib.add(&pid, tracks);
+        let router = router(app.clone());
+        let subscribe = |path| {
+            let req = get_request(path);
+            let router = router.clone();
+            async move {
+                let response = router.oneshot(req).await.unwrap();
+                assert_eq!(
+                    response.headers()[header::CONTENT_TYPE],
+                    "text/event-stream"
+                );
+                response.into_body().into_data_stream()
+            }
+        };
+        let mut panel = subscribe("/api/updates").await;
+        let mut widget = subscribe("/api/orders?updates=true").await;
+        assert!(read_event(&mut panel, "state").await["now"].is_null());
+        assert!(read_event(&mut widget, "state").await["now"].is_null());
+        // Back-to-back commands should coalesce to the latest state for a slow reader.
+        for index in 0..2 {
+            let req = post_request("/api/cmd", json!({"cmd":"pl_play","id":pid,"index":index}));
+            assert_eq!(json_response(&router, req).await["ok"], true);
+        }
+        let full = read_event(&mut panel, "state").await;
+        let lean = read_event(&mut widget, "state").await;
+        assert_eq!(full["now"]["title"], "second");
+        assert_eq!(lean["now"]["title"], "second");
+        assert_eq!(lean["now"]["eid"], full["now"]["eid"]);
+        assert!(full["queue"].is_array());
+        assert!(full["now"]["liked"].is_boolean());
+        for key in ["queue", "notices", "twitch", "added"] {
+            assert!(lean.get(key).is_none());
+        }
+        assert!(lean["now"].get("liked").is_none());
+        app.inner
+            .lock()
+            .events
+            .send(json!({"id":4,"status":"received","title":"private"}));
+        let chunk = tokio::time::timeout(Duration::from_millis(350), widget.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let order = std::str::from_utf8(&chunk).unwrap();
+        assert!(order.contains("received") && !order.contains("private"));
+        let pause = post_request("/api/cmd", json!({"cmd":"pause","eid":full["now"]["eid"]}));
+        assert_eq!(json_response(&router, pause).await["ok"], true);
+        assert_eq!(read_event(&mut panel, "state").await["paused"], true);
+        assert_eq!(read_event(&mut widget, "state").await["paused"], true);
     }
 
     #[tokio::test]
