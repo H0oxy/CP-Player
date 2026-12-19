@@ -1,7 +1,7 @@
 //! Вывод PCM 44,1 кГц, s16le, стерео. Темп и позицию задаёт устройство «себе».
 use anyhow::{Context, Result, bail, ensure};
 use cpal::{
-    Device, ErrorKind, Stream, StreamConfig,
+    Device, ErrorKind, OutputStreamTimestamp, Stream, StreamConfig, StreamInstant,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use parking_lot::Mutex;
@@ -76,7 +76,10 @@ struct Buffers {
     frames: u64,
     stream_required: bool,
     stream_frames: u64,
-    last_transfer: u64,
+    stream_position: u64,
+    // Each CPAL stream has its own clock. Wait for a later callback on the
+    // same device to cross the playback timestamp of its final source frame.
+    pending: [Option<StreamInstant>; 2],
     last_frame: Option<Instant>,
     volume: [f32; 2],
     failure: Option<String>,
@@ -92,7 +95,8 @@ impl Default for Buffers {
             frames: 0,
             stream_required: false,
             stream_frames: 0,
-            last_transfer: 0,
+            stream_position: 0,
+            pending: [None; 2],
             last_frame: None,
             volume: [0.5, 0.7],
             failure: None,
@@ -104,11 +108,11 @@ impl Default for Buffers {
 impl Buffers {
     // Обработчик устройства не читает ffmpeg. Незавершённый кадр останется
     // в очереди до следующей порции, тишина не сдвигает позицию трека.
-    fn render(&mut self, out: &mut [i16]) {
+    fn render(&mut self, out: &mut [i16]) -> usize {
         let n = (self.pcm.len() / FRAME).min(out.len() / 2);
         out[n * 2..].fill(0);
         if n == 0 {
-            return;
+            return 0;
         }
         let mut bytes = self.pcm.drain(..n * FRAME);
         let mut next = || i16::from_le_bytes([bytes.next().unwrap(), bytes.next().unwrap()]);
@@ -129,20 +133,25 @@ impl Buffers {
         }
         self.frames += n as u64;
         self.last_frame = Some(Instant::now());
+        n
     }
 
-    fn render_mirror(&mut self, out: &mut [i16]) {
+    fn render_mirror(&mut self, out: &mut [i16]) -> usize {
         out.fill(0);
         if let Some(copy) = &mut self.mirror {
             let n = copy.len().min(out.len() / 2);
             if n > 0 {
                 self.stream_frames += n as u64;
-                self.last_transfer = self.frames;
+                // The queue is a contiguous suffix, even after dropping lag.
+                // A dropped frame advances the source cursor, never points.
+                self.stream_position = self.frames - (copy.len() - n) as u64;
             }
             for (pair, frame) in out.as_chunks_mut::<2>().0.iter_mut().zip(copy.drain(..n)) {
                 *pair = scale(frame, self.volume[1]);
             }
+            return n;
         }
+        0
     }
 }
 
@@ -154,6 +163,7 @@ fn scale(frame: [i16; 2], volume: f32) -> [i16; 2] {
 pub struct Playback {
     buffers: Arc<Mutex<Buffers>>,
     consumed: Arc<Notify>,
+    first: Arc<Notify>,
 }
 
 impl Playback {
@@ -167,6 +177,22 @@ impl Playback {
 
     pub fn require_stream(&self) {
         self.buffers.lock().stream_required = true;
+    }
+
+    pub fn resume_position(&self) -> f64 {
+        let b = self.buffers.lock();
+        let frames = if b.stream_required {
+            b.stream_position
+        } else {
+            b.frames
+        };
+        frames as f64 / RATE as f64
+    }
+
+    pub async fn first_output(&self) {
+        if self.heard() == 0. {
+            self.first.notified().await;
+        }
     }
 
     pub fn heard(&self) -> f64 {
@@ -201,6 +227,35 @@ impl Playback {
         bands(samples)
     }
 
+    fn render_output(&self, out: &mut [i16], mirror: bool, timestamp: OutputStreamTimestamp) {
+        let mut b = self.buffers.lock();
+        let first = mirror == b.stream_required
+            && if mirror {
+                b.stream_frames == 0
+            } else {
+                b.frames == 0
+            };
+        let n = if mirror {
+            b.render_mirror(out)
+        } else {
+            b.render(out)
+        };
+        let end = &mut b.pending[usize::from(mirror)];
+        let drained = n == 0 && end.is_some_and(|t| timestamp.callback >= t);
+        if n > 0 {
+            *end = Some(timestamp.playback + Duration::from_secs_f64(n as f64 / RATE as f64));
+        } else if drained {
+            *end = None;
+        }
+        drop(b);
+        if first && n > 0 {
+            self.first.notify_one();
+        }
+        if !mirror || drained {
+            self.consumed.notify_one();
+        }
+    }
+
     fn start(&self, device: Device, mirror: bool) -> Result<Stream> {
         // WASAPI в общем режиме сам пересчитывает частоту под устройство.
         let config = StreamConfig {
@@ -212,13 +267,8 @@ impl Playback {
         let errors = self.clone();
         let stream = device.build_output_stream(
             config,
-            move |out: &mut [i16], _| {
-                if mirror {
-                    output.buffers.lock().render_mirror(out);
-                } else {
-                    output.buffers.lock().render(out);
-                    output.consumed.notify_one();
-                }
+            move |out: &mut [i16], info| {
+                output.render_output(out, mirror, info.timestamp());
             },
             move |e| {
                 if matches!(
@@ -230,11 +280,12 @@ impl Playback {
                 let mut buf = errors.buffers.lock();
                 if mirror {
                     buf.mirror = None;
+                    buf.pending[1] = None;
                     buf.warning = Some(format!("Устройство на стрим отключилось: {e}"));
                 } else {
                     buf.failure = Some(e.to_string());
-                    errors.consumed.notify_one();
                 }
+                errors.consumed.notify_one();
             },
             None,
         )?;
@@ -312,7 +363,7 @@ impl Output {
                 if let Some(error) = &buf.warning {
                     bail!(StreamUnavailable(error.clone()));
                 }
-                if buf.frames - buf.last_transfer > 2 * RATE as u64 {
+                if buf.frames - buf.stream_position > 2 * RATE as u64 {
                     bail!(StreamUnavailable(
                         "Устройство на стрим перестало принимать звук".into()
                     ));
@@ -358,17 +409,35 @@ impl Output {
         while self.playback.buffers.lock().pcm.len() >= FRAME {
             self.wait().await?;
         }
-        // Последние кадры ещё в буферах устройств. Второй выход может отставать.
-        time::sleep(Duration::from_millis(250)).await;
-        self.check()?;
-        let buf = self.playback.buffers.lock();
-        ensure!(buf.pcm.is_empty(), "Неполный кадр PCM");
-        if buf.stream_required && buf.mirror.as_ref().is_none_or(|q| !q.is_empty()) {
-            bail!(StreamUnavailable(
-                "Устройство на стрим не приняло конец трека".into()
-            ));
+        let deadline = time::Instant::now() + Duration::from_secs(2);
+        loop {
+            self.check()?;
+            {
+                let buf = self.playback.buffers.lock();
+                ensure!(buf.pcm.is_empty(), "Неполный кадр PCM");
+                let mirror_done = buf
+                    .mirror
+                    .as_ref()
+                    .map_or(!buf.stream_required, VecDeque::is_empty);
+                if mirror_done && buf.pending == [None; 2] {
+                    return Ok(());
+                }
+                if time::Instant::now() >= deadline {
+                    ensure!(
+                        buf.pending[0].is_none(),
+                        "Устройство вывода не приняло конец трека"
+                    );
+                    let message = "Устройство на стрим не приняло конец трека".to_owned();
+                    if buf.stream_required {
+                        bail!(StreamUnavailable(message));
+                    }
+                    drop(buf);
+                    (self.notice)(message);
+                    return Ok(());
+                }
+            }
+            let _ = time::timeout_at(deadline, self.playback.consumed.notified()).await;
         }
-        Ok(())
     }
 }
 
@@ -381,6 +450,9 @@ impl Drop for Output {
         buf.tail.clear();
     }
 }
+
+#[cfg(test)]
+mod latency;
 
 #[cfg(test)]
 mod tests {
@@ -455,12 +527,54 @@ mod tests {
     #[tokio::test]
     async fn drifting_mirror_does_not_drop_primary_frames() {
         let (p, mut output) = silent();
+        p.require_stream();
         p.buffers.lock().mirror = Some(VecDeque::new());
         let count = MAX_LAG + 1;
         output.write(&vec![1; count * FRAME]).await.unwrap();
         p.buffers.lock().render(&mut vec![0; count * 2]);
         assert_eq!(p.played(), count as f64 / RATE as f64);
         assert_eq!(p.buffers.lock().mirror.as_ref().unwrap().len(), KEEP + 1);
+        assert_eq!(p.resume_position(), 0.);
+        p.buffers.lock().render_mirror(&mut [0; 2]);
+        assert_eq!(p.resume_position(), (count - KEEP) as f64 / RATE as f64);
+        assert_eq!(p.heard(), 1. / RATE as f64);
+        p.buffers.lock().render_mirror(&mut [0; KEEP * 2]);
+        assert_eq!(p.resume_position(), p.played());
+        assert_eq!(p.heard(), (KEEP + 1) as f64 / RATE as f64);
+    }
+
+    #[tokio::test]
+    async fn drain_requires_both_device_clocks_to_pass_the_last_frame() {
+        let (p, mut output) = silent();
+        p.require_stream();
+        p.buffers.lock().mirror = Some(VecDeque::new());
+        let render = |mirror, callback, playback| {
+            p.render_output(
+                &mut [0; 882],
+                mirror,
+                OutputStreamTimestamp {
+                    callback: StreamInstant::from_millis(callback),
+                    playback: StreamInstant::from_millis(playback),
+                },
+            );
+        };
+        output.write(&[0; FRAME * 441]).await.unwrap();
+        render(false, 0, 10);
+        let mut started = std::pin::pin!(p.first_output());
+        assert!(futures_util::poll!(&mut started).is_pending());
+        let mut finish = std::pin::pin!(output.finish());
+        render(false, 20, 30);
+        assert!(futures_util::poll!(&mut finish).is_pending());
+        render(true, 100, 140);
+        started.await;
+        p.first_output().await;
+        render(true, 149, 189);
+        assert!(futures_util::poll!(&mut finish).is_pending());
+        render(true, 150, 190);
+        assert!(matches!(
+            futures_util::poll!(&mut finish),
+            std::task::Poll::Ready(Ok(()))
+        ));
     }
 
     #[tokio::test]

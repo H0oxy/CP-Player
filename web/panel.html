@@ -217,6 +217,9 @@ textarea{resize:vertical;min-height:84px}
 .note svg.i{width:16px;height:16px;margin-top:1px}
 #library-warning{margin-top:6px;align-items:center;overflow-wrap:anywhere}
 #library-warning span{flex:1}
+#tw-unsaved{align-items:center;margin-bottom:8px}
+#tw-unsaved span{flex:1}
+.reward-alert{font-size:12px;color:var(--warn);white-space:normal;line-height:1.35}
 details{font-size:12px;color:var(--dim)}
 summary{cursor:pointer;color:var(--accent-hi);font-weight:600;list-style:none}
 summary::-webkit-details-marker{display:none}
@@ -238,7 +241,7 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
 
 /* --- история заказов --- */
 .st-played{color:var(--ok)}
-.st-refund,.st-pending{color:var(--warn)}
+.st-refund,.st-pending,.st-unconfirmed{color:var(--warn)}
 .st-refused{color:var(--danger)}
 .heart{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--off);flex:none}
 .heart:hover{background:var(--hover);color:var(--heart)}
@@ -305,6 +308,7 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
     <span id="library-error"></span>
     <button class="pbtn" id="library-retry">Повторить</button>
   </div>
+  <div id="history-warning" class="note hidden" role="alert"></div>
 </header>
 
 <main>
@@ -437,7 +441,15 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
       <button class="gbtn hidden" id="tw-logout">Выйти</button></div>
   </div>
   <div class="h">Награды «заказ музыки» <span class="count" id="tw-count">0</span></div>
+  <div class="note hidden" id="tw-unsaved" role="alert">
+    <span>Изменения уже в Twitch. Сохраните привязку наград на этом компьютере до выхода.</span>
+    <button class="gbtn" id="tw-retry">Сохранить</button>
+  </div>
   <ul class="list tw" id="tw-list"></ul>
+  <div class="hidden" id="tw-discovered">
+    <div class="h">Награды Twitch без привязки к плееру</div>
+    <ul class="list tw" id="tw-unlinked"></ul>
+  </div>
   <div class="card form" id="tw-form">
     <div class="rowh"><b id="tw-form-title">Новая награда</b></div>
     <div><span class="lbl">Название</span><input class="inp" id="tw-title" maxlength="45" value="Заказ музыки"></div>
@@ -448,8 +460,9 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
     <div><span class="lbl">Подсказка зрителю</span><input class="inp" id="tw-prompt" maxlength="200"
       value="Ссылка на YouTube, RuTube, VK… или название песни"></div>
     <div class="field"><button class="pbtn" id="tw-save">Создать</button><button class="gbtn hidden" id="tw-cancel">Отмена</button></div>
-    <div class="hint">Зритель пишет ссылку или название, трек встаёт в очередь «Сейчас». Отказ (порог, стоп-лист,
-      не найдено), пропуск до 30 с воспроизведения или выход из Плеера запускают возврат баллов. Подтверждение — в «Истории». Нужен статус компаньона или партнёра.</div>
+    <div class="hint">Зритель пишет ссылку или название, трек встаёт в очередь «Сейчас». Для незавершённых заказов отказ,
+      пропуск до 30 с воспроизведения или выход из Плеера запускают возврат баллов. Подтверждение — в «Истории».
+      Если Twitch сразу отмечает награду выполненной, вернуть баллы нельзя. Нужен статус компаньона или партнёра.</div>
   </div>
 </section>
 
@@ -609,15 +622,22 @@ async function tick() {
   stateApplied = request;
   if (S && s.instance !== S.instance) {
     libRev = 0; histRev = -1; lastNotice = null; twClientId = null;
+    historyApplied = ++historyRequest;
+    libraryApplied = ++libraryRequest;
+    queueKey = "";
     if (tab === "set") loadSettings();
   }
   S = s;
   renderLibraryWarning(s);
+  const warning = s.history_blocked ? "Не удалось прочитать историю заказов. Восстановление Twitch приостановлено. Проверьте history.json и history.pending.json."
+    : s.history_dirty ? "История заказов не сохранена в history.json. Плеер повторит запись автоматически. Не закрывайте его до сохранения." : "";
+  if ($("history-warning").textContent !== warning) $("history-warning").textContent = warning;
+  $("history-warning").classList.toggle("hidden", !warning);
   const dj = $("dj");
   if (s.twitch) {
     dj.classList.toggle("on", s.twitch.online);
     dj.lastChild.textContent = s.twitch.login ? s.twitch.login + (s.twitch.online ? "" : " — нет связи")
-      : s.twitch.client_id ? "Twitch: войдите" : "Twitch: нет Client ID";
+      : s.twitch.busy ? "Twitch подключается…" : s.twitch.client_id ? "Twitch: войдите" : "Twitch: нет Client ID";
   }
   if (tab === "tw") loadTwitch();
   if (tab === "hist" && s.hist !== histRev) loadHistory();
@@ -646,7 +666,7 @@ function renderNow(s) {
     const order = n.kind === "order" || (n.kind === "replay" && n.user);
     chip.classList.toggle("order", n.kind === "order");
     chip.firstChild.replaceWith(icon(order ? "user" : "lists"));
-    chip.lastChild.textContent = n.kind === "order" ? "заказал " + n.user
+    chip.lastChild.textContent = n.kind === "order" ? (n.refundable === false ? "без возврата · " : "заказал ") + n.user
       : n.kind === "replay" ? "повтор" : "плейлист «" + n.playlist + "»";
   }
   const src = n && n.thumbnail || "";
@@ -677,10 +697,11 @@ function frame() {  // плавный прогресс между опросам
   requestAnimationFrame(frame);
 }
 
+const volumeBusy = new Set();
 function renderVol(s) {
   for (const [w, v] of [["self", s.volume_self], ["stream", s.volume_stream]]) {
     const r = $("v-" + w);
-    if (dragging !== w) { r.value = Math.round(v * 100); paintRange(r); }
+    if (!volumeBusy.has(w)) { r.value = Math.round(v * 100); paintRange(r); }
   }
   $("v-stream").classList.toggle("hidden", !s.stream_device);
   $("v-stream-val").classList.toggle("hidden", !s.stream_device);
@@ -692,15 +713,29 @@ function paintRange(r, unit = "%") {
 }
 for (const w of ["self", "stream"]) {
   const r = $("v-" + w);
-  let timer = null;
+  let timer = null, pending = null, sending = false, changing = false;
+  async function send() {
+    pending = r.value / 100;
+    if (sending) return;
+    sending = true;
+    volumeBusy.add(w);
+    while (pending !== null) {
+      const value = pending;
+      pending = null;
+      const result = await cmd("volume", {which: w, value});
+      if (result.ok && pending === value) pending = null;
+    }
+    sending = false;
+    if (!changing) volumeBusy.delete(w);
+  }
   r.addEventListener("input", () => {
-    dragging = w; paintRange(r);
-    if (!timer) timer = setTimeout(() => { timer = null; cmd("volume", {which: w, value: r.value / 100}); }, 60);
+    changing = true; volumeBusy.add(w); paintRange(r);
+    if (!timer) timer = setTimeout(() => { timer = null; send(); }, 60);
   });
   r.addEventListener("change", () => {
     clearTimeout(timer); timer = null;
-    cmd("volume", {which: w, value: r.value / 100});
-    setTimeout(() => dragging = null, 800);
+    changing = false;
+    return send();
   });
 }
 
@@ -714,15 +749,15 @@ function renderQueue(s) {
   if (key === queueKey || sorting) return;
   queueKey = key;
   const ul = $("queue");
-  ul.replaceChildren(...s.queue.map((q, i) => h("li", {class: "item", "data-eid": q.eid},
+  ul.replaceChildren(...s.queue.map((q, i) => h("li", {class: "item", "data-eid": q.eid, "data-instance": s.instance},
     h("span", {class: "num", text: i + 1}), thumb(q.thumbnail),
     h("div", {class: "it"}, h("div", {class: "t", text: q.title, title: q.title}),
-      h("div", {class: "s"}, h("em", {text: q.user}), " · " + fmt(q.duration) + (q.artist ? " · " + q.artist : ""))),
+      h("div", {class: "s"}, h("em", {text: q.user}), " · " + fmt(q.duration) + (q.refundable === false ? " · без возврата баллов" : "") + (q.artist ? " · " + q.artist : ""))),
     h("div", {class: "acts"},
       h("button", {class: "mini", title: "Играть сейчас — играющий трек пойдёт сразу после",
-        onclick: () => cmd("play_now", {eid: q.eid})}, icon("play", true)),
-      h("button", {class: "mini del", title: "Убрать и запросить возврат баллов",
-        onclick: () => cmd("remove", {eid: q.eid})}, icon("x"))))));
+        onclick: () => cmd("play_now", {eid: q.eid, instance: s.instance})}, icon("play", true)),
+      h("button", {class: "mini del", title: q.refundable === false ? "Убрать без возврата баллов" : "Убрать и запросить возврат баллов",
+        onclick: () => cmd("remove", {eid: q.eid, instance: s.instance})}, icon("x"))))));
   if (!s.queue.length) ul.replaceChildren(h("li", {class: "empty",
     text: "Заказов нет. Зрители заказывают наградой «заказ музыки»."}));
 }
@@ -768,7 +803,10 @@ function sortable(ul, done) {
     li = null; sorting = false;
     if (started && to !== from) {
       if (ev.type === "pointercancel") { queueKey = ""; renderLists(); }
-      else done(it, from, to);
+      else {
+        const after = to > from;
+        done(it, items()[to + (after ? -1 : 1)], after);
+      }
     }
     if (started) {  // щелчок, который браузер шлёт после отпускания, — не по строке; висеть дольше этого события нельзя
       const eat = e => e.stopPropagation();
@@ -779,28 +817,34 @@ function sortable(ul, done) {
   ul.addEventListener("pointerup", end);
   ul.addEventListener("pointercancel", end);
 }
-sortable($("queue"), (li, from, to) => { queueKey = ""; cmd("q_move", {eid: +li.dataset.eid, to}); });
-sortable($("pl-tracks"), (li, from, to) => {
+sortable($("queue"), (li, target, after) => {
+  queueKey = "";
+  cmd("q_move", {instance: +li.dataset.instance, eid: +li.dataset.eid, target: +target.dataset.eid, after});
+});
+sortable($("pl-tracks"), (li, target, after) => {
   libRev = 0; // Обновить строки и при отказе сервера или неизменной ревизии.
-  cmd("pl_move", {id: li.dataset.pid, url: li.dataset.url, from, to});
+  cmd("pl_move", {instance: +li.dataset.instance, id: li.dataset.pid, url: li.dataset.url, target: target.dataset.url, after});
 });
 
 /* --- перемотка --- */
-let seekTo = null;  // секунда под курсором, пока тянут
+const currentTrack = () => ({instance: S?.instance, eid: S?.now?.eid ?? null});
+let seekTo = null, seekTarget;  // секунда и трек, выбранный при нажатии
 const sk = $("np-seek");
 const canSeek = () => !!(S && S.now) && dur > 0;
 const seekAt = ev => { const r = sk.getBoundingClientRect(); return Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * dur; };
-function seek(t) {
+function seek(t, target = currentTrack()) {
+  if (target.instance !== S?.instance || target.eid !== S?.now?.eid) return;
   t = Math.max(0, Math.min(dur - 0.5, t));
   base = t; at = performance.now();
-  cmd("seek", {t});
+  cmd("seek", {t, ...target});
 }
 sk.onpointerdown = ev => {
   if (!canSeek() || ev.button !== 0) return;
+  seekTarget = currentTrack();
   sk.setPointerCapture(ev.pointerId); sk.classList.add("drag"); seekTo = seekAt(ev);
 };
 sk.onpointermove = ev => { if (seekTo !== null) seekTo = seekAt(ev); };
-sk.onpointerup = () => { if (seekTo === null) return; const t = seekTo; seekTo = null; sk.classList.remove("drag"); seek(t); };
+sk.onpointerup = () => { if (seekTo === null) return; const t = seekTo; seekTo = null; sk.classList.remove("drag"); seek(t, seekTarget); };
 sk.onpointercancel = () => { seekTo = null; sk.classList.remove("drag"); };
 sk.onkeydown = ev => {
   const step = {ArrowLeft: -5, ArrowRight: 5}[ev.key];
@@ -809,11 +853,13 @@ sk.onkeydown = ev => {
   seek(base + (moving ? (performance.now() - at) / 1000 : 0) + step);
 };
 
-$("b-play").onclick = () => cmd("pause");
-$("b-skip").onclick = () => cmd("skip");
-$("b-back").onclick = () => cmd("back");
+$("b-play").onclick = () => cmd("pause", currentTrack());
+$("b-skip").onclick = () => cmd("skip", currentTrack());
+$("b-back").onclick = () => cmd("back", currentTrack());
+let likeTarget;
 async function like(name) {
-  const r = await cmd("like", name ? {name} : {});
+  if (!name) likeTarget = currentTrack();
+  const r = await cmd("like", {...likeTarget, name});
   $("like-ask").classList.toggle("hidden", !r.need_playlist);
   if (r.need_playlist) { $("like-name").focus(); $("like-name").select(); }
   if (r.added && name) toast(`♥ теперь сохраняются в «${r.added}»`);
@@ -822,13 +868,20 @@ $("b-like").onclick = () => like();
 $("like-ok").onclick = () => $("like-name").value.trim() && like($("like-name").value.trim());
 $("like-name").onkeydown = e => { if (e.key === "Enter") $("like-ok").click(); if (e.key === "Escape") $("like-no").click(); };
 $("like-no").onclick = () => $("like-ask").classList.add("hidden");
-$("b-ban").onclick = () => cmd("ban");
+$("b-ban").onclick = () => cmd("ban", currentTrack());
 document.querySelectorAll("#wmode button").forEach(b => b.onclick = () => cmd("widget", {mode: b.dataset.mode}));
 $("w-expand").addEventListener("input", e => { dragging = "expand"; paintRange(e.target, " с"); });
 $("w-expand").addEventListener("change", e => { cmd("widget_expand", {value: +e.target.value}); setTimeout(() => dragging = null, 800); });
 
 /* --- плейлисты --- */
 let viewPl = null, confirmDel = 0, libraryRequest = 0, libraryApplied = 0;
+function showPlaylist(pid) {
+  libraryApplied = ++libraryRequest;
+  libRev = 0;
+  viewPl = pid;
+  if (lib?.lists.some(p => p.id === pid)) renderLists();
+  return loadLibrary();
+}
 async function loadLibrary() {
   if (sorting) return;
   const request = ++libraryRequest;
@@ -861,7 +914,7 @@ function renderLists() {
   $("pl-del").classList.toggle("hidden", lib.lists.length < 2);
   if (sorting) return;  // тянут трек — список не перерисовывать
   const pos = p.tracks.length ? p.pos % p.tracks.length : -1;
-  $("pl-tracks").replaceChildren(...p.tracks.map((t, i) => h("li", {class: "item", "data-url": t.url, "data-pid": p.id},
+  $("pl-tracks").replaceChildren(...p.tracks.map((t, i) => h("li", {class: "item", "data-url": t.url, "data-pid": p.id, "data-instance": S?.instance},
     h("span", {class: "num", text: i + 1}), thumb(t.thumbnail),
     h("div", {class: "it"}, h("div", {class: "t", text: t.title, title: t.title}),
       h("div", {class: "s"}, i === pos && p.id === lib.active ? h("em", {text: "следующий · "}) : null,
@@ -920,14 +973,16 @@ async function addLink() {
   const btn = $("pl-add"), st = $("pl-status");
   btn.disabled = true; btn.replaceChildren(h("span", {class: "spin"}));
   st.className = "status"; st.textContent = "Ищу треки…";
-  const r = await cmd("pl_add", {id: viewPl, url});
+  const target = viewPl, instance = S?.instance;
+  const r = await cmd("pl_add", {id: target, url});
   btn.disabled = false; btn.replaceChildren(icon("plus"));
   if (r.ok) {
-    $("pl-url").value = "";
+    if ($("pl-url").value.trim() === input) $("pl-url").value = "";
     st.className = "status ok";
-    const into = r.pid !== viewPl ? `Новая подборка «${r.name}»: д` : "Д";
-    if (r.pid) { viewPl = r.pid; loadLibrary(); }
-    st.textContent = `${into}обавлено ${r.added} из ${r.found}` + (r.found - r.added - r.banned > 0 ? `, ${r.found - r.added - r.banned} уже были` : "")
+    const into = r.pid !== target ? `Новая подборка «${r.name}». ` : target !== viewPl ? `Плейлист «${r.name}». ` : "";
+    if (r.pid && viewPl === target && instance === S?.instance) showPlaylist(r.pid);
+    st.textContent = into + (r.truncated ? "Обработаны только первые 500 треков. " : "")
+      + `Добавлено ${r.added} из ${r.found}` + (r.found - r.added - r.banned > 0 ? `, ${r.found - r.added - r.banned} уже были` : "")
       + (r.banned ? `, ${r.banned} в чёрном списке` : "") + (r.filling ? `. Названия ${r.filling} треков подтянутся в фоне` : "");
   } else { st.className = "status err"; st.textContent = r.error || "Не получилось"; }
 }
@@ -954,26 +1009,32 @@ function endRename(save) {
 }
 $("pl-rename").onkeydown = e => { if (e.key === "Enter") endRename(true); if (e.key === "Escape") endRename(false); };
 $("pl-rename").onblur = () => endRename(true);
-function createPl() {
+async function createPl() {
   const name = $("pl-new-name").value.trim();
   if (!name) return;
   $("pl-new-name").value = ""; $("pl-new").classList.add("hidden");
-  cmd("pl_create", {name}).then(() => { viewPl = null; });
+  const instance = S?.instance;
+  const r = await cmd("pl_create", {name});
+  if (r.ok && r.pid && instance === S?.instance) await showPlaylist(r.pid);
 }
 $("pl-new-ok").onclick = createPl;
 $("pl-new-name").onkeydown = e => { if (e.key === "Enter") createPl(); if (e.key === "Escape") $("pl-new").classList.add("hidden"); };
 
 /* --- чёрный список --- */
 /* --- история заказов --- */
-let histRev = -1;
-const STATUS = {played: "сыграно", refund: "баллы возвращены", refused: "не принят", pending: "Ожидает подтверждения Twitch"};
+let histRev = -1, historyRequest = 0, historyApplied = 0;
+const STATUS = {played: "сыграно", refund: "баллы возвращены", refused: "не принят", pending: "Ожидает подтверждения Twitch",
+  unconfirmed: "Возврат не подтверждён", fulfilled: "Выполнено в Twitch"};
 function when(t) {
   const d = new Date(t * 1000), now = new Date(), hm = d.toLocaleTimeString("ru", {hour: "2-digit", minute: "2-digit"});
   return d.toDateString() === now.toDateString() ? hm : d.toLocaleDateString("ru", {day: "2-digit", month: "2-digit"}) + " " + hm;
 }
 async function loadHistory() {
+  const request = ++historyRequest;
   let r;
   try { r = await (await fetch("/api/history", {cache: "no-store"})).json(); } catch (e) { return; }
+  if (request < historyApplied) return;
+  historyApplied = request;
   histRev = r.rev;
   $("hist-list").replaceChildren(...r.items.map(x => h("li", {class: "item"},
     thumb(x.thumbnail),
@@ -1011,8 +1072,23 @@ $("bl-entry").onkeydown = e => { if (e.key === "Enter") addBan(); };
 
 /* --- Twitch --- */
 let tw = null, twKey = "", twClientId = null, editRid = null, confirmRw = {rid: null, at: 0};
+let twitchRequest = 0, twitchApplied = 0, savingReward = false;
+function rewardWarning(r) {
+  return r.auto_fulfill ? h("div", {class:"reward-alert", text:"Баллы вернуть нельзя. Twitch сразу считает заказ выполненным."}) : null;
+}
+$("tw-retry").onclick = async () => {
+  $("tw-retry").disabled = true;
+  const result = await cmd("tw_save");
+  if (result.ok) toast("Привязка наград сохранена");
+  $("tw-retry").disabled = false;
+};
 async function loadTwitch() {
-  try { tw = await (await fetch("/api/twitch", {cache: "no-store"})).json(); } catch (e) { return; }
+  const request = ++twitchRequest;
+  let latest;
+  try { latest = await (await fetch("/api/twitch", {cache: "no-store"})).json(); } catch (e) { return; }
+  if (request < twitchApplied) return;
+  twitchApplied = request;
+  tw = latest;
   if (tw.client_id !== twClientId && document.activeElement !== $("tw-client-id")) {
     $("tw-client-id").value = tw.client_id || "";
     twClientId = tw.client_id;
@@ -1028,13 +1104,26 @@ async function loadTwitch() {
   $("tw-logout").classList.toggle("hidden", !tw.login);
   $("tw-form").classList.toggle("hidden", !tw.login);
   $("tw-count").textContent = tw.rewards.length;
-  const key = JSON.stringify(tw.rewards) + confirmRw.rid + tw.login;
+  $("tw-unsaved").classList.toggle("hidden", !tw.unsaved);
+  $("tw-save").disabled = savingReward || !!tw.unsaved;
+  const unlinked = tw.unlinked || [];
+  $("tw-discovered").classList.toggle("hidden", !unlinked.length);
+  const key = JSON.stringify([tw.rewards, unlinked, tw.unsaved, confirmRw.rid, tw.login]);
   if (key === twKey) return;
   twKey = key;
+  $("tw-unlinked").replaceChildren(...unlinked.map(r => h("li", {class:"item"},
+    h("span", {class:"k"}, icon("gift")),
+    h("div", {class:"it"}, h("div", {class:"t", text:r.title}), h("div", {class:"s", text:`${r.cost} баллов`}), rewardWarning(r)),
+    h("button", {class:"gbtn", text:"Привязать", disabled: tw.unsaved, onclick: async e => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      const result = await cmd("tw_link", {rid:r.id});
+      if (!result.ok) b.disabled = false;
+    }}))));
   $("tw-list").replaceChildren(...tw.rewards.map(r => h("li", {class: "item" + (r.enabled ? "" : " off")},
     h("span", {class: "k"}, icon("gift")),
     h("div", {class: "it"}, h("div", {class: "t", text: r.title, title: r.title}),
-      h("div", {class: "s", text: `${r.cost} баллов` + (r.cooldown ? ` · перезарядка ${r.cooldown} с` : "")})),
+      h("div", {class: "s", text: `${r.cost} баллов` + (r.cooldown ? ` · перезарядка ${r.cooldown} с` : "")}), rewardWarning(r)),
     h("div", {class: "acts"},
       h("button", {class: "mini", title: "Изменить", onclick: () => editReward(r)}, icon("pen")),
       h("button", {class: "mini del", title: confirmRw.rid === r.id ? "Нажмите ещё раз — удалить" : "Удалить награду",
@@ -1082,9 +1171,11 @@ $("tw-save").onclick = async () => {
   const body = {title: $("tw-title").value, cost: +$("tw-cost").value || 1, cooldown: +$("tw-cd").value || 0,
                 prompt: $("tw-prompt").value};
   const btn = $("tw-save"), editing = editRid;
-  btn.disabled = true;
+  btn.disabled = savingReward = true;
   const r = await cmd(editing ? "tw_update" : "tw_create", editing ? {rid: editing, ...body} : body);
-  btn.disabled = false;
+  savingReward = false;
+  if (!r.ok) await loadTwitch();
+  btn.disabled = !!tw?.unsaved;
   if (r.ok) { toast(editing ? "Награда сохранена" : "Награда создана — видна зрителям"); resetForm(); }
 };
 

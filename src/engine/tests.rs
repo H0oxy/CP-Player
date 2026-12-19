@@ -315,6 +315,7 @@ async fn arriving_orders_are_cached_while_playing_and_switch_offline() {
         item.meta["url"] = json!(url);
         item.meta["duration"] = json!(3.);
         let t = Track {
+            checked: Instant::now(),
             meta: item.meta.clone(),
             site: "localhost".into(),
             audio: Stream {
@@ -399,8 +400,9 @@ async fn cached_order_survives_offline_catalog_and_missing_cable() {
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-    let meta = json!({"url":url,"title":"Offline copy","duration":1.});
+    let meta = json!({"url":url,"title":"Offline copy","duration":1.,"repeatable":true});
     let track = Arc::new(Track {
+        checked: Instant::now(),
         meta: meta.clone(),
         audio: Stream {
             url: url.clone(),
@@ -422,14 +424,33 @@ async fn cached_order_survives_offline_catalog_and_missing_cable() {
     .unwrap();
     server.abort();
     let _ = server.await;
+    {
+        let mut e = app.inner.lock();
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        e.received("again", "tester", &url);
+    }
+    let result = timeout(
+        Duration::from_millis(300),
+        validate(app.inner.clone(), "again".into(), url.clone()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.0["title"], "Offline copy");
+    assert!(Arc::ptr_eq(&result.1.unwrap(), &track));
     let generation = {
         let mut e = app.inner.lock();
+        e.checking.remove("again");
         e.s["device_stream"] = json!("__missing_stream_device_for_test__");
         e.s["volume_self"] = json!(0.);
         e.s["normalize"] = json!(false);
         let order = e.entry(Origin::Order("offline".into()), meta, "tester".into());
         assert!(order.ready.get().is_none());
         e.select_entry(order, 0.);
+        e.current.as_mut().unwrap().meta["duration"] = json!(35.);
+        e.command(&json!({"cmd":"seek","t":34.5}));
+        assert!((e.position - 0.5).abs() < 0.01);
+        e.command(&json!({"cmd":"seek","t":0.}));
         e.generation
     };
     play_current(&app.inner, generation).await;
@@ -438,16 +459,16 @@ async fn cached_order_survives_offline_catalog_and_missing_cable() {
         assert!(e.paused);
         assert_eq!(e.session, 1);
         assert_eq!(e.current.as_ref().unwrap().heard, 0.);
+        assert_eq!(e.current.as_ref().unwrap().gain, Some(0.));
         assert!(replies.try_recv().is_err());
         assert!(cache.file(&key).is_some());
+        assert!(!dir.path().join("loudness.json").exists());
         e.s["device_stream"] = json!("");
+        e.s["normalize"] = json!(true);
+        cache.fetch(key.clone(), track.clone(), 1., true);
         e.command(&json!({"cmd":"pause"}));
         e.generation
     };
-    play_current(&app.inner, generation).await;
-    assert_eq!(replies.try_recv().unwrap(), ("offline".into(), true));
-    assert!(!dir.path().join("loudness.json").exists());
-    cache.fetch(key.clone(), track, 1., true);
     timeout(Duration::from_secs(8), async {
         while cache.gain(&key) == 0. {
             sleep(Duration::from_millis(25)).await;
@@ -455,6 +476,9 @@ async fn cached_order_survives_offline_catalog_and_missing_cable() {
     })
     .await
     .unwrap();
+    play_current(&app.inner, generation).await;
+    assert_eq!(replies.try_recv().unwrap(), ("offline".into(), true));
+    assert_eq!(app.inner.lock().previous.back().unwrap().gain, Some(0.));
     assert!(dir.path().join("loudness.json").exists());
 }
 
@@ -487,6 +511,7 @@ async fn check_recovery(duration: f64) {
         let meta = json!({"title":"Test","duration":duration,"url":format!("{base}/full.wav")});
         let item = engine.entry(Origin::Order("oid".into()), meta.clone(), "tester".into());
         let track = Track {
+            checked: Instant::now(),
             meta,
             site: "localhost".into(),
             audio: Stream {
@@ -530,3 +555,8 @@ async fn check_recovery(duration: f64) {
     run.abort();
     server.abort();
 }
+
+#[path = "latency.rs"]
+mod latency;
+#[path = "regression.rs"]
+mod regression;

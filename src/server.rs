@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
+    convert::Infallible,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -11,18 +12,59 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Query, Request, State},
-    http::{Method, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{
+        Html, IntoResponse, Redirect, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{get, post},
 };
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tokio_util::io::ReaderStream;
 
 use crate::{App, audio, engine::Engine, music, store};
+
+// A watch receiver can skip notifications. Keep the actual events together
+// with the cursor, so a slow widget and a reconnect both replay the same tail.
+pub struct OrderEvents(watch::Sender<VecDeque<Value>>);
+
+impl Default for OrderEvents {
+    fn default() -> Self {
+        Self(watch::channel(VecDeque::new()).0)
+    }
+}
+
+impl OrderEvents {
+    fn cursor(&self) -> u64 {
+        self.0
+            .borrow()
+            .back()
+            .and_then(|v| v["seq"].as_u64())
+            .unwrap_or_default()
+    }
+
+    pub fn send(&mut self, data: Value) {
+        let seq = self.cursor() + 1;
+        // Never send the raw request, refusal reason or private Twitch IDs.
+        let mut event =
+            json!({"seq":seq,"id":data["id"],"status":data["status"],"user":data["user"]});
+        if data["status"] == "accepted" {
+            for key in ["title", "artist", "thumbnail"] {
+                event[key] = data[key].clone();
+            }
+        }
+        self.0.send_modify(|events| {
+            if events.len() == 64 {
+                events.pop_front();
+            }
+            events.push_back(event);
+        });
+    }
+}
 
 #[derive(Clone)]
 struct Server {
@@ -67,7 +109,10 @@ pub fn router(app: App) -> Router {
             "/widget",
             get(async || Html(include_str!("../web/widget.html"))),
         )
+        .route("/api/identity", get(async || "CP Player"))
         .route("/api/state", get(state))
+        .route("/api/orders", get(orders))
+        .route("/api/widget-shown", post(widget_shown))
         .route("/api/levels", get(levels))
         .route("/api/library", get(library))
         .route("/api/twitch", get(twitch))
@@ -116,12 +161,93 @@ async fn state(State(server): State<Server>) -> Json<Value> {
     let mut state = {
         let e = server.app.inner.lock();
         let mut state = e.snapshot();
+        state["orders_seq"] = json!(e.events.cursor());
         state["library_error"] = json!(e.lib.save_error());
         state["library_retry"] = json!(e.lib.can_retry());
         state
     };
     state["twitch"] = server.app.twitch.presence();
     Json(state)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Cursor {
+    instance: Option<u32>,
+    after: Option<u64>,
+    poll: bool,
+}
+
+async fn orders(
+    State(server): State<Server>,
+    headers: HeaderMap,
+    Query(query): Query<Cursor>,
+) -> Response {
+    let (instance, mut rx, latest) = {
+        let e = server.app.inner.lock();
+        (e.instance, e.events.0.subscribe(), e.events.cursor())
+    };
+    let resume = headers
+        .get("Last-Event-ID")
+        .and_then(|v| v.to_str().ok()?.split_once(':'))
+        .and_then(|(id, seq)| Some((id.parse::<u32>().ok()?, seq.parse::<u64>().ok()?)));
+    let (id, after) = resume.unwrap_or((
+        query.instance.unwrap_or(instance),
+        query.after.unwrap_or(latest),
+    ));
+    let after = if id == instance {
+        after.min(latest)
+    } else {
+        latest
+    };
+    let pending = move |rx: &mut watch::Receiver<VecDeque<Value>>, cursor: u64| {
+        rx.borrow_and_update()
+            .iter()
+            .filter(|v| v["seq"].as_u64().unwrap() > cursor)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if query.poll {
+        return Json(json!({"instance":instance, "events":pending(&mut rx, after)}))
+            .into_response();
+    }
+    let stream = stream::unfold((rx, after), move |(mut rx, mut cursor)| async move {
+        loop {
+            let batch = pending(&mut rx, cursor);
+            if let Some(last) = batch.last() {
+                cursor = last["seq"].as_u64().unwrap();
+                let events = batch.into_iter().map(move |v| {
+                    let id = format!("{instance}:{}", v["seq"]);
+                    Ok::<_, Infallible>(Event::default().id(id).data(v.to_string()))
+                });
+                return Some((stream::iter(events), (rx, cursor)));
+            }
+            rx.changed().await.ok()?;
+        }
+    })
+    .flatten();
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct WidgetShown {
+    instance: u32,
+    id: u64,
+    status: String,
+}
+
+async fn widget_shown(State(server): State<Server>, Json(data): Json<WidgetShown>) -> StatusCode {
+    if !matches!(data.status.as_str(), "received" | "accepted" | "rejected") {
+        return StatusCode::BAD_REQUEST;
+    }
+    server
+        .app
+        .inner
+        .lock()
+        .widget_shown(data.instance, data.id, &data.status);
+    StatusCode::NO_CONTENT
 }
 
 async fn levels(State(server): State<Server>) -> Json<Vec<f32>> {
@@ -205,6 +331,7 @@ fn update_settings(e: &mut Engine, apply: impl FnOnce(&mut Value)) -> Json<Value
         e.s = old;
         return error(format!("{err:#}"));
     }
+    e.wake();
     response(json!({}))
 }
 
@@ -330,7 +457,7 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
             e.wake();
         }
         "pl_create" => {
-            e.lib.create(name, true, "");
+            result["pid"] = json!(e.lib.create(name, true, ""));
             e.wake();
         }
         "pl_rename" => e.lib.rename(&pid, name),
@@ -400,7 +527,7 @@ fn apply_listing(
     source: &str,
     proxy: String,
     search: bool,
-    (title, mut tracks, many): (String, Vec<Value>, bool),
+    (title, mut tracks, many, truncated): (String, Vec<Value>, bool, bool),
 ) -> Json<Value> {
     let found = tracks.len();
     let blacklist = store::Blacklist::new(&app.inner.lock().s);
@@ -413,6 +540,13 @@ fn apply_listing(
         };
     }
     let mut e = app.inner.lock();
+    if tracks.is_empty() {
+        let Some(p) = e.lib.get(pid) else {
+            return error("Плейлист не найден");
+        };
+        return response(json!({"added":0,"found":found,"banned":found,"pid":pid,
+            "name":p.name,"filling":0,"truncated":truncated}));
+    }
     let pid = if many {
         let Some(id) = e.lib.collection(pid, &title, source) else {
             return error("Плейлист не найден");
@@ -436,7 +570,8 @@ fn apply_listing(
         .collect();
     e.wake();
     let result = response(json!({
-        "added":added, "found":found, "banned":banned, "pid":pid, "name":name, "filling":bare.len()
+        "added":added, "found":found, "banned":banned, "pid":pid, "name":name, "filling":bare.len(),
+        "truncated":truncated
     }));
     if !bare.is_empty() {
         tokio::spawn(fill(app.clone(), pid, bare, proxy));
@@ -581,6 +716,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn widget_stream_replays_in_order_and_only_exposes_accepted_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        let identity = router
+            .clone()
+            .oneshot(get_request("/api/identity"))
+            .await
+            .unwrap();
+        assert_eq!(
+            to_bytes(identity.into_body(), 32).await.unwrap(),
+            "CP Player"
+        );
+        let send = |id, status| {
+            app.inner.lock().events.send(json!({
+                "id":id, "status":status, "user":"listener", "title":"song",
+                "oid":"sensitive", "reason":"sensitive", "url":"sensitive"
+            }))
+        };
+        send(100, "received");
+        let s = json_response(&router, get_request("/api/state")).await;
+        let instance = s["instance"].as_u64().unwrap();
+        assert_eq!(s["orders_seq"], 1);
+        let res = router
+            .clone()
+            .oneshot(get_request("/api/orders"))
+            .await
+            .unwrap();
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "text/event-stream");
+        let mut body = res.into_body().into_data_stream();
+        send(101, "received");
+        send(100, "accepted");
+        send(101, "rejected");
+        for (seq, id, status) in [
+            (2, 101, "received"),
+            (3, 100, "accepted"),
+            (4, 101, "rejected"),
+        ] {
+            let chunk = tokio::time::timeout(Duration::from_secs(2), body.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let event = std::str::from_utf8(&chunk).unwrap();
+            assert!(event.contains(&format!("id: {instance}:{seq}")));
+            assert!(!event.contains("sensitive"));
+            let data: Value = serde_json::from_str(
+                event
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(data["id"], id);
+            assert_eq!(data["status"], status);
+            assert_eq!(data["title"].is_string(), status == "accepted");
+        }
+        let mut reconnect = get_request("/api/orders?after=0");
+        reconnect
+            .headers_mut()
+            .insert("last-event-id", format!("{instance}:3").parse().unwrap());
+        let res = router.clone().oneshot(reconnect).await.unwrap();
+        let mut body = res.into_body().into_data_stream();
+        let chunk = tokio::time::timeout(Duration::from_secs(2), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&chunk)
+                .unwrap()
+                .contains(&format!("id: {instance}:4"))
+        );
+        let old_instance = format!("/api/orders?poll=true&after=0&instance={}", instance ^ 1);
+        assert_eq!(
+            json_response(&router, get_request(&old_instance)).await["events"],
+            json!([])
+        );
+        for id in 0..70 {
+            send(id, "received");
+        }
+        let poll = json_response(&router, get_request("/api/orders?poll=true&after=0")).await;
+        assert_eq!(poll["events"].as_array().unwrap().len(), 64);
+        assert_eq!(poll["events"][0]["id"], 6);
+        let ack = || {
+            post_request(
+                "/api/widget-shown",
+                json!({"instance":instance,"id":101,"status":"received"}),
+            )
+        };
+        let mut invalid = ack();
+        invalid.headers_mut().remove("X-CP-Player");
+        assert_eq!(
+            router.clone().oneshot(invalid).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            router.oneshot(ack()).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_import_does_not_convert_a_personal_list_or_create_another_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let pid = app.inner.lock().lib.active.clone();
+        app.inner.lock().s["blacklist"] = json!(["blocked"]);
+        for with_track in [false, true] {
+            if with_track {
+                app.inner
+                    .lock()
+                    .lib
+                    .add(&pid, vec![json!({"url":"https://example.test/1"})]);
+            }
+            let before = app.inner.lock().lib.rev;
+            for tracks in [
+                vec![],
+                vec![json!({"title":"blocked","url":"https://example.test/2"})],
+            ] {
+                let count = tracks.len();
+                let reply = apply_listing(
+                    &app,
+                    &pid,
+                    "https://example.test/list",
+                    String::new(),
+                    false,
+                    ("remote".into(), tracks, true, true),
+                );
+                assert_eq!(reply.0["added"], 0);
+                assert_eq!(reply.0["banned"], count);
+                assert_eq!(reply.0["truncated"], true);
+                let e = app.inner.lock();
+                assert_eq!(e.lib.rev, before);
+                assert_eq!(e.lib.lists.len(), 1);
+                assert_eq!(e.lib.like_target().unwrap().id, pid);
+            }
+        }
+        let router = router(app.clone());
+        let create = post_request("/api/cmd", json!({"cmd":"pl_create","name":"B"}));
+        let reply = json_response(&router, create).await;
+        assert_eq!(reply["pid"], app.inner.lock().lib.active);
+    }
+
+    #[tokio::test]
     async fn obs_pages_are_byte_identical_and_widget_receives_state() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = App::new(dir.path());
@@ -654,7 +934,7 @@ mod tests {
             url,
             String::new(),
             false,
-            ("".into(), tracks, false),
+            ("".into(), tracks, false, false),
         );
         assert_eq!(result.0["ok"], false);
         assert!(text(&result.0["error"]).contains("playlists.json"));
@@ -706,7 +986,7 @@ mod tests {
             url,
             String::new(),
             false,
-            ("".into(), vec![track], false),
+            ("".into(), vec![track], false, false),
         );
         assert_eq!(result.0["filling"], 0);
         assert_eq!(result.0["added"], 0);

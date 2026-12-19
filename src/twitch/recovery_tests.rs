@@ -1,0 +1,438 @@
+use super::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[tokio::test]
+async fn fulfillment_before_add_plays_once_without_refund() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (tw, _) = mock_twitch(dir.path(), Router::new()).await?;
+    let (tx, _) = tokio::sync::mpsc::channel(10);
+    let mut inbox = eventsub::Inbox::new(&tx);
+    tw.notification(
+        &json!({
+            "subscription":{"type":"channel.channel_points_custom_reward_redemption.update"},
+            "event":{"id":"paid","status":"fulfilled","reward":{"id":"mine"}}
+        }),
+        &mut inbox,
+    );
+    add(&tw, "paid", "unfulfilled");
+    assert!(
+        tw.redeem(&json!({"id":"paid","reward":{"id":"mine"}}))
+            .is_none()
+    );
+    tw.engine.lock().cancel_orders();
+    assert!(tw.state.lock().pending.is_empty());
+    assert!(tw.engine.lock().pending_answers().is_empty());
+    assert_eq!(
+        tw.engine.lock().history()["items"][0]["status"],
+        "fulfilled"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn socket_announces_live_purchase_before_slow_helix_and_merges_in_time_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (begin, wait) = (started.clone(), release.clone());
+    let routes = Router::new()
+        .route(
+            "/eventsub/subscriptions",
+            post(|| async { Json(json!({})) }),
+        )
+        .route(
+            REDEMPTIONS,
+            get(move || async move {
+                begin.notify_one();
+                wait.notified().await;
+                Json(json!({"data":[
+                    {"id":"live","reward":{"id":"mine"},"redeemed_at":"2026-03-01T10:00:00.1Z"},
+                    {"id":"old","reward":{"id":"mine"},"redeemed_at":"2026-03-01T11:00:00+01:00"}
+                ]}))
+            }),
+        );
+    let (tw, api) = mock_twitch(dir.path(), routes).await?;
+    let ws = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}", ws.local_addr()?);
+    let (done, finish) = tokio::sync::oneshot::channel::<()>();
+    let sender = tokio::spawn(async move {
+        let mut socket = accept_async(ws.accept().await.unwrap().0).await.unwrap();
+        let welcome =
+            json!({"metadata":{"message_type":"session_welcome"},"payload":{"session":{"id":"s"}}});
+        socket
+            .send(Message::Text(welcome.to_string().into()))
+            .await
+            .unwrap();
+        started.notified().await;
+        let notification = json!({"metadata":{"message_type":"notification"},"payload":{
+            "subscription":{"type":"channel.channel_points_custom_reward_redemption.add"},
+            "event":{"id":"live","reward":{"id":"mine"},"redeemed_at":"2026-03-01T10:00:00.1Z"}
+        }});
+        socket
+            .send(Message::Text(notification.to_string().into()))
+            .await
+            .unwrap();
+        finish.await.unwrap();
+    });
+    let (tx, mut rx) = tokio::sync::mpsc::channel(10);
+    let session = tw.session(&api, &url, &tx);
+    tokio::select! {
+        outcome=session=>panic!("socket closed before merge: {outcome:?}"),
+        result=timeout(Duration::from_secs(2),async {
+            while tw.engine.lock().order_count() != 1 { sleep(Duration::from_millis(5)).await; }
+            assert!(rx.try_recv().is_err());
+            release.notify_one();
+            assert_eq!(rx.recv().await.unwrap().0, "old");
+            assert_eq!(rx.recv().await.unwrap().0, "live");
+            assert!(rx.try_recv().is_err());
+        })=>result?,
+    }
+    done.send(()).unwrap();
+    sender.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn partial_restore_processes_healthy_reward_while_other_one_is_stalled() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stalled = Arc::new(Notify::new());
+    let wait = stalled.clone();
+    let routes = Router::new()
+        .route(
+            REDEMPTIONS,
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                if q["reward_id"] == "slow" {
+                    wait.notified().await;
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null));
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({"data":[{"id":"offline","reward":{"id":"mine"}}]})),
+                )
+            }),
+        )
+        .route(
+            REWARDS,
+            get(|| async { Json(json!({"data":[{"id":"mine"},{"id":"slow"}]})) }),
+        );
+    let (tw, api) = mock_twitch(dir.path(), routes).await?;
+    tw.state.lock().rewards.push(json!({"id":"slow"}));
+    let restore = tw.restore(&api);
+    tokio::pin!(restore);
+    tokio::select! {
+        _=&mut restore=>panic!("slow reward did not block"),
+        result=timeout(Duration::from_secs(1),async {
+            while !tw.state.lock().pending.contains_key("offline") { sleep(Duration::from_millis(5)).await; }
+        })=>result?,
+    }
+    assert_eq!(tw.state.lock().pending["offline"].answer, Some(false));
+    stalled.notify_one();
+    restore.await?;
+    assert!(tw.state.lock().restoring.contains("slow"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_reward_save_retries_only_the_write_and_offers_relinking() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let creates = Arc::new(AtomicUsize::new(0));
+    let calls = creates.clone();
+    let routes = Router::new().route(REWARDS, post(move || async move {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Json(json!({"data":[{"id":"new"}]}))
+    }).get(|| async {
+        Json(json!({"data":[{"id":"new"},{"id":"lost","should_redemptions_skip_request_queue":true}]}))
+    }));
+    let (tw, _) = mock_twitch(dir.path(), routes).await?;
+    let path = dir.path().join("player.json");
+    std::fs::rename(&path, dir.path().join("original.json"))?;
+    std::fs::create_dir(&path)?;
+    let create = json!({"cmd":"tw_create", "title":"Test"});
+    assert!(tw.command(&create).await.is_err());
+    assert_eq!(tw.state()["unsaved"], true);
+    assert!(tw.command(&create).await.is_err());
+    std::fs::remove_dir(&path)?;
+    tw.command(&json!({"cmd":"tw_save"})).await?;
+    assert_eq!(creates.load(Ordering::SeqCst), 1);
+    assert_eq!(tw.state()["unsaved"], false);
+    assert_eq!(read_json(&path, Value::Null)["rewards"], json!(["new"]));
+    tw.command(&json!({"cmd":"tw_refresh"})).await?;
+    assert_eq!(tw.ids(), ["new"]);
+    assert_eq!(tw.state()["unlinked"][0]["auto_fulfill"], true);
+    tw.command(&json!({"cmd":"tw_link","rid":"lost"})).await?;
+    assert_eq!(tw.ids(), ["new", "lost"]);
+    assert_eq!(
+        read_json(&path, Value::Null)["rewards"],
+        json!(["new", "lost"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_disable_response_restores_enabled_reward() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let enabled = Arc::new(AtomicBool::new(true));
+    let change = enabled.clone();
+    let read = enabled.clone();
+    let routes = Router::new().route(
+        REWARDS,
+        patch(move |Json(body): Json<Value>| async move {
+            if body["is_enabled"] == false {
+                change.store(false, Ordering::SeqCst);
+                // Applied on the server, but the JSON response was truncated.
+                "{"
+            } else {
+                change.store(true, Ordering::SeqCst);
+                "{}"
+            }
+        })
+        .get(move || async move {
+            Json(json!({"data":[{"id":"mine","is_enabled":read.load(Ordering::SeqCst)}]}))
+        }),
+    );
+    let (tw, _) = mock_twitch(dir.path(), routes).await?;
+    assert!(
+        tw.command(&json!({"cmd":"tw_delete","rid":"mine"}))
+            .await
+            .is_err()
+    );
+    assert!(enabled.load(Ordering::SeqCst));
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_login_retries_a_transient_validation_error() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let tw = crate::App::new(dir.path()).0.twitch;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let base = mock_server(Router::new().route(
+        "/validate",
+        get(move || {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n == 0 {
+                    (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null))
+                } else {
+                    (StatusCode::OK, account())
+                }
+            }
+        }),
+    ))
+    .await?;
+    write_json(&tw.path(), &json!({"access_token":"saved"}))?;
+    let mut api = Api::mock(tw.path(), base)?;
+    assert!(timeout(Duration::from_secs(3), tw.login(&mut api, false)).await??);
+    assert_eq!(api.login, "streamer");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocked_credential_store_preserves_legacy_then_saves_rotated_token_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let tw = crate::App::new(dir.path()).0.twitch;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let base = mock_server(
+        Router::new()
+            .route(
+                "/validate",
+                get(|h: HeaderMap| async move {
+                    if h["authorization"] == "OAuth new" {
+                        (StatusCode::OK, account())
+                    } else {
+                        (StatusCode::UNAUTHORIZED, Json(Value::Null))
+                    }
+                }),
+            )
+            .route(
+                "/token",
+                post(move || async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"access_token":"new","refresh_token":"rotated"}))
+                }),
+            ),
+    )
+    .await?;
+    write_json(
+        &tw.path(),
+        &json!({"access_token":"old","refresh_token":"old-refresh"}),
+    )?;
+    let blocked = tw.path().with_extension("blocked");
+    std::fs::write(&blocked, "")?;
+    let mut api = Api::mock(tw.path(), base)?;
+    assert!(tw.login(&mut api, false).await?);
+    assert!(credentials::read(&tw.path())?.is_none());
+    assert_eq!(read_json(&tw.path(), Value::Null)["access_token"], "old");
+    std::fs::remove_file(blocked)?;
+    let retry = tw.persist_login(&api);
+    tokio::select! {
+        _=retry=>panic!("persistence loop exited"),
+        result=timeout(Duration::from_secs(3), async {
+            while tw.path().exists() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })=>result?,
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        credentials::read(&tw.path())?.unwrap()["refresh_token"],
+        "rotated"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_records_pending_validation_before_helix_reply() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let history = dir.path().join("history.json");
+    let routes = Router::new().route(
+        REDEMPTIONS,
+        patch(move |Json(body): Json<Value>| async move {
+            let rows = read_json(&history, Value::Null);
+            assert_eq!(rows[0]["oid"], "in-flight");
+            assert_eq!(rows[0]["decision"], "refund");
+            assert_eq!(rows[0]["status"], "pending");
+            assert_eq!(body["status"], "CANCELED");
+            Json(json!({"data":[{"id":"in-flight","status":"CANCELED"}]}))
+        }),
+    );
+    let (tw, _) = mock_twitch(dir.path(), routes).await?;
+    tw.redeem(
+        &json!({"id":"in-flight","reward":{"id":"mine"},"user_name":"viewer","user_input":"song"}),
+    )
+    .unwrap();
+    tw.shutdown().await;
+    assert_eq!(tw.engine.lock().history()["items"][0]["status"], "refund");
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_redemption_only_stops_retry_when_reward_is_gone() -> Result<()> {
+    for gone in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let routes = Router::new()
+            .route(
+                REDEMPTIONS,
+                patch(|| async { StatusCode::NOT_FOUND }).get(|| async { StatusCode::NOT_FOUND }),
+            )
+            .route(
+                REWARDS,
+                get(move || async move {
+                    Json(if gone {
+                        json!({"data":[]})
+                    } else {
+                        json!({"data":[{"id":"mine"}]})
+                    })
+                }),
+            );
+        let (tw, api) = mock_twitch(dir.path(), routes).await?;
+        tw.engine.lock().offline_refund("x", "viewer", "song");
+        assert!(tw.reserve("x", "mine"));
+        tw.answer("x", false);
+        let done = timeout(Duration::from_millis(500), tw.drain_answers(&api)).await;
+        assert_eq!(done.is_ok(), gone);
+        assert_eq!(tw.state.lock().pending.is_empty(), gone);
+        assert_eq!(
+            tw.engine.lock().history()["items"][0]["status"],
+            if gone { "unconfirmed" } else { "pending" }
+        );
+    }
+    Ok(())
+}
+
+fn add(tw: &Twitch, id: &str, status: &str) {
+    let (oid, user, text) = tw
+        .redeem(&json!({"id":id,"reward":{"id":"mine"},"status":status,"user_input":"song"}))
+        .unwrap();
+    let track = json!({"url":"https://youtube.com/watch?v=test","title":"song","duration":120});
+    tw.engine
+        .lock()
+        .commit_order(oid, user, text, Ok((track, None)));
+    assert_eq!(
+        tw.engine.lock().snapshot()["queue"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn manual_cancellation_removes_queued_or_checking_and_fulfilled_cannot_refund() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let (tw, _) = mock_twitch(dir.path(), Router::new()).await?;
+    let (tx, _) = tokio::sync::mpsc::channel(10);
+    let mut inbox = eventsub::Inbox::new(&tx);
+    add(&tw, "queued", "unfulfilled");
+    tw.redeem(&json!({"id":"checking","reward":{"id":"mine"}}))
+        .unwrap();
+    for id in ["queued", "checking"] {
+        tw.notification(
+            &json!({
+                "subscription":{"type":"channel.channel_points_custom_reward_redemption.update"},
+                "event":{"id":id,"status":"canceled","reward":{"id":"mine"}}
+            }),
+            &mut inbox,
+        );
+    }
+    tw.engine.lock().commit_order(
+        "checking".into(),
+        "viewer".into(),
+        "song".into(),
+        Err(anyhow::anyhow!("late")),
+    );
+    assert_eq!(tw.engine.lock().order_count(), 0);
+    assert_eq!(
+        tw.engine.lock().history()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    add(&tw, "done", "fulfilled");
+    tw.engine.lock().cancel_orders();
+    assert!(tw.state.lock().pending.is_empty());
+    assert!(tw.engine.lock().pending_answers().is_empty());
+    assert_eq!(
+        tw.engine.lock().history()["items"][0]["status"],
+        "fulfilled"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_drops_confirmed_cancellation_and_deleted_reward_but_keeps_live_ones() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let routes = Router::new()
+        .route(
+            REDEMPTIONS,
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                if q["reward_id"] == "gone" {
+                    return (StatusCode::NOT_FOUND, Json(Value::Null));
+                }
+                let row = if q.contains_key("status") {
+                    json!({"id":"new","reward":{"id":"mine"}})
+                } else {
+                    json!({"id":"queued","status":"CANCELED"})
+                };
+                (StatusCode::OK, Json(json!({"data":[row]})))
+            }),
+        )
+        .route(
+            REWARDS,
+            get(|| async { Json(json!({"data":[{"id":"mine"}]})) }),
+        );
+    let (tw, api) = mock_twitch(dir.path(), routes).await?;
+    tw.state.lock().rewards.push(json!({"id":"gone"}));
+    add(&tw, "queued", "unfulfilled");
+    let (missed, retry) = tw.scan(&api).await;
+    assert!(!retry);
+    assert_eq!(tw.ids(), ["mine"]);
+    assert_eq!(missed.len(), 1);
+    assert_eq!(missed[0]["id"], "new");
+    assert_eq!(tw.engine.lock().order_count(), 0);
+    Ok(())
+}

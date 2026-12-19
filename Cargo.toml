@@ -1,6 +1,6 @@
 [package]
 name = "cp-player"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 publish = false
 
@@ -16,6 +16,7 @@ reqwest = { version = "0.12", features = ["json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+time = { version = "0.3.55", default-features = false, features = ["parsing"] }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 tokio-util = { version = "0.7", features = ["io"] }
@@ -24,7 +25,7 @@ url = "2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader",
-    "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Shell",
+    "Win32_Security_Credentials", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

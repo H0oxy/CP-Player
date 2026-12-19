@@ -1,22 +1,85 @@
 use super::{Api, Twitch};
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::time::Duration;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
     net::TcpStream,
     sync::mpsc,
-    time::{sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
 const WS_URL: &str = "wss://eventsub.wss.twitch.tv/ws";
 const SUBSCRIPTION: &str = "channel.channel_points_custom_reward_redemption.add";
+const UPDATE: &str = "channel.channel_points_custom_reward_redemption.update";
 const MAX_ORDERS: usize = 128;
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type Order = (String, String, String);
 type Queue = mpsc::Sender<Order>;
+
+pub(super) fn viewer(event: &Value) -> (String, String) {
+    let user = event["user_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| event["user_login"].as_str())
+        .unwrap_or("?");
+    let text = event["user_input"].as_str().unwrap_or("");
+    (
+        user.chars().take(50).collect(),
+        text.chars().take(500).collect(),
+    )
+}
+
+// Read the socket throughout the Helix scan. Announce receipt immediately but
+// merge by purchase time before handing orders to validation.
+pub(super) struct Inbox<'a> {
+    tx: &'a Queue,
+    staged: Vec<(Option<OffsetDateTime>, Order)>,
+    collecting: bool,
+}
+
+impl<'a> Inbox<'a> {
+    pub(super) fn new(tx: &'a Queue) -> Self {
+        Self {
+            tx,
+            staged: Vec::new(),
+            collecting: false,
+        }
+    }
+
+    fn offer(&mut self, tw: &Twitch, event: &Value) {
+        let Some(order) = tw.redeem(event) else {
+            return;
+        };
+        if tw.engine.lock().order_count() > MAX_ORDERS {
+            tw.overflow(&order.0);
+        } else if self.collecting {
+            let stamp = event["redeemed_at"]
+                .as_str()
+                .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok());
+            self.staged.push((stamp, order));
+        } else if let Err(e) = self.tx.try_send(order) {
+            tw.overflow(&e.into_inner().0);
+        }
+    }
+
+    pub(super) fn merge(&mut self, tw: &Twitch, missed: Vec<Value>) {
+        self.collecting = true;
+        for event in missed {
+            self.offer(tw, &event);
+        }
+        self.staged.sort_by_key(|(stamp, _)| *stamp);
+        for (_, order) in self.staged.drain(..) {
+            if let Err(e) = self.tx.try_send(order) {
+                tw.overflow(&e.into_inner().0);
+            }
+        }
+        self.collecting = false;
+    }
+}
 
 pub(super) struct Connection {
     socket: Socket,
@@ -56,12 +119,29 @@ async fn open(url: &str) -> Result<Connection> {
 
 impl Twitch {
     pub(super) async fn listen(&self, api: &Api) {
-        let (tx, mut rx) = mpsc::channel::<Order>(MAX_ORDERS);
-        // Keep socket reads independent of slow metadata lookups. Exactly one
-        // validation at a time preserves FIFO and bounds yt-dlp processes.
+        let (tx, rx) = mpsc::channel::<Order>(MAX_ORDERS);
+        // buffered() polls both lookups concurrently but yields results in FIFO order.
         let consume = async {
-            while let Some((id, user, text)) = rx.recv().await {
-                crate::engine::order(self.engine.clone(), id, user, text).await;
+            let checks = stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|order| (order, rx))
+            })
+            .map(|(id, user, text)| async move {
+                let canceled = std::sync::Arc::new(tokio::sync::Notify::new());
+                if let Some(p) = self.state.lock().pending.get_mut(&id) {
+                    p.cancel = Some(canceled.clone());
+                }
+                tokio::select! {
+                    _ = canceled.notified() => None,
+                    result = crate::engine::validate(self.engine.clone(), id.clone(), text.clone()) =>
+                        Some((id, user, text, result)),
+                }
+            })
+            .buffered(2);
+            tokio::pin!(checks);
+            while let Some(checked) = checks.next().await {
+                if let Some((id, user, text, result)) = checked {
+                    self.engine.lock().commit_order(id, user, text, result);
+                }
             }
         };
         let network = async {
@@ -69,11 +149,11 @@ impl Twitch {
             let mut delay = 1;
             loop {
                 let result = async {
+                    {
+                        let _guard = self.commands.lock().await;
+                        self.refresh(api).await?;
+                    }
                     if first {
-                        {
-                            let _guard = self.commands.lock().await;
-                            self.refresh(api).await?;
-                        }
                         self.restore(api).await?;
                         first = false;
                     }
@@ -95,75 +175,89 @@ impl Twitch {
         };
         tokio::select! {
             _ = network => (),
-            _ = consume => (),
+            _ = consume => unreachable!(),
         }
     }
 
-    pub(super) async fn subscribe(&self, api: &Api, url: &str, tx: &Queue) -> Result<Connection> {
+    pub(super) async fn subscribe(&self, api: &Api, url: &str) -> Result<Connection> {
         let conn = timeout(Duration::from_secs(15), open(url)).await??;
-        api.request(
-            Method::POST,
-            "/eventsub/subscriptions",
-            &[],
-            json!({
-                "type": SUBSCRIPTION, "version":"1",
-                "condition":{"broadcaster_user_id":api.bid},
-                "transport":{"method":"websocket","session_id":conn.id},
-            }),
-        )
-        .await?;
-        // EventSub does not replay missed notifications. Subscribe first so
-        // purchases arriving during the Helix scan are buffered on the socket.
-        self.reconcile(api, tx).await?;
+        for kind in [SUBSCRIPTION, UPDATE] {
+            api.request(
+                Method::POST,
+                "/eventsub/subscriptions",
+                &[],
+                json!({
+                    "type":kind, "version":"1",
+                    "condition":{"broadcaster_user_id":api.bid},
+                    "transport":{"method":"websocket","session_id":conn.id},
+                }),
+            )
+            .await?;
+        }
         self.state.lock().online = true;
         Ok(conn)
     }
 
-    pub(super) async fn reconcile(&self, api: &Api, tx: &Queue) -> Result<()> {
-        let mut missed = Vec::new();
-        for rid in self.ids() {
-            missed.extend(api.unfulfilled(&rid).await?);
-        }
-        missed.sort_by(|a, b| a["redeemed_at"].as_str().cmp(&b["redeemed_at"].as_str()));
-        for row in missed {
-            self.enqueue(&row, tx);
-        }
-        Ok(())
-    }
-
-    async fn session(&self, api: &Api, url: &str, tx: &Queue) -> Result<()> {
-        let mut conn = self.subscribe(api, url, tx).await?;
-        loop {
-            let data = timeout(conn.wait, frame(&mut conn.socket)).await??;
-            let payload = &data["payload"];
-            match data["metadata"]["message_type"].as_str() {
-                Some("notification") => self.notification(payload, tx),
-                Some("session_reconnect") => {
-                    let url = payload["session"]["reconnect_url"]
-                        .as_str()
-                        .context("Нет адреса переноса сессии")?;
-                    ensure!(
-                        url.starts_with("wss://"),
-                        "Некорректный адрес переноса сессии"
-                    );
-                    conn = self.handoff(&mut conn, url, tx).await?;
+    pub(super) async fn session(&self, api: &Api, url: &str, tx: &Queue) -> Result<()> {
+        let mut conn = self.subscribe(api, url).await?;
+        let mut inbox = Inbox::new(tx);
+        let mut retry = false;
+        let mut next_scan = Instant::now();
+        let mut deadline = Instant::now() + conn.wait;
+        let mut scan = Box::pin(self.scan(api));
+        inbox.collecting = true;
+        let result = async {
+            loop {
+                tokio::select! {
+                    (missed, partial) = &mut scan, if inbox.collecting => {
+                        inbox.merge(self, missed);
+                        if partial && !retry {
+                            self.notice("Не все награды удалось сверить. Повторю автоматически");
+                        }
+                        retry = partial;
+                        next_scan = Instant::now() + Duration::from_secs(30);
+                    }
+                    _ = self.rescan.notified(), if !inbox.collecting => {
+                        scan = Box::pin(self.scan(api));
+                        inbox.collecting = true;
+                    }
+                    _ = sleep_until(next_scan), if retry && !inbox.collecting => {
+                        scan = Box::pin(self.scan(api));
+                        inbox.collecting = true;
+                    }
+                    data = timeout_at(deadline, frame(&mut conn.socket)) => {
+                        let data = data??;
+                        let payload = &data["payload"];
+                        match data["metadata"]["message_type"].as_str() {
+                            Some("notification") => self.notification(payload, &mut inbox),
+                            Some("session_reconnect") => {
+                                let url = payload["session"]["reconnect_url"].as_str().context("Нет адреса переноса сессии")?;
+                                ensure!(url.starts_with("wss://"), "Некорректный адрес переноса сессии");
+                                conn = self.handoff(&mut conn, url, &mut inbox).await?;
+                            }
+                            Some("revocation") if payload["subscription"]["status"] == "authorization_revoked" => return Ok(()),
+                            Some("revocation") => bail!("Подписка отозвана Twitch"),
+                            _ => (),
+                        }
+                        deadline = Instant::now() + conn.wait;
+                    }
                 }
-                Some("revocation")
-                    if payload["subscription"]["status"] == "authorization_revoked" =>
-                {
-                    return Ok(());
-                }
-                Some("revocation") => bail!("Подписка отозвана Twitch"),
-                _ => (),
             }
+        }.await;
+        // A socket can close while the scan is in flight. Its live reservations
+        // must not be stranded (the next scan would skip them as duplicates).
+        if result.is_err() && inbox.collecting {
+            let (missed, _) = scan.await;
+            inbox.merge(self, missed);
         }
+        result
     }
 
     pub(super) async fn handoff(
         &self,
         old: &mut Connection,
         url: &str,
-        tx: &Queue,
+        inbox: &mut Inbox<'_>,
     ) -> Result<Connection> {
         // Twitch keeps sending notifications to the old socket until the new
         // socket receives its welcome. Read both during that overlap.
@@ -173,7 +267,7 @@ impl Twitch {
             tokio::select! {
                 result=&mut welcome=>return result?,
                 msg=frame(&mut old.socket)=>match msg {
-                    Ok(data) if data["metadata"]["message_type"]=="notification" => self.notification(&data["payload"],tx),
+                    Ok(data) if data["metadata"]["message_type"]=="notification" => self.notification(&data["payload"],inbox),
                     Ok(_) => (),
                     Err(_) => return welcome.await?,
                 },
@@ -181,29 +275,65 @@ impl Twitch {
         }
     }
 
-    fn notification(&self, payload: &Value, tx: &Queue) {
-        if payload["subscription"]["type"] == SUBSCRIPTION {
-            self.enqueue(&payload["event"], tx);
+    pub(super) fn notification(&self, payload: &Value, inbox: &mut Inbox<'_>) {
+        let event = &payload["event"];
+        match payload["subscription"]["type"].as_str() {
+            Some(SUBSCRIPTION) => inbox.offer(self, event),
+            Some(UPDATE) => {
+                let Some(id) = event["id"].as_str() else {
+                    return;
+                };
+                if !self.ids().iter().any(|rid| event["reward"]["id"] == *rid)
+                    && !self.state.lock().pending.contains_key(id)
+                {
+                    return;
+                }
+                match event["status"].as_str() {
+                    Some("canceled" | "CANCELED") => {
+                        inbox.staged.retain(|(_, order)| order.0 != id);
+                        self.confirm(id, false);
+                    }
+                    Some("fulfilled" | "FULFILLED") => self.fulfilled(id),
+                    _ => {}
+                }
+            }
+            _ => {}
         }
     }
 
-    fn enqueue(&self, event: &Value, tx: &Queue) {
-        let Some(order) = self.redeem(event) else {
-            return;
+    fn fulfilled(&self, oid: &str) {
+        let known = {
+            let state = self.state.lock();
+            state.pending.contains_key(oid) || state.seen.contains(oid)
         };
-        let full = self
-            .state
-            .lock()
-            .pending
-            .values()
-            .filter(|p| p.answer.is_none())
-            .take(MAX_ORDERS + 1)
-            .count()
-            > MAX_ORDERS;
-        if full || tx.try_send(order).is_err() {
-            self.answer(event["id"].as_str().unwrap(), false);
-            self.notice("Слишком много заказов. Запрошен возврат баллов");
+        if known
+            || self
+                .engine
+                .lock()
+                .pending_answers()
+                .iter()
+                .any(|(id, _)| id == oid)
+        {
+            self.confirm(oid, true);
+            return;
         }
+        // The two subscriptions can arrive out of order. An early fulfillment
+        // prevents refunds, but must not suppress the subsequent add event.
+        let mut state = self.state.lock();
+        let early = &mut state.fulfilled_before_add;
+        if !early.iter().any(|id| id == oid) {
+            if early.len() >= MAX_ORDERS {
+                early.pop_front();
+            }
+            early.push_back(oid.to_owned());
+        }
+    }
+
+    fn overflow(&self, oid: &str) {
+        self.engine
+            .lock()
+            .reject_order(oid, "Слишком много заказов");
+        self.answer(oid, false);
     }
 
     // Twitch can deliver the same purchase several times, including across reconnects.
@@ -213,16 +343,22 @@ impl Twitch {
         if !self.ids().iter().any(|id| id == rid) || !self.reserve(oid, rid) {
             return None;
         }
-        let user = event["user_name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| event["user_login"].as_str())
-            .unwrap_or("?");
-        let text = event["user_input"].as_str().unwrap_or("");
-        Some((
-            oid.to_owned(),
-            user.chars().take(50).collect(),
-            text.chars().take(500).collect(),
-        ))
+        if matches!(event["status"].as_str(), Some("canceled" | "CANCELED")) {
+            self.confirm(oid, false);
+            return None;
+        }
+        let (user, text) = viewer(event);
+        self.engine.lock().received(oid, &user, &text);
+        let early = {
+            let mut state = self.state.lock();
+            let ids = &mut state.fulfilled_before_add;
+            let len = ids.len();
+            ids.retain(|id| id != oid);
+            ids.len() != len
+        };
+        if early || matches!(event["status"].as_str(), Some("fulfilled" | "FULFILLED")) {
+            self.confirm(oid, true);
+        }
+        Some((oid.to_owned(), user, text))
     }
 }

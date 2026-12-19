@@ -78,7 +78,37 @@ pub fn settings(dir: &Path) -> Value {
         "blacklist": [], "rewards": []
     });
     match load_config::<serde_json::Map<String, Value>>(&path) {
-        Ok(saved) => s.as_object_mut().unwrap().extend(saved),
+        Ok(saved) => {
+            for (key, mut value) in saved {
+                let valid = match key.as_str() {
+                    "port" => value.as_u64().is_some_and(|n| (1..=65535).contains(&n)),
+                    "volume_self" | "volume_stream" => {
+                        value.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n))
+                    }
+                    "music_min_views" | "music_min_likes" => {
+                        value.as_u64().is_some_and(|n| n <= 2_000_000_000)
+                    }
+                    "music_max_minutes" => value.as_u64().is_some_and(|n| n <= 600),
+                    "widget_expand" => value.as_u64().is_some_and(|n| n <= 60),
+                    "widget_mode" => widget_mode(&value),
+                    "music_sites" | "blacklist" | "rewards" => {
+                        let Some(list) = value.as_array_mut() else {
+                            continue;
+                        };
+                        list.retain(Value::is_string);
+                        true
+                    }
+                    _ => match s.get(&key) {
+                        Some(Value::String(_)) => value.is_string(),
+                        Some(Value::Bool(_)) => value.is_boolean(),
+                        _ => true, // Keep extension fields from other versions.
+                    },
+                };
+                if valid {
+                    s[key] = value;
+                }
+            }
+        }
         Err(err) => crate::log(format!("player.json: {err}")),
     }
     if !path.exists()
@@ -89,13 +119,11 @@ pub fn settings(dir: &Path) -> Value {
     s["client_id"] = json!(normalize_client_id(
         s["client_id"].as_str().unwrap_or_default()
     ));
-    if !widget_mode(&s["widget_mode"]) {
-        s["widget_mode"] = json!("cover");
-    }
     s
 }
 
-/// Ignore referral parameters and unify short, music and embedded YouTube links.
+/// Only known services have aliases. For other hosts even a trailing
+/// slash, a fragment or the name of a query parameter can select a track.
 pub fn url_key(url: &str) -> String {
     let Some(parsed) = Url::parse(url)
         .ok()
@@ -109,12 +137,22 @@ pub fn url_key(url: &str) -> String {
     };
     let alias = host.strip_prefix("www.").unwrap_or(host);
     let alias = alias.strip_prefix("m.").unwrap_or(alias);
-    let host = match alias {
-        "youtu.be" | "youtube.com" | "rutube.ru" | "soundcloud.com" | "vk.com" | "vkvideo.ru" => {
-            alias
-        }
-        _ => host,
-    };
+    if !matches!(
+        alias,
+        "youtube.com"
+            | "youtu.be"
+            | "music.youtube.com"
+            | "rutube.ru"
+            | "soundcloud.com"
+            | "vk.com"
+            | "vkvideo.ru"
+    ) || !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return parsed.into();
+    }
+    let host = alias;
     let path = parsed.path().trim_end_matches('/');
     let id = if host == "youtu.be" {
         Some(path.trim_start_matches('/').to_owned())
@@ -142,7 +180,7 @@ pub fn url_key(url: &str) -> String {
     {
         return format!("yt:{id}");
     }
-    let mut key = host.to_owned();
+    let mut key = format!("{}://{host}", parsed.scheme());
     if let Some(port) = parsed.port() {
         key.push(':');
         key.push_str(&port.to_string());
@@ -168,6 +206,10 @@ pub fn url_key(url: &str) -> String {
                     .finish(),
             );
         }
+    }
+    if let Some(fragment) = parsed.fragment() {
+        key.push('#');
+        key.push_str(fragment);
     }
     key
 }
@@ -560,12 +602,11 @@ mod tests {
     }
 
     #[test]
-    fn query_and_port_identify_tracks_but_referrals_do_not() {
-        let a = "https://example.test:8080/music?track=101&album=A%26B";
-        let referral =
-            "example.test:8080/music/?utm_source=app&album=A%26B&ref=x&track=101&fbclid=z";
-        let b = "https://example.test:8080/music?track=202&album=A%26B";
-        let another_port = "https://example.test:8000/music?track=101&album=A%26B";
+    fn query_and_port_identify_tracks_but_known_site_referrals_do_not() {
+        let a = "https://rutube.ru:8080/music?track=101&album=A%26B";
+        let referral = "rutube.ru:8080/music/?utm_source=app&album=A%26B&ref=x&track=101&fbclid=z";
+        let b = "https://rutube.ru:8080/music?track=202&album=A%26B";
+        let another_port = "https://rutube.ru:8000/music?track=101&album=A%26B";
         let another_host = "https://other.test:8080/music?track=101&album=A%26B";
         assert_eq!(url_key(a), url_key(referral));
         assert_ne!(
@@ -588,6 +629,71 @@ mod tests {
         for url in [b, another_port, another_host] {
             assert!(bl.reason(&json!({"url":url})).is_none());
         }
+    }
+
+    #[test]
+    fn unrelated_urls_do_not_share_a_cache_key_or_library_row() {
+        let urls = [
+            "http://example.test/song",
+            "https://example.test/song",
+            "https://example.test/song/",
+            "https://example.test/song#track",
+            "https://example.test/song?ref=x",
+            "https://example.test/song?b=1&a=2",
+            "https://example.test/song?a=2&b=1",
+            "https://example.test/song?a=2&b=%31",
+            "https://www.example.test/song",
+            "https://arbitrary.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ",
+        ];
+        let dir = tempdir().unwrap();
+        let mut lib = Library::load(dir.path());
+        let pid = lib.active.clone();
+        let rows = urls.map(|url| json!({"url":url})).to_vec();
+        assert_eq!(lib.add(&pid, rows), urls.len());
+        for (i, url) in urls.into_iter().enumerate() {
+            assert_eq!(lib.find(&pid, url), Some(i));
+        }
+    }
+
+    #[test]
+    fn settings_repair_invalid_fields_without_losing_valid_or_unknown_ones() {
+        let dir = tempdir().unwrap();
+        let defaults = settings(dir.path());
+        let path = dir.path().join("player.json");
+        write_json(
+            &path,
+            &json!({
+                "client_id":"test", "volume_self":0.2,"volume_stream":8, "port":70000,
+                "music_sites":null, "blacklist":null, "rewards":["one", 4, "two"],
+                "orders_first":1, "normalize":false, "device_stream":{}, "music_proxy":[],
+                "widget_expand":-1, "music_max_minutes":"12", "other":{"key":2}
+            }),
+        )
+        .unwrap();
+        let s = settings(dir.path());
+        for key in [
+            "volume_stream",
+            "port",
+            "music_sites",
+            "blacklist",
+            "orders_first",
+            "device_stream",
+            "music_proxy",
+            "widget_expand",
+            "music_max_minutes",
+        ] {
+            assert_eq!(s[key], defaults[key], "{key}");
+        }
+        assert_eq!(s["client_id"], "test");
+        assert_eq!(s["volume_self"], 0.2);
+        assert_eq!(s["normalize"], false);
+        assert_eq!(s["rewards"], json!(["one", "two"]));
+        assert_eq!(s["other"]["key"], 2);
+        write_json(&path, &json!({"blacklist":["ok",null,1], "music_sites":[]})).unwrap();
+        let s = settings(dir.path());
+        assert_eq!(s["blacklist"], json!(["ok"]));
+        assert_eq!(s["music_sites"], json!([]));
     }
 
     #[test]
@@ -633,7 +739,7 @@ mod tests {
         let mut tracks: Vec<_> = (0..5)
             .map(|i| json!({"url":format!("https://x/{i}")}))
             .collect();
-        tracks.push(json!({"url":"https://x/1/?ref=x"}));
+        tracks.push(json!({"url":"https://x/1"}));
         assert_eq!(lib.add(&pid, tracks), 5);
         lib.set_pos(&pid, 2);
         lib.move_track(&pid, 4, 2, "https://x/1");

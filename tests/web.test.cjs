@@ -22,12 +22,13 @@ function element() {
     setAttribute(k, v) { if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; else this[k] = v; },
     getAttribute(k) { return this[k]; }, removeAttribute(k) { delete this[k]; },
     querySelector() { return this; }, closest(s) { return s === ".item" ? this : null; },
-    getBoundingClientRect() { return {top: 0, height: 10}; },
+    getBoundingClientRect() { return {top: 0, height: 10, left: 0, width: 100}; },
+    replaceWith() {},
     setPointerCapture() {}, load() {}
   };
 }
 
-async function page(name, data) {
+async function page(name, data, globals = {}) {
   const ids = {}, timers = new Map(), posts = [];
   const get = id => ids[id] ??= element();
   const context = vm.createContext({
@@ -44,7 +45,8 @@ async function page(name, data) {
       const result = data[path];
       if (result === undefined) throw Error("offline");
       return {ok: true, json: async () => result};
-    }
+    },
+    ...globals
   });
   const html = readFileSync(join(__dirname, "../web", name + ".html"), "utf8");
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
@@ -92,7 +94,7 @@ test("reorder and play use the same track even before the list refreshes", async
   list.onpointerup({type: "pointerup"});
   assert.equal(list.children[2], a);
   await a.lastChild.firstChild.onclick();
-  assert.deepEqual(posts[0], {cmd: "pl_move", id: "p", from: 0, to: 2, url: "A"});
+  assert.deepEqual(posts[0], {cmd: "pl_move", instance: 1, id: "p", target: "C", after: true, url: "A"});
   assert.equal(posts[1].cmd, "pl_play");
   assert.equal(posts[1].url, "A");
 });
@@ -115,7 +117,31 @@ test("panel preserves write errors, retries explicitly and never reports a faile
   await get("tw-save").onclick();
   assert.equal(get("toasts").lastChild.textContent, "Плеер не отвечает");
   assert.match(run("STATUS.pending"), /Twitch/);
+  assert.equal(run("STATUS.fulfilled"), "Выполнено в Twitch");
+  state.history_blocked = true;
+  await tick();
+  assert.match(get("history-warning").textContent, /приостановлено/);
+  state.history_blocked = false; state.history_dirty = true;
+  await tick();
+  assert.match(get("history-warning").textContent, /повторит запись/);
+  state.history_dirty = false;
+  await tick();
+  assert.ok(get("history-warning").classList.contains("hidden"));
   assert.equal(run("trackUrl('youtu.be/abcd')"), "https://youtu.be/abcd");
+});
+
+test("queue moves keep the drop target across a concurrent play and reconnects do not prompt for login", async () => {
+  const state = {instance: 3, rev:0, notices:[], queue:[1,2,3,4].map(eid=>({eid,title:String(eid)})),
+    twitch:{client_id:true,busy:true}};
+  const {get,posts,tick} = await page("panel",{"/api/state":state,"/api/cmd":{ok:true}});
+  assert.match(get("dj").lastChild.textContent,/подключается/);
+  const list = get("queue");
+  list.onpointerdown({button:0,clientY:0,target:list.children[1]});
+  list.onpointermove({clientY:100});
+  state.queue.shift();
+  await tick();
+  list.onpointerup({type:"pointerup"});
+  assert.deepEqual(posts,[{cmd:"q_move",instance:3,eid:2,target:4,after:true}]);
 });
 
 test("a late poll cannot hide a newer warning and a volume drag posts the last value once", async () => {
@@ -135,4 +161,156 @@ test("a late poll cannot hide a newer warning and a volume drag posts the last v
   slider.value = 55; slider.onchange();
   assert.ok(!timers.has(60));
   assert.deepEqual(posts, [{cmd: "volume", which: "self", value: 0.55}]);
+});
+
+test("video errors fall back to the cover for this session and a stalled level poll times out", async () => {
+  const state = {instance: 1, widget: "clip", expand: 8,
+    now: {eid: 1, session: 8, clip: true, playing: true, elapsed: 0, title: "Test"}};
+  const {get, timers, tick, run} = await page("widget", {"/api/state":state});
+  const video = get("video");
+  video.onerror();
+  assert.equal(get("island").dataset.state, "expanded");
+  await tick();
+  assert.equal(video.src, undefined);
+  state.now.session++;
+  await tick();
+  assert.ok(video.src);
+  run("fetch = (path, {signal}) => new Promise((resolve, reject) => signal.addEventListener('abort', reject))");
+  const poll = run("levels()");
+  timers.get(1000)();
+  await poll;
+  assert.ok(timers.has(66));
+});
+
+test("widget shows an order immediately, updates it in place and queues the next one", async () => {
+  let events;
+  class EventSource {
+    constructor(url) { this.url = url; events = this; }
+    close() { this.closed = true; }
+  }
+  const state = {instance: 1, widget:"cover", orders_seq:7};
+  const data = {"/api/state":state};
+  const {get, timers, posts, tick} = await page("widget",data,{EventSource});
+  const emit = (seq,id,status,title) => events.onmessage({lastEventId:"1:" + seq,
+    data: JSON.stringify({id,seq,status,title,user:"Listener"})});
+  assert.equal(events.url, "/api/orders?instance=1&after=7");
+  emit(7, 0, "accepted", "Old");
+  assert.equal(posts.length,0);
+  emit(8, 1, "received", "Raw");
+  assert.equal(get("island").dataset.state,"notice");
+  assert.equal(get("n-label").textContent,"Заказ получен");
+  assert.equal(get("n-title").textContent,"Проверяем…");
+  emit(9, 2, "received", "Raw");
+  emit(10, 1, "accepted", "A");
+  emit(11, 2, "accepted", "B");
+  emit(11, 2, "accepted", "Repeated");
+  assert.equal(get("n-title").textContent,"A");
+  timers.get(1800)();
+  assert.equal(get("n-title").textContent,"B");
+  assert.deepEqual(posts, [
+    {instance:1, id:1, status:"received"}, {instance:1, id:1, status:"accepted"},
+    {instance:1, id:2, status:"accepted"}
+  ]);
+  timers.get(1800)();
+  emit(12, 3, "rejected", "Hidden");
+  assert.equal(get("n-label").textContent,"Заказ не принят");
+  assert.doesNotMatch(get("n-title").textContent,/Hidden/);
+  const old = events;
+  state.instance++; state.orders_seq = 0;
+  await tick();
+  assert.equal(old.closed,true);
+  assert.equal(events.url, "/api/orders?instance=2&after=0");
+  old.onmessage({lastEventId:"1:13",data:JSON.stringify({seq:13, id:1, status:"accepted"})});
+  assert.equal(posts.length,4);
+});
+
+test("widget recovers late order events when push delivery is unavailable", async () => {
+  const state = {instance: 9, widget:"cover", orders_seq:3};
+  const data = {"/api/state":state, "/api/orders?instance=9&after=3&poll=true":{instance:9,
+    events:[{id:2,seq:4,status:"accepted",title:"A"},{id:3,seq:5,status:"accepted",title:"B"}]}};
+  const {get,tick,timers} = await page("widget",data);
+  state.orders_seq = 5;
+  await tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get("n-title").textContent,"A");
+  timers.get(1800)();
+  assert.equal(get("n-title").textContent,"B");
+});
+
+test("history ignores a response superseded by a newer revision", async () => {
+  const {run} = await page("panel", {"/api/state":{instance:1,rev:0,notices:[],queue:[]},
+    "/api/history":{rev:3,items:[]}});
+  run("let complete; const original = fetch; fetch = () => new Promise(resolve => complete = resolve)");
+  const slow = run("loadHistory()");
+  run("fetch = original");
+  await run("loadHistory()");
+  run("complete({json: async () => ({rev:2,items:[]})})");
+  await slow;
+  assert.equal(run("histRev"),3);
+});
+
+test("late imports respect navigation and a new playlist selects its explicit ID", async () => {
+  const lib = {rev: 1, active:"a", lists:["a","b","c"].map(id=>({id,name:id,tracks:[]})), blacklist:[]};
+  const data = {"/api/state":{instance:1,rev:1,notices:[],queue:[]}, "/api/library":lib};
+  const {get,run} = await page("panel", data);
+  run("let done; const original = fetch; fetch = (path,opts) => path === '/api/cmd' ? new Promise(resolve => done = resolve) : original(path,opts)");
+  get("pl-url").value = "https://example.test/list";
+  const add = get("pl-add").onclick();
+  run("viewPl = 'b'");
+  run("done({ok:true,json:async()=>({ok:true,pid:'c',name:'Mix',added:500,found:500,banned:0,truncated:true})})");
+  await add;
+  assert.equal(run("viewPl"),"b");
+  assert.match(get("pl-status").textContent,/первые 500/);
+  get("pl-new-name").value = "new";
+  const create = get("pl-new-ok").onclick();
+  lib.active = "new";
+  lib.lists.push({id:"new",name:"new",tracks:[]});
+  await run("loadLibrary()");
+  assert.equal(run("viewPl"),"b");
+  run("done({ok:true,json:async()=>({ok:true,pid:'new'})})");
+  await create;
+  assert.equal(run("viewPl"),"new");
+});
+
+test("seek gestures never retarget the next song and ban uses the displayed identity", async () => {
+  const state = {instance: 3, rev:0, notices:[], queue:[], now:{eid:7, title:"A", duration:100, elapsed:0}};
+  const {get,posts,tick} = await page("panel",{"/api/state":state,"/api/cmd":{ok:true}});
+  const bar = get("np-seek");
+  bar.onpointerdown({button:0,clientX:40});
+  state.now = {...state.now, eid:8, title:"B"};
+  await tick();
+  bar.onpointerup();
+  assert.equal(posts.length,0);
+  await get("b-ban").onclick();
+  assert.deepEqual(posts,[{cmd:"ban",instance:3,eid:8}]);
+});
+
+test("volume serializes writes and skips queued intermediate values", async () => {
+  const {get,run,timers} = await page("panel",{"/api/state":{instance:1,rev:0,notices:[],queue:[]}});
+  run("let done, sent=[]; fetch = (path,{body}) => {sent.push(JSON.parse(body).value); return new Promise(resolve => done = () => resolve({ok:true,json:async()=>({ok:true})}))}");
+  const slider = get("v-self");
+  slider.value = 25; slider.oninput(); timers.get(60)();
+  slider.value = 55; slider.oninput(); timers.get(60)();
+  slider.value = 80; slider.onchange();
+  assert.equal(run("sent.join()"), "0.25");
+  run("done()");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(run("sent.join()"), "0.25,0.8");
+  run("done()");
+});
+
+test("unsaved Twitch IDs retry only the save and discovered rewards can be linked", async () => {
+  const reward = {id:"r",title:"Song",cost:50,enabled:true,auto_fulfill:true};
+  const tw = {login:"test", rewards:[], unlinked:[reward], unsaved:true};
+  const {get,run,posts} = await page("panel",{"/api/state":{instance:1,rev:0,notices:[],queue:[]},
+    "/api/twitch":tw, "/api/cmd":{ok:true}});
+  await run("loadTwitch()");
+  assert.equal(get("tw-save").disabled,true);
+  await get("tw-retry").onclick();
+  tw.unsaved = false;
+  await run("loadTwitch()");
+  const row = get("tw-unlinked").firstChild;
+  assert.match(row.children[1].lastChild.textContent,/вернуть нельзя/);
+  await row.lastChild.onclick({currentTarget:row.lastChild});
+  assert.deepEqual(posts,[{cmd:"tw_save"}, {cmd:"tw_link",rid:"r"}]);
 });

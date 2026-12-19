@@ -17,7 +17,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{net::TcpListener, sync::mpsc};
 
@@ -64,6 +64,41 @@ fn open_url(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
+async fn running_player(base: &str) -> Result<bool> {
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(2))
+        .build()?
+        .get(format!("{base}/api/identity"))
+        .send()
+        .await?;
+    Ok(response.status().is_success()
+        && response.content_length() == Some(9)
+        && response.bytes().await?.as_ref() == b"CP Player")
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn occupied_port_must_identify_the_player() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    app.inner.lock().s["port"] = serde_json::json!(addr.port());
+    let router = server::router(app);
+    let run = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    assert!(running_player(&format!("http://{addr}")).await.unwrap());
+    run.abort();
+
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = other.local_addr().unwrap();
+    let router = axum::Router::new().fallback(|| async { "Other app" });
+    let run = tokio::spawn(async move { axum::serve(other, router).await.unwrap() });
+    assert!(!running_player(&format!("http://{addr}")).await.unwrap());
+    run.abort();
+}
+
 async fn start(dir: &Path) -> Result<()> {
     let (app, mut answers) = App::new(dir);
     let port = app.inner.lock().s["port"].as_u64().unwrap_or(8735) as u16;
@@ -71,6 +106,10 @@ async fn start(dir: &Path) -> Result<()> {
     let listener = match TcpListener::bind(("127.0.0.1", port)).await {
         Ok(listener) => listener,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            anyhow::ensure!(
+                running_player(&base).await.unwrap_or(false),
+                "Порт {port} занят другой программой. Освободите его или измените port в player.json"
+            );
             open_url(&format!("{base}/panel"));
             return Ok(());
         }
@@ -79,9 +118,8 @@ async fn start(dir: &Path) -> Result<()> {
     let router = server::router(app.clone());
     let http = tokio::spawn(async move { axum::serve(listener, router).await });
     let worker = tokio::spawn(engine::run(app.inner.clone()));
+    let first = !app.twitch.saved_login();
     app.twitch.start();
-    let token = store::read_json(&dir.join("player_token.json"), serde_json::Value::Null);
-    let first = music::string(&token, "access_token").is_empty();
     let panel = first || std::env::args().any(|x| x == "--panel");
     if panel {
         open_url(&format!("{base}/panel{}", if first { "#tw" } else { "" }));
@@ -92,8 +130,10 @@ async fn start(dir: &Path) -> Result<()> {
     #[cfg(not(windows))]
     let quit = async { Ok::<_, anyhow::Error>(tokio::signal::ctrl_c().await?) };
     tokio::pin!(quit);
+    let mut retry = tokio::time::interval(Duration::from_secs(3));
     let outcome = loop {
         tokio::select! {
+            _=retry.tick()=>app.inner.lock().retry_history(),
             result=&mut quit=>break result,
             Some((oid,ok))=answers.recv()=>app.twitch.answer(&oid,ok),
         }
@@ -107,6 +147,7 @@ async fn start(dir: &Path) -> Result<()> {
     app.twitch.shutdown().await;
     let mut engine = app.inner.lock();
     engine.lib.retry_save();
+    engine.retry_history();
     engine.save_settings();
     outcome
 }
@@ -123,6 +164,22 @@ async fn main() -> Result<()> {
     let result = start(&dir).await;
     if let Err(e) = &result {
         log(format!("{e:#}"));
+        #[cfg(all(windows, not(debug_assertions)))]
+        {
+            use windows_sys::{
+                Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW},
+                core::w,
+            };
+            let msg: Vec<u16> = format!("{e:#}\0").encode_utf16().collect();
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    msg.as_ptr(),
+                    w!("CP Player"),
+                    MB_ICONERROR,
+                );
+            }
+        }
     }
     result
 }

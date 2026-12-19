@@ -9,6 +9,9 @@ use axum::{
 use futures_util::SinkExt;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
+#[path = "recovery_tests.rs"]
+mod recovery;
+
 const REDEMPTIONS: &str = "/channel_points/custom_rewards/redemptions";
 
 fn account() -> Json<Value> {
@@ -94,10 +97,11 @@ async fn device_login_and_eventsub_welcome() -> Result<()> {
             .unwrap();
     });
     let (orders, mut arrivals) = tokio::sync::mpsc::channel(10);
-    let mut conn = tw.subscribe(&api, &url, &orders).await?;
+    let mut conn = tw.subscribe(&api, &url).await?;
+    let mut inbox = eventsub::Inbox::new(&orders);
     tw.state.lock().rewards.push(json!({"id":"mine"}));
     let (next, ()) = timeout(Duration::from_secs(3), async {
-        tokio::join!(tw.handoff(&mut conn, &url, &orders), async {
+        tokio::join!(tw.handoff(&mut conn, &url, &mut inbox), async {
             assert_eq!(arrivals.recv().await.unwrap().0, "last");
             release.send(()).unwrap();
         })
@@ -106,6 +110,14 @@ async fn device_login_and_eventsub_welcome() -> Result<()> {
     next?;
     server.await?;
     let (headers, sub) = rx.try_recv()?;
+    assert_eq!(
+        sub["type"],
+        "channel.channel_points_custom_reward_redemption.add"
+    );
+    assert_eq!(
+        rx.try_recv()?.1["type"],
+        "channel.channel_points_custom_reward_redemption.update"
+    );
     assert_eq!(headers["authorization"], "Bearer hello");
     assert_eq!(sub["condition"]["broadcaster_user_id"], "account");
     assert_eq!(
@@ -165,15 +177,18 @@ async fn refresh_token_then_reset_on_client_change() -> Result<()> {
     let mut api = Api::mock(tw.path(), base)?;
     assert!(api.login(false, |_, _| panic!()).await?);
     assert_eq!(
-        read_json(&tw.path(), Value::Null)["refresh_token"],
+        credentials::read(&tw.path())?.unwrap()["refresh_token"],
         "rotated"
     );
+    assert!(!tw.path().exists());
+    assert!(tw.saved_login());
     tw.state.lock().api = Some(Arc::new(api));
     assert_eq!(tw.state()["login"], "streamer");
     tw.apply_client_id("new_client").await?;
     assert_eq!(tw.state()["login"], "");
     assert_eq!(tw.state()["client_id"], "new_client");
-    assert_eq!(read_json(&tw.path(), Value::Null), json!({}));
+    assert!(credentials::read(&tw.path())?.is_none());
+    assert!(!tw.path().exists());
     Ok(())
 }
 
@@ -375,9 +390,9 @@ async fn missed_purchases_are_ordered_once_and_backlog_is_bounded() -> Result<()
         get(|Query(q): Query<HashMap<String, String>>| async move {
             let reward = &q["reward_id"];
             let (id, stamp) = if reward == "mine" {
-                ("second", "2026-03-01T10:00:02Z")
+                ("second", "2026-03-01T10:00:00.100Z")
             } else {
-                ("first", "2026-03-01T10:00:01Z")
+                ("first", "2026-03-01T10:00:00Z")
             };
             Json(json!({"data":[{"id":id,"redeemed_at":stamp,"reward":{"id":reward}}]}))
         }),
@@ -385,8 +400,9 @@ async fn missed_purchases_are_ordered_once_and_backlog_is_bounded() -> Result<()
     let (tw, api) = mock_twitch(dir.path(), routes).await?;
     tw.state.lock().rewards.push(json!({"id":"another"}));
     let (tx, mut rx) = tokio::sync::mpsc::channel(10);
-    tw.reconcile(&api, &tx).await?;
-    tw.reconcile(&api, &tx).await?;
+    let mut inbox = eventsub::Inbox::new(&tx);
+    inbox.merge(&tw, tw.scan(&api).await.0);
+    inbox.merge(&tw, tw.scan(&api).await.0);
     assert_eq!(rx.try_recv()?.0, "first");
     assert_eq!(rx.try_recv()?.0, "second");
     assert!(rx.try_recv().is_err());
@@ -394,7 +410,7 @@ async fn missed_purchases_are_ordered_once_and_backlog_is_bounded() -> Result<()
     let (tw,api)=mock_twitch(dir.path(), Router::new().route(REDEMPTIONS,get(||async{
        Json(json!({"data":[{"id":"ok","reward":{"id":"mine"}},{"id":"extra","reward":{"id":"mine"}}]}))
     }))).await?;
-    tw.reconcile(&api, &tx).await?;
+    eventsub::Inbox::new(&tx).merge(&tw, tw.scan(&api).await.0);
     assert_eq!(rx.try_recv()?.0, "ok");
     assert_eq!(tw.state.lock().pending["extra"].answer, Some(false));
     Ok(())

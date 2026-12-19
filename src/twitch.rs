@@ -1,5 +1,6 @@
 //! Device login, Helix rewards and EventSub for the local control panel.
 mod api;
+mod credentials;
 mod eventsub;
 mod redemptions;
 #[cfg(test)]
@@ -26,6 +27,7 @@ pub struct Twitch {
     state: Arc<Mutex<State>>,
     commands: Arc<tokio::sync::Mutex<()>>,
     send_answers: Arc<Notify>,
+    rescan: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -36,9 +38,13 @@ struct State {
     online: bool,
     code: Value,
     rewards: Vec<Value>,
+    unlinked: Vec<Value>,
+    unsaved: bool,
     seen: HashSet<String>,
     recent: VecDeque<String>,
+    fulfilled_before_add: VecDeque<String>,
     pending: HashMap<String, Pending>,
+    restoring: HashSet<String>,
 }
 
 fn reward_body(d: &Value) -> Result<Value> {
@@ -76,6 +82,7 @@ fn reward_view(r: &Value) -> Value {
         "id":r["id"], "title":r["title"], "cost":r["cost"],
         "prompt":r["prompt"].as_str().unwrap_or(""),
         "enabled":r["is_enabled"].as_bool().unwrap_or(true),
+        "auto_fulfill":r["should_redemptions_skip_request_queue"] == true,
         "cooldown": if gc["is_enabled"] == true { gc["global_cooldown_seconds"].as_u64().unwrap_or(0) } else { 0 }
     })
 }
@@ -87,6 +94,7 @@ impl Twitch {
             state: Default::default(),
             commands: Default::default(),
             send_answers: Default::default(),
+            rescan: Default::default(),
         }
     }
 
@@ -101,6 +109,12 @@ impl Twitch {
         self.engine.lock().dir.join("player_token.json")
     }
 
+    pub fn saved_login(&self) -> bool {
+        let path = self.path();
+        credentials::legacy(&path).is_ok_and(|token| token.is_some())
+            || (!self.client_id().is_empty() && credentials::read(&path).is_ok_and(|v| v.is_some()))
+    }
+
     fn notice(&self, message: impl std::fmt::Display) {
         self.engine.lock().notice(format!("Twitch: {message}"));
     }
@@ -111,7 +125,9 @@ impl Twitch {
         let login = s.api.as_ref().map_or("", |api| api.login.as_str());
         json!({
             "login":login, "online":s.online, "busy":s.busy, "code":s.code, "client_id":client_id,
-            "rewards":s.rewards.iter().map(reward_view).collect::<Vec<_>>()
+            "rewards":s.rewards.iter().map(reward_view).collect::<Vec<_>>(),
+            "unlinked":s.unlinked.iter().map(reward_view).collect::<Vec<_>>(),
+            "unsaved":s.unsaved
         })
     }
 
@@ -122,7 +138,7 @@ impl Twitch {
         let s = self.state.lock();
         json!({
             "login": s.api.as_ref().map_or("", |api| api.login.as_str()),
-            "online": s.online, "client_id": configured
+            "online": s.online, "busy":s.busy, "client_id": configured
         })
     }
 
@@ -154,6 +170,7 @@ impl Twitch {
                         _ = this.listen(&api) => (),
                         _ = this.check_token(&api) => (),
                         _ = this.send_loop(&api) => unreachable!(),
+                        _ = this.persist_login(&api) => unreachable!(),
                     }
                     // Login was revoked. Drop the socket, queued checks and account
                     // before allowing another login, even when the network is down.
@@ -161,7 +178,7 @@ impl Twitch {
                     this.state.lock().session.take();
                     this.engine.lock().cancel_orders();
                     *this.state.lock() = State::default();
-                    if let Err(e) = crate::store::write_json(&this.path(), &json!({})) {
+                    if let Err(e) = credentials::clear(&this.path()) {
                         this.notice(e);
                     }
                     this.notice("Доступ к каналу отозван. Войдите в Twitch заново");
@@ -174,17 +191,58 @@ impl Twitch {
 
     async fn connect(&self, cid: String, interactive: bool) -> Result<Option<Arc<Api>>> {
         let mut api = Api::new(cid, self.path())?;
-        if !api
-            .login(interactive, |code, uri| {
-                self.state.lock().code = json!({"code":code, "uri":uri});
-                crate::open_url(uri);
-            })
-            .await?
-        {
+        if !self.login(&mut api, interactive).await? {
             return Ok(None);
         }
         self.state.lock().code = Value::Null;
         Ok(Some(Arc::new(api)))
+    }
+
+    async fn login(&self, api: &mut Api, interactive: bool) -> Result<bool> {
+        let mut delay = 1;
+        loop {
+            let result = api
+                .login(interactive, |code, uri| {
+                    self.state.lock().code = json!({"code":code, "uri":uri});
+                    crate::open_url(uri);
+                })
+                .await;
+            match result {
+                Err(e) if !interactive => {
+                    if delay == 1 {
+                        self.notice(format!(
+                            "Не удалось проверить вход, повторю автоматически: {e}"
+                        ));
+                    }
+                    sleep(Duration::from_secs(delay)).await;
+                    delay = (delay * 2).min(60);
+                }
+                Ok(false) if !interactive && api.has_token() => {
+                    self.notice("Сохранённый вход недействителен. Войдите в Twitch заново");
+                    return Ok(false);
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn persist_login(&self, api: &Api) {
+        loop {
+            api.retry_save.notified().await;
+            if !api.save_pending().await {
+                continue;
+            }
+            self.notice("Не удалось сохранить вход в диспетчере учётных данных Windows. Повторю автоматически");
+            let mut delay = 1;
+            loop {
+                sleep(Duration::from_secs(delay)).await;
+                if api.flush().await.is_ok() {
+                    self.notice("Вход в Twitch сохранён");
+                    break;
+                }
+                delay = (delay * 2).min(60);
+            }
+        }
     }
 
     async fn check_token(&self, api: &Api) {
@@ -224,13 +282,13 @@ impl Twitch {
     }
 
     fn save_ids(&self, ids: Vec<String>) -> Result<()> {
-        let mut e = self.engine.lock();
-        let ids = json!(ids);
-        if e.s["rewards"] != ids {
-            e.s["rewards"] = ids;
-            e.try_save_settings()?;
-        }
-        Ok(())
+        let result = {
+            let mut e = self.engine.lock();
+            e.s["rewards"] = json!(ids);
+            e.try_save_settings()
+        };
+        self.state.lock().unsaved = result.is_err();
+        result.context("Награды уже изменены, но их ID не сохранены. Повторите сохранение, не создавая награду заново")
     }
 
     async fn refresh(&self, api: &Api) -> Result<()> {
@@ -249,11 +307,14 @@ impl Twitch {
         // Keep IDs for other accounts on disk. A temporary switch must not
         // discard the ability to settle their outstanding redemptions.
         let ids = self.known_ids();
-        self.state.lock().rewards = rows
+        let (linked, unlinked) = rows
             .iter()
-            .filter(|r| ids.iter().any(|id| r["id"] == *id))
+            .filter(|r| r["id"].is_string())
             .cloned()
-            .collect();
+            .partition(|r| ids.iter().any(|id| r["id"] == *id));
+        let mut s = self.state.lock();
+        s.rewards = linked;
+        s.unlinked = unlinked;
         Ok(())
     }
 
@@ -270,7 +331,29 @@ impl Twitch {
         let mut ids = self.known_ids();
         let mut query = vec![("broadcaster_id", api.bid.as_str())];
         let rid = d["rid"].as_str().unwrap_or("");
+        if cmd == "tw_save" {
+            return self.save_ids(ids);
+        }
+        if cmd == "tw_link" {
+            {
+                let mut s = self.state.lock();
+                let index = s
+                    .unlinked
+                    .iter()
+                    .position(|r| r["id"] == rid)
+                    .context("Награда не найдена. Обновите список")?;
+                let row = s.unlinked.remove(index);
+                s.rewards.push(row);
+            }
+            ids.push(rid.to_owned());
+            self.rescan.notify_one();
+            return self.save_ids(ids);
+        }
         let (method, body) = if cmd == "tw_create" {
+            ensure!(
+                !self.state.lock().unsaved,
+                "Сначала повторите сохранение ID наград"
+            );
             let mut body = reward_body(d)?;
             body["is_enabled"] = json!(true);
             (Method::POST, body)
@@ -308,7 +391,10 @@ impl Twitch {
                 }
             }
         }
-        self.save_ids(ids)
+        if cmd == "tw_create" || cmd == "tw_delete" {
+            self.save_ids(ids)?;
+        }
+        Ok(())
     }
 
     pub async fn command(&self, d: &Value) -> Result<Value> {
@@ -377,19 +463,23 @@ impl Twitch {
             }
             state.api.clone()
         };
-        if let Some(api) = api
-            && timeout(Duration::from_secs(10), self.drain_answers(&api))
+        if let Some(api) = api {
+            if timeout(Duration::from_secs(10), self.drain_answers(&api))
                 .await
                 .is_err()
-        {
-            self.notice("Заказы без подтверждения будут проверены при следующем входе в канал");
+            {
+                self.notice("Заказы без подтверждения будут проверены при следующем входе в канал");
+            }
+            if let Err(e) = api.flush().await {
+                self.notice(format!("Не удалось сохранить вход в Twitch: {e}"));
+            }
         }
         *self.state.lock() = State::default();
     }
 
     async fn logout(&self) -> Result<()> {
         self.stop().await;
-        crate::store::write_json(&self.path(), &json!({}))
+        credentials::clear(&self.path())
     }
 
     pub async fn shutdown(&self) {

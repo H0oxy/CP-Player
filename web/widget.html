@@ -2,8 +2,8 @@
 <html lang="ru"><head><meta charset="utf-8"><title>CP Плеер — виджет</title>
 <!-- Играющий трек для OBS Browser Source (500×170, с клипом 500×440) в стиле «островка» iOS.
      Новый трек — островок раскрывается вместе с первым звуком, через заданное на панели время сворачивается
-     в компактную капсулу; тишина или долгая пауза — сжимается и исчезает. Новый заказ — островок на 1,8 с
-     показывает «добавлен трек». Волна — по настоящему звуку (/api/levels).
+     в компактную капсулу; тишина или долгая пауза — сжимается и исчезает. Заказы приходят по /api/orders.
+     До принятия заказа не показываем текст зрителя. Волна — по настоящему звуку (/api/levels).
      Вид (обложка / клип / скрыт) — кнопками на панели. Опросы редкие, кадры не перерисовываются зря: OBS не греет ПК. -->
 <style>
   :root{--tint:#b59cff;--rgb:181,156,255;--spring:cubic-bezier(.3,1.32,.48,1);--ease:cubic-bezier(.4,0,.2,1)}
@@ -32,6 +32,7 @@
   #island[data-state="expanded"] .expanded,
   #island[data-state="clip"] .expanded{opacity:1;filter:none;transform:none;
     transition:opacity .4s var(--ease) .2s,filter .4s var(--ease) .2s,transform .5s var(--spring) .15s}
+  #island[data-state="notice"] .notice{transition-delay:0s}
 
   /* подложка — размытая обложка: цвета обложки растекаются по всему островку */
   .glow{position:absolute;inset:-40px;background-size:cover;background-position:center;pointer-events:none;
@@ -125,7 +126,7 @@
     <div class="layer notice">
       <img class="n-cover" id="n-cover" alt=""><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
       <div class="n-info">
-        <div class="n-label"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Добавлен трек</div>
+        <div class="n-label"><svg viewBox="0 0 24 24"><path id="n-icon"/></svg><span id="n-label"></span></div>
         <div class="mq"><span id="n-title"></span></div>
         <div class="n-sub" id="n-sub"></div>
       </div>
@@ -151,7 +152,7 @@ const I = $("island"), V = $("video");
 const fmt = s => (s = Math.max(0, Math.floor(s)), `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
 const PAUSE_HIDE_MS = 15000; // пауза дольше — островок прячется, чтобы не мешал
 const NOTICE_MS = 1800;      // «добавлен трек» — столько островок показывает новый заказ
-let state = "hidden", want = "hide", mode = null, eid = null, clipKey = null, expandUntil = 0, noticeUntil = 0, lastAdded;
+let state = "hidden", want = "hide", mode = null, eid = null, clipKey = null, failedClip = null, expandUntil = 0, noticeUntil = 0;
 let booted = false;  // виджет только что открыт (OBS перезагрузил источник): трек уже шёл — сразу капсула
 let hideTimer = 0, pauseTimer = 0, base = 0, at = 0, dur = 0, moving = false;
 
@@ -159,7 +160,7 @@ let hideTimer = 0, pauseTimer = 0, base = 0, at = 0, dur = 0, moving = false;
 function setState(s) {
   clearTimeout(hideTimer); hideTimer = 0;
   if (s === state) return;
-  if (state === "hidden" && s !== "pill") {  // из ничего — сначала маленькая капсула, потом рост
+  if (state === "hidden" && s !== "pill" && s !== "notice") {  // карточка заказа появляется сразу
     state = "pill"; I.dataset.state = "pill";
     requestAnimationFrame(() => requestAnimationFrame(render));
     return;
@@ -254,18 +255,75 @@ function fill(n) {
   requestAnimationFrame(marquees);
 }
 
-function notice(a) {  // новый заказ: «Добавлен трек: название, заказал …»
-  $("n-title").textContent = a.title;
+/* --- события заказов ----------------------------------------------------------------------------- */
+const notices = [];
+let shownNotice = null, noticeTimer = 0, cursor = 0, events = null, recovering = false;
+function clearNotices() {
+  clearTimeout(noticeTimer);
+  notices.length = 0; shownNotice = null; noticeUntil = 0;
+}
+function notice(a) {
+  shownNotice = a;
+  const accepted = a.status === "accepted", checking = a.status === "received";
+  $("n-icon").setAttribute("d", accepted ? "M12 5v14M5 12h14" : checking ? "M5 12h1m5 0h1m5 0h1" : "M6 6l12 12M6 18L18 6");
+  $("n-label").textContent = accepted ? "Добавлен трек" : checking ? "Заказ получен" : "Заказ не принят";
+  $("n-title").textContent = accepted ? a.title : checking ? "Проверяем…" : "Трек не добавлен";
   const sub = $("n-sub");
-  sub.textContent = (a.artist ? a.artist + " · " : "") + "заказал ";
+  sub.textContent = (accepted && a.artist ? a.artist + " · " : "") + "заказал ";
   const b = document.createElement("b"); b.textContent = a.user; sub.append(b);
-  I.classList.toggle("n-nothumb", !a.thumbnail);
-  if (a.thumbnail) $("n-cover").src = a.thumbnail; else $("n-cover").removeAttribute("src");
-  if (!eid) $("glow").style.backgroundImage = a.thumbnail ? cssUrl(a.thumbnail) : "none";  // тишина — подложка от заказа
+  const image = accepted && a.thumbnail;
+  I.classList.toggle("n-nothumb", !image);
+  if (image) $("n-cover").src = image; else $("n-cover").removeAttribute("src");
+  if (!eid) $("glow").style.backgroundImage = image ? cssUrl(image) : "none";
   noticeUntil = performance.now() + NOTICE_MS;
   render();
-  setTimeout(render, NOTICE_MS + 30);
-  requestAnimationFrame(marquees);
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    shownNotice = null; noticeUntil = 0;
+    if (notices.length) notice(notices.shift());
+    else render();
+  }, NOTICE_MS);
+  requestAnimationFrame(() => {
+    marquees();
+    requestAnimationFrame(() => {
+      if (shownNotice !== a || state !== "notice") return;
+      fetch("/api/widget-shown", {
+        method: "POST", headers: {"Content-Type":"application/json", "X-CP-Player":"1"},
+        body: JSON.stringify({instance, id:a.id, status:a.status})
+      }).catch(() => {});
+    });
+  });
+}
+function receive(a) {
+  if (a.seq <= cursor) return;
+  cursor = a.seq;
+  if (mode === "off") return;
+  if (!shownNotice || shownNotice.id === a.id) return notice(a);
+  // Одна карточка на заказ. Результат проверки заменяет ожидающую карточку.
+  const i = notices.findIndex(n => n.id === a.id);
+  if (i !== -1) notices[i] = a;
+  else notices.push(a);
+}
+function connectOrders(seq) {
+  events?.close(); events = null;
+  cursor = seq;
+  if (typeof EventSource === "undefined") return;
+  const source = events = new EventSource(`/api/orders?instance=${instance}&after=${cursor}`);
+  source.onmessage = e => {
+    if (source === events && e.lastEventId.startsWith(instance + ":")) receive(JSON.parse(e.data));
+  };
+}
+// Восстанавливаем пропуски во время переподключения EventSource или в старом браузере.
+async function recoverOrders() {
+  if (recovering) return;
+  recovering = true;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const r = await fetch(`/api/orders?instance=${instance}&after=${cursor}&poll=true`, {signal: controller.signal});
+    const batch = await r.json();
+    if (batch.instance === instance) batch.events.forEach(receive);
+  } catch {} finally { clearTimeout(timer); recovering = false; }
 }
 
 /* --- клип ---------------------------------------------------------------------------------------- */
@@ -274,12 +332,18 @@ function stopClip() {  // закрыть соединение: Плеер сра
   clipKey = null;
   if (V.getAttribute("src")) { V.removeAttribute("src"); V.load(); }
 }
+V.addEventListener("error", () => {
+  if (!clipKey) return;
+  failedClip = clipKey; stopClip();
+  want = performance.now() < expandUntil ? "expanded" : "compact";
+  render();
+});
 
 /* --- состояние Плеера ------------------------------------------------------------------------------- */
 let instance, polling = false, missed = 0;
 function resetPlayer() {
   clearTimeout(pauseTimer); pauseTimer = 0;
-  lastAdded = undefined; noticeUntil = 0;
+  clearNotices();
   eid = null; booted = moving = false;
   stopClip(); want = "hide";
 }
@@ -303,14 +367,13 @@ async function tick() {
     polling = false;
   }
   missed = 0;
-  if (s.instance !== instance) { resetPlayer(); instance = s.instance; }
-  if (s.widget !== mode) { mode = s.widget; stopClip(); }
-  const n = s.now;
-  const added = s.added ? s.added.id : null;
-  if (added !== lastAdded) {
-    if (lastAdded !== undefined && added !== null && mode !== "off") notice(s.added);  // старый заказ при открытии не показываем
-    lastAdded = added;
+  if (s.instance !== instance) {
+    resetPlayer(); instance = s.instance; failedClip = null;
+    connectOrders(s.orders_seq || 0);
   }
+  if (s.widget !== mode) { mode = s.widget; stopClip(); if (mode === "off") clearNotices(); }
+  if (s.orders_seq > cursor) recoverOrders();
+  const n = s.now;
   if (!n || mode === "off") {
     booted = true;
     clearTimeout(pauseTimer); pauseTimer = 0;
@@ -339,8 +402,8 @@ async function tick() {
   }
   base = n.elapsed; at = performance.now(); dur = n.duration; moving = true;
   I.classList.remove("still");
-  const wantClip = mode === "clip" && n.clip;
   const key = n.eid + ":" + n.session;  // перемотка или пауза — клип заново с нового места
+  const wantClip = mode === "clip" && n.clip && failedClip !== key;
   if (!wantClip) { if (clipKey) stopClip(); }
   else if (key !== clipKey) { stopClip(); clipKey = key; V.src = `/clip?eid=${n.eid}&t=${n.elapsed.toFixed(1)}`; }
   want = wantClip ? "clip" : performance.now() < expandUntil ? "expanded" : "compact";
@@ -364,7 +427,14 @@ const bars = [...document.querySelectorAll(".bars")].map(b => [...b.children]);
 async function levels() {
   let lv = [];
   const seen = moving && state !== "hidden" && state !== "pill" && state !== "notice";  // волну не видно — не спрашивать
-  if (seen) { try { lv = await (await fetch("/api/levels", {cache: "no-store"})).json(); } catch (e) {} }
+  if (seen) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1000);
+    try {
+      const data = await (await fetch("/api/levels", {cache: "no-store", signal: controller.signal})).json();
+      if (Array.isArray(data)) lv = data;
+    } catch {} finally { clearTimeout(timeout); }
+  }
   if (lv.length !== 5 && I.classList.contains("live")) {  // звук кончился — столбики снова во власти CSS
     bars.flat().forEach(b => b.style.transform = ""); shown.fill(0); avg.fill(null);
   }

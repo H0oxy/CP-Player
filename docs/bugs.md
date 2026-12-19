@@ -120,3 +120,52 @@
 - **Fix in 0.7.2** Recognize explicit rights claims immediately. Before any audio has played, retry a temporary YouTube lookup failure once and search SoundCloud if allowed. The search examines five results, resolves up to two matching candidates and has an 18-second budget. Require matching artist and title and compare duration when available. Exclude marked previews, DRM-protected formats and mismatched versions. Apply the blacklist and enforce request limits on the alternate recording. Keep the playlist URL and use the actual media URL for the audio cache.
 - **Verification** Tests exercise the WMG error, network failures, version and duration mismatches, blocked links, request limits and a single refund for an unavailable order. An isolated player test with a simulated catalogue selected the exact recording after a remix and kept the original playlist URL.
 - **Limits** Removing `soundcloud.com` from allowed sites disables the fallback. A blocked link without public metadata may require the viewer to supply an artist and title. Matching uses metadata, so it cannot guarantee identical audio. Once a song has started, recovery stays on that recording.
+
+## 0.7.3 audit follow-up
+
+Numbers below refer to the December 20 audit of commit `6675d74`. See [Local latency measurements](latency.md) for timings, test conditions and limits.
+
+### Decisions lost during disk failures and shutdown (1, 41, 42)
+
+- **Symptom** A restart could refund a played song. Closing the player during validation could send a cancellation with no history entry. Deleted rewards could leave retries running forever.
+- **Cause** An unreadable history looked empty, writes were best effort, and only queued songs had a decision record.
+- **Fix** Pause Twitch recovery until history is readable. If replacing `history.json` fails, save the latest snapshot to `history.pending.json` and retry every three seconds and at shutdown. The rescue file takes precedence until the primary file is current. If both writes fail, keep the player open until the warning clears. Record in-flight cancellations before sending them. Report an unconfirmed outcome only after a separate reward lookup confirms the reward is gone.
+- **Verification** Tests block the primary path, restart, restore the decision, recover the original path and check malformed JSON. Helix fixtures exercise shutdown mid-validation and two redemption 404s with and without a surviving reward.
+
+### Twitch sign-in, reward ownership and reconnects (2, 10, 14, 19, 35, 36, 38–40)
+
+- **Symptom** Sign-in could be lost, rewards could be orphaned or left disabled, and canceled or out-of-order requests could play after a reconnect.
+- **Cause** Local persistence followed remote mutations. Startup treated temporary failures as permanent, only add events were observed, and timestamps were compared as text.
+- **Fix** Store Twitch credentials in Windows Credential Manager for the current Windows user and installation path. Moving the folder can require a new login. Delete legacy token JSON only after writing and verifying the new credential. Retry dirty credentials, temporary login failures and failed reward ID writes without creating another reward. The Twitch tab offers a save retry and lists unlinked manageable rewards. Check ambiguous reward deletion outcomes and restore the original enabled state when necessary.
+- **Fix** Subscribe to both redemption events. Read the socket during the parallel Helix scan, deduplicate by redemption ID, merge by parsed RFC 3339 time, and recheck existing reservations. A canceled order leaves validation, the queue or playback. An already fulfilled order can play but cannot trigger a refund. Isolate timeouts and retry partial scans.
+- **Verification** Local OAuth, WebSocket and Helix tests cover a 503, token rotation, failed credential writes, interrupted reward operations, out-of-order updates, cancellation, missing rewards and receipt before a stalled scan finishes. Unit tests use a private credential store.
+
+### Controls, imports and stale responses (4–6, 12, 16, 20–24)
+
+- **Symptom** A stale action could ban or move the wrong song. Slow requests could change the visible playlist, history or volume. Empty imports could mutate a personal list.
+- **Cause** Requests used positions or implicit current state. Unknown hosts shared overly broad URL aliases. Settings with incorrect JSON types reached the UI.
+- **Fix** Bind current controls to the player instance and entry ID, snapshot seek identity at pointer-down and identify both drag endpoints. Serialize each slider's writes. Ignore old history responses, retain navigation during import and select the new playlist by its returned ID. Check a 501st entry to flag truncation, and return early when no entries survive. Repair known setting types independently. Preserve scheme, path, query order and fragment on arbitrary hosts.
+- **Verification** Rust and Node fixtures cover concurrent row changes, delayed and reversed responses, empty and blocked imports, unknown-host URLs and old settings.
+
+### Delays, incorrect source selection and interrupted songs (7, 9, 13, 15, 18, 25–34)
+
+- **Symptom** A request could silence the playlist while still buffering, overtake another request or spend points after a seek. Playback could restart with the wrong gain, position, proxy or stream.
+- **Cause** Immediate switching preceded the first PCM frame. Queue position, rendered frames and stream cursor were conflated. Background downloads and validation shared scarce resources.
+- **Fix** Run two ordered validations with a 25-second budget per active check. Limit background extraction to two of three yt-dlp slots. Promote a waiting preload when it becomes current. Recheck policy at insertion and discard obsolete signed streams after a route change. Retry temporary alternate-site failures at playback. Prefer explicit audio codecs.
+- **Fix** Keep the background playing while the head request prepares a decoder. Reuse its first frames and process on handoff, rechecking priority after pause. Track gain, resume position, rendered frames and forward seeks separately. Clamp cached seeks to measured duration. Keep playlist failure streaks separate. Wait for device timestamps to pass the final frame on each output.
+- **Fix** Start the current download after initial output. Keep at most 12 completed files, 128 MiB per file and 512 MiB total, including partial downloads and files pinned by playback. Reuse an eligible verified repeat for up to five minutes after the metadata check, subject to current rules. A dedicated audio URL requires an allowed host, a decoded frame and a finite duration. Reject FFmpeg bitrate estimates on the fast path. For example, two seconds of Ogg silence were estimated as 0.02 seconds without HTTP Range support.
+- **Verification** Muted loopback tests cover playback while waiting for HTTP, a failed first request, cache playback offline, late gain analysis, short streams, interrupted orders and queue edits. Buffer tests cover mirror lag and final timestamps. Additional fixtures check cache eviction, WAV, MP3, FLAC, Ogg, Opus, HTML disguised as audio and redirects. A simulated SoundCloud timeout followed by a successful lookup recovered the song.
+
+### OBS cards, clips and levels (3, 17, 37)
+
+- **Symptom** A second order could overwrite the first card. A failed video or level request could leave the widget stuck.
+- **Cause** Polling exposed only the last accepted song. Media errors and level request deadlines were missing.
+- **Fix** Send received, accepted and rejected updates over `/api/orders` with a stable numeric order ID and a 64-event replay window. Show song details only after acceptance. Replace the current card for that order and queue other cards. Fall back to the cover for a failed playback session and time out stalled level requests.
+- **Verification** Server tests cover cursor replay and data filtering. Node tests use the embedded scripts. An Edge fixture exercised EventSource, the visibility callback and paired notifications.
+
+### Occupied port and inconsistent Windows bundles (8, 11)
+
+- **Symptom** A second launch could open another program's page. Builds could silently use different tools.
+- **Cause** The player trusted any process on its port and packaging accepted whatever FFmpeg and Deno appeared first.
+- **Fix** Verify the local identity endpoint without following redirects. Report a port conflict when identity cannot be verified. The packager now also checks the SHA-256 digests of Gyan FFmpeg 9.0.2 essentials and Deno 2.9.8 x64. Use the exact executables under `build/rust-tools` or on PATH.
+- **Verification** A loopback test distinguishes the player from another HTTP service. The Windows build produced both distributions and the extracted ZIP passed the portable playback test.

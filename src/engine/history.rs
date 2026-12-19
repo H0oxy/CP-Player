@@ -1,0 +1,138 @@
+//! Keep a complete rescue copy if the primary file cannot be replaced.
+//! Never overwrite an unreadable history with an empty list.
+use super::*;
+use std::fs;
+
+fn read_rows(path: &Path) -> Result<Option<VecDeque<Value>>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let rows: VecDeque<Value> = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(
+        rows.iter().all(|v| v.is_object()
+            && v["id"].as_u64().is_some_and(|n| n < (1u64 << 53))
+            && v["status"].is_string()
+            && (v["status"] != "pending"
+                || (!string(v, "oid").is_empty()
+                    && matches!(string(v, "decision"), "played" | "refund" | "refused")))),
+        "Неверная запись в истории"
+    );
+    Ok(Some(rows))
+}
+
+impl Engine {
+    pub(super) fn load_history(&mut self) {
+        let saved = read_rows(&self.dir.join("history.pending.json")).and_then(|rescue| {
+            if let Some(rows) = rescue {
+                self.history_dirty = true;
+                Ok(rows)
+            } else {
+                Ok(read_rows(&self.dir.join("history.json"))?.unwrap_or_default())
+            }
+        });
+        match saved {
+            Ok(mut rows) => {
+                self.history_blocked = false;
+                Self::trim_history(&mut rows);
+                self.next_id = self.next_id.max(
+                    rows.iter()
+                        .filter_map(|v| v["id"].as_u64())
+                        .max()
+                        .unwrap_or_default()
+                        .saturating_add(1),
+                );
+                self.log = rows;
+                self.log_rev += 1;
+                self.retry_history();
+            }
+            Err(err) => {
+                if !self.history_blocked {
+                    self.notice(format!("Не удалось прочитать историю заказов. Восстановление Twitch приостановлено: {err}"));
+                }
+                self.history_blocked = true;
+            }
+        }
+    }
+
+    pub fn history_available(&mut self) -> bool {
+        if self.history_blocked {
+            self.load_history();
+        }
+        !self.history_blocked
+    }
+
+    fn persist_history(&self) -> Result<()> {
+        let path = self.dir.join("history.json");
+        let rescue = self.dir.join("history.pending.json");
+        // Once present, the rescue copy is authoritative across a crash.
+        let recovering = rescue.try_exists()?;
+        if recovering {
+            store::write_json(&rescue, &self.log)?;
+        }
+        if let Err(e) = store::write_json(&path, &self.log) {
+            if !recovering {
+                store::write_json(&rescue, &self.log).context(
+                    "Не удалось записать и резервную копию. Решения пока только в памяти",
+                )?;
+            }
+            return Err(e.context("Решения в history.pending.json"));
+        }
+        if recovering {
+            fs::remove_file(rescue)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_history(&mut self) {
+        Self::trim_history(&mut self.log);
+        self.log_rev += 1;
+        if self.history_blocked {
+            return;
+        }
+        let was_dirty = self.history_dirty;
+        match self.persist_history() {
+            Ok(()) => self.history_dirty = false,
+            Err(e) => {
+                self.history_dirty = true;
+                if !was_dirty {
+                    self.notice(format!(
+                        "История заказов: {e:#}. Повторю запись автоматически"
+                    ));
+                }
+            }
+        }
+    }
+
+    pub fn retry_history(&mut self) {
+        if self.history_dirty && !self.history_blocked {
+            self.save_history();
+        }
+    }
+
+    pub fn unconfirmed(&mut self, oid: &str) {
+        if let Some(row) = self
+            .log
+            .iter_mut()
+            .find(|r| r["status"] == "pending" && r["oid"] == oid)
+        {
+            row["status"] = json!("unconfirmed");
+            row["reason"] = json!("Награда удалена. Twitch не подтвердил решение по баллам");
+            self.save_history();
+        }
+    }
+
+    pub fn offline_refund(&mut self, oid: &str, user: &str, text: &str) {
+        if self.log.iter().any(|r| r["oid"] == oid) {
+            return;
+        }
+        let item = self.entry(
+            Origin::Order(oid.to_owned()),
+            json!({"title":text}),
+            user.into(),
+        );
+        self.record("refund", &item, "Заказ получен вне сеанса");
+        self.save_history();
+    }
+}

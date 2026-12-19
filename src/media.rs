@@ -4,7 +4,7 @@ use crate::{
     music::{self, Stream, Track, string},
     store,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{
@@ -16,9 +16,9 @@ use std::{
 };
 use tempfile::TempPath;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::Semaphore,
+    sync::{OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
 
@@ -92,9 +92,20 @@ pub fn check_duration(end: f64, duration: f64) -> Result<()> {
 
 pub struct Source {
     pub track: Arc<Track>,
-    pub local: Option<Arc<TempPath>>,
+    pub local: Option<Arc<CacheFile>>,
     pub gain: f64,
     pub expected: f64,
+}
+
+// Keep the same decoder (and its first bytes) through an automatic handoff.
+// Dropping a superseded preparation closes the pipe and kills FFmpeg.
+pub struct Prepared {
+    child: Child,
+    errors: tokio::task::JoinHandle<Result<String>>,
+    bytes: Vec<u8>,
+    seek: f64,
+    expected: f64,
+    _local: Option<Arc<CacheFile>>,
 }
 
 // Drain diagnostics concurrently, even after the retained sample is full.
@@ -114,16 +125,27 @@ async fn diagnostics(mut pipe: impl AsyncRead + Unpin) -> Result<String> {
     Ok(music::sanitize(&String::from_utf8_lossy(&data)))
 }
 
+fn fast_probe(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| {
+        let path = url.path().to_ascii_lowercase();
+        path.ends_with(".wav") || path.ends_with(".mp3")
+    })
+}
+
 impl Source {
-    fn decoder(&self, seek: f64) -> Result<Child> {
+    fn decoder(&self, seek: f64, fast: bool) -> Result<Child> {
         let mut cmd = ffmpeg();
         if let Some(path) = &self.local {
             cmd.args(["-protocol_whitelist", "file"]);
             if seek > 0. {
                 cmd.arg("-ss").arg(format!("{seek:.6}"));
             }
-            cmd.arg("-i").arg(&**path);
+            cmd.arg("-i").arg(&path.path);
         } else {
+            if fast {
+                cmd.args(["-probesize", "32768", "-analyzeduration", "100000"]);
+            }
+            music::direct::restrict(&mut cmd, &self.track);
             remote(&mut cmd, &self.track.audio, &self.track.proxy, seek);
         }
         cmd.arg("-vn");
@@ -137,63 +159,111 @@ impl Source {
             .context("не удалось запустить FFmpeg")
     }
 
+    pub async fn prepare(&self, seek: f64) -> Result<Prepared> {
+        let mut fast = self.local.is_none() && seek == 0. && fast_probe(&self.track.audio.url);
+        loop {
+            let mut child = self.decoder(seek, fast)?;
+            let errors = tokio::spawn(diagnostics(child.stderr.take().unwrap()));
+            let mut bytes = Vec::with_capacity(16384);
+            let stdout = child.stdout.as_mut().unwrap();
+            while bytes.len() < 4 {
+                if timeout(Duration::from_secs(22), stdout.read_buf(&mut bytes))
+                    .await
+                    .context("нет данных от FFmpeg")??
+                    == 0
+                {
+                    break;
+                }
+            }
+            if bytes.len() >= 4 {
+                return Ok(Prepared {
+                    child,
+                    errors,
+                    bytes,
+                    seek,
+                    expected: self.expected,
+                    _local: self.local.clone(),
+                });
+            }
+            timeout(Duration::from_secs(5), child.wait()).await??;
+            let error = errors.await??;
+            // An extension can lie. Retry a failed probe once with FFmpeg's
+            // normal analysis before committing to an output or reporting EOF.
+            if fast && !error.contains("HTTP error") && !error.contains("Connection") {
+                fast = false;
+                continue;
+            }
+            if self.local.is_none() && self.track.audio.url.contains("googlevideo.com") {
+                bail!(
+                    "YouTube не отдаёт звук. Проверьте, что googlevideo.com и youtube.com идут через один маршрут или VPN"
+                );
+            }
+            ensure!(error.is_empty(), "ошибка FFmpeg: {error}");
+            bail!("площадка не отдала звук");
+        }
+    }
+}
+
+impl Prepared {
     pub async fn play(
-        &self,
-        seek: f64,
+        mut self,
         playback: Playback,
         settings: &Value,
         notice: impl Fn(String) + Send + 'static,
     ) -> Result<()> {
-        let mut child = self.decoder(seek)?;
-        let mut stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
-        let decode = async {
-            let mut out = Output::open(
-                playback.clone(),
-                string(settings, "device_self"),
-                string(settings, "device_stream"),
-                notice,
-            )?;
-            let mut bytes = [0u8; 16384];
-            let stream = async {
-                loop {
-                    let n = timeout(Duration::from_secs(22), stdout.read(&mut bytes))
-                        .await
-                        .context("нет данных от FFmpeg")??;
-                    if n == 0 {
-                        break;
-                    }
-                    out.write(&bytes[..n]).await?;
+        let mut out = Output::open(
+            playback.clone(),
+            string(settings, "device_self"),
+            string(settings, "device_stream"),
+            notice,
+        )?;
+        let mut stdout = self.child.stdout.take().unwrap();
+        let stream = async {
+            loop {
+                out.write(&self.bytes).await?;
+                self.bytes.clear();
+                if timeout(Duration::from_secs(22), stdout.read_buf(&mut self.bytes))
+                    .await
+                    .context("нет данных от FFmpeg")??
+                    == 0
+                {
+                    break;
                 }
-                Ok::<_, anyhow::Error>(timeout(Duration::from_secs(5), child.wait()).await??)
             }
-            .await;
-            out.finish().await?;
-            stream
-        };
-        let (status, err) = tokio::try_join!(decode, diagnostics(stderr))?;
-        if playback.played() == 0.
-            && self.track.audio.url.contains("googlevideo.com")
-            && self.local.is_none()
-        {
-            anyhow::bail!(
-                "YouTube не отдаёт звук. Проверьте, что googlevideo.com и youtube.com идут через один маршрут или VPN"
-            );
+            Ok::<_, anyhow::Error>(timeout(Duration::from_secs(5), self.child.wait()).await??)
         }
+        .await;
+        out.finish().await?;
         validate(
-            status.success(),
-            &err,
-            seek,
+            stream?.success(),
+            &self.errors.await??,
+            self.seek,
             playback.played(),
             self.expected,
         )
     }
 }
 
+const CACHE_BYTES: usize = 512 * 1024 * 1024;
+const FILE_BYTES: usize = 128 * 1024 * 1024;
+
+// Count partial downloads and files still held by a decoder after eviction.
+// The allocation is released when the last owner drops the temporary file.
+pub struct CacheFile {
+    path: TempPath,
+    bytes: OwnedSemaphorePermit,
+}
+
+impl CacheFile {
+    pub fn is_file(&self) -> bool {
+        self.path.is_file()
+    }
+}
+
 #[derive(Clone)]
 pub struct Cached {
     key: String,
-    pub path: Arc<TempPath>,
+    pub path: Arc<CacheFile>,
     pub track: Arc<Track>,
     pub seconds: f64,
 }
@@ -207,6 +277,7 @@ struct Data {
 pub struct Cache {
     data: Mutex<Data>,
     slots: Semaphore,
+    bytes: Arc<Semaphore>,
     gains: PathBuf,
 }
 
@@ -224,6 +295,7 @@ impl Cache {
                 gains: levels,
             }),
             slots: Semaphore::new(2),
+            bytes: Arc::new(Semaphore::new(CACHE_BYTES)),
             gains,
         })
     }
@@ -242,6 +314,26 @@ impl Cache {
     pub fn gain(&self, key: &str) -> f64 {
         self.data.lock().gains[key].as_f64().unwrap_or_default()
     }
+
+    fn reserve(&self, size: usize) -> Result<OwnedSemaphorePermit> {
+        let take = || self.bytes.clone().try_acquire_many_owned(size as u32);
+        if let Ok(permit) = take() {
+            return Ok(permit);
+        }
+        let mut data = self.data.lock();
+        loop {
+            if let Ok(permit) = take() {
+                return Ok(permit);
+            }
+            let index = data
+                .ready
+                .iter()
+                .position(|c| Arc::strong_count(&c.path) == 1)
+                .context("кэш занят активными треками")?;
+            data.ready.remove(index);
+        }
+    }
+
     // Drop stale work, including downloads still waiting on a semaphore.
     // Completed files remain in the session cache for repeats.
     pub fn retain_jobs(&self, wanted: &HashSet<String>) {
@@ -273,7 +365,11 @@ impl Cache {
             let path = if let Some(path) = cached {
                 Some(path)
             } else {
-                match download(&track, expected).await {
+                match timeout(Duration::from_secs(600), download(&cache, &track, expected))
+                    .await
+                    .context("время загрузки истекло")
+                    .and_then(|result| result)
+                {
                     Ok((path, seconds)) => {
                         let path = Arc::new(path);
                         let mut d = cache.data.lock();
@@ -297,7 +393,7 @@ impl Cache {
             };
             if measure
                 && let Some(path) = path
-                && let Some(gain) = measure_gain(&path).await
+                && let Some(gain) = measure_gain(&path.path).await
             {
                 let mut d = cache.data.lock();
                 let map = d.gains.as_object_mut().unwrap();
@@ -316,37 +412,70 @@ impl Cache {
     }
 }
 
-async fn download(t: &Track, expected: f64) -> Result<(TempPath, f64)> {
-    let path = tempfile::Builder::new()
+async fn download(cache: &Cache, t: &Track, expected: f64) -> Result<(CacheFile, f64)> {
+    let temp = tempfile::Builder::new()
         .prefix("cp-player-")
         .suffix(".mka")
-        .tempfile()?
-        .into_temp_path();
+        .tempfile()?;
+    let (file, path) = temp.into_parts();
+    let mut entry = CacheFile {
+        path,
+        bytes: cache.reserve(0)?,
+    };
+    let mut file = tokio::fs::File::from_std(file);
     let mut cmd = ffmpeg();
-    cmd.args(["-progress", "pipe:1", "-stats_period", "5"]);
+    cmd.args(["-progress", "pipe:2", "-stats_period", "5"]);
+    music::direct::restrict(&mut cmd, t);
     remote(&mut cmd, &t.audio, &t.proxy, 0.);
-    let result = timeout(
-        Duration::from_secs(600),
-        cmd.args(["-vn", "-c:a", "copy", "-f", "matroska", "-y"])
-            .arg(&path)
-            .output(),
-    )
-    .await??;
-    let progress = String::from_utf8_lossy(&result.stdout);
-    let secs = progress
-        .lines()
-        .rev()
-        .find_map(|s| s.strip_prefix("out_time_us=")?.parse::<f64>().ok())
-        .unwrap_or_default()
-        / 1e6;
-    validate(
-        result.status.success(),
-        &music::sanitize(&String::from_utf8_lossy(&result.stderr)),
-        0.,
-        secs,
-        expected,
-    )?;
-    Ok((path, secs))
+    // FFmpeg's -fs can overshoot and still return success on a partial file.
+    // Reserve bytes before every write, keeping stderr drained concurrently.
+    let mut child = cmd
+        .args(["-vn", "-c:a", "copy", "-f", "matroska", "pipe:1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut audio = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let save = async {
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let n = audio.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            ensure!(
+                entry.bytes.num_permits() + n <= FILE_BYTES,
+                "файл превышает лимит кэша"
+            );
+            entry.bytes.merge(cache.reserve(n)?);
+            file.write_all(&chunk[..n]).await?;
+        }
+        file.flush().await?;
+        Ok::<_, anyhow::Error>(child.wait().await?)
+    };
+    let (status, seconds) = tokio::try_join!(save, download_duration(stderr))?;
+    validate(status.success(), "", 0., seconds, expected)?;
+    Ok((entry, seconds))
+}
+
+async fn download_duration(stderr: impl AsyncRead + Unpin) -> Result<f64> {
+    let mut lines = BufReader::new(stderr).lines();
+    let mut seconds = 0.;
+    while let Some(line) = lines.next_line().await? {
+        match line.split_once('=') {
+            Some(("out_time_us", micros)) => {
+                seconds = micros.parse::<u64>().unwrap_or_default() as f64 / 1e6
+            }
+            Some((
+                "bitrate" | "total_size" | "out_time_ms" | "out_time" | "dup_frames"
+                | "drop_frames" | "speed" | "progress",
+                _,
+            )) => (),
+            _ if line.trim().is_empty() => (),
+            _ => bail!("ошибка FFmpeg: {}", music::sanitize(&line)),
+        }
+    }
+    Ok(seconds)
 }
 
 async fn measure_gain(path: &Path) -> Option<f64> {
@@ -390,8 +519,143 @@ async fn measure_gain(path: &Path) -> Option<f64> {
 }
 
 #[cfg(test)]
+pub(crate) mod latency;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn track(url: String, seconds: u32) -> Arc<Track> {
+        Arc::new(Track {
+            checked: std::time::Instant::now(),
+            meta: json!({"url":url,"duration":seconds}),
+            site: "localhost".into(),
+            audio: Stream {
+                url,
+                headers: String::new(),
+            },
+            video: None,
+            proxy: String::new(),
+        })
+    }
+
+    #[test]
+    fn quick_analysis_is_limited_to_known_audio_paths() {
+        assert!(fast_probe("https://cdn.test/music.WAV?signature=x"));
+        assert!(fast_probe("https://cdn.test/music.mp3"));
+        assert!(!fast_probe("https://cdn.test/video.m3u8?track=a.mp3"));
+        assert!(!fast_probe("https://cdn.test/music.mp3/segments"));
+        assert!(!fast_probe("https://cdn.test/other.webm"));
+    }
+
+    #[test]
+    fn byte_limit_accounts_for_active_and_incomplete_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = Cache::new(dir.path());
+        Arc::get_mut(&mut cache).unwrap().bytes = Arc::new(Semaphore::new(12));
+        for key in ["pinned", "old", "new"] {
+            let path = Arc::new(CacheFile {
+                path: tempfile::NamedTempFile::new().unwrap().into_temp_path(),
+                bytes: cache.reserve(4).unwrap(),
+            });
+            cache.data.lock().ready.push_back(Cached {
+                key: key.into(),
+                path,
+                track: track(key.into(), 2),
+                seconds: 2.,
+            });
+        }
+        let playing = cache.file("pinned").unwrap();
+        let busy = cache.reserve(3).unwrap();
+        assert!(cache.file("old").is_none());
+        assert!(cache.file("new").is_some());
+        cache.invalidate("pinned");
+        assert!(playing.path.is_file());
+        assert!(cache.reserve(6).is_err());
+        assert_eq!(cache.bytes.available_permits(), 5);
+        drop(playing);
+        drop(busy);
+        assert_eq!(cache.bytes.available_permits(), 12);
+    }
+
+    #[tokio::test]
+    async fn progress_does_not_hide_decoder_failures() {
+        let report = b"out_time_us=2000000\nprogress=end\n";
+        assert_eq!(download_duration(&report[..]).await.unwrap(), 2.);
+        let error = b"decoder error\nout_time_us=2000000\nprogress=end\n";
+        assert!(download_duration(&error[..]).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires FFmpeg. Uses only synthetic loopback audio, no output device."]
+    async fn streamed_cache_is_seekable_and_partial_download_releases_its_budget() {
+        use axum::{Router, routing::get};
+        let wav = ffmpeg()
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=stereo",
+                "-t",
+                "2",
+                "-f",
+                "wav",
+                "pipe:1",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(wav.status.success());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = track(
+            format!("http://{}/audio.wav", listener.local_addr().unwrap()),
+            2,
+        );
+        let routes = Router::new().route(
+            "/audio.wav",
+            get(move || {
+                let bytes = wav.stdout.clone();
+                async move { ([("content-type", "audio/wav")], bytes) }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path());
+        let budget = cache.reserve(CACHE_BYTES - 64 * 1024).unwrap();
+        assert!(download(&cache, &source, 2.).await.is_err());
+        assert_eq!(cache.bytes.available_permits(), 64 * 1024);
+        drop(budget);
+        let (file, seconds) = download(&cache, &source, 2.).await.unwrap();
+        assert_eq!(
+            file.path.metadata().unwrap().len() as usize,
+            file.bytes.num_permits()
+        );
+        server.abort();
+        let local = Source {
+            track: source,
+            local: Some(Arc::new(file)),
+            gain: 0.,
+            expected: seconds,
+        };
+        let mut prepared = local.prepare(1.).await.unwrap();
+        let mut pcm = prepared.bytes;
+        prepared
+            .child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut pcm)
+            .await
+            .unwrap();
+        assert!(prepared.child.wait().await.unwrap().success());
+        assert!(prepared.errors.await.unwrap().unwrap().is_empty());
+        let frames = pcm.len() / 4;
+        assert!(
+            frames.abs_diff(44100) < 100,
+            "{frames} frames after 1s seek"
+        );
+    }
+
     #[test]
     fn premature_eof_is_not_completion() {
         assert!(validate(false, "reset", 0., 0.25, 180.).is_err());

@@ -1,15 +1,17 @@
 //! A redemption stays pending until Helix confirms its final status.
 use super::{Api, REWARDS, Twitch};
 use anyhow::{Result, ensure};
+use futures_util::{StreamExt, stream};
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 pub(super) struct Pending {
     pub rid: String,
     pub answer: Option<bool>,
+    pub cancel: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 
 impl Twitch {
@@ -23,6 +25,7 @@ impl Twitch {
             Pending {
                 rid: rid.into(),
                 answer: None,
+                cancel: None,
             },
         );
         true
@@ -38,20 +41,26 @@ impl Twitch {
         }
     }
 
-    fn confirm(&self, oid: &str, accepted: bool) {
-        {
-            let mut s = self.state.lock();
-            s.pending.remove(oid);
-            if s.seen.insert(oid.to_owned()) {
-                s.recent.push_back(oid.to_owned());
-                if s.recent.len() > 4096
-                    && let Some(old) = s.recent.pop_front()
-                {
-                    s.seen.remove(&old);
-                }
+    fn forget(&self, oid: &str) -> Option<Pending> {
+        let mut s = self.state.lock();
+        let pending = s.pending.remove(oid);
+        if s.seen.insert(oid.to_owned()) {
+            s.recent.push_back(oid.to_owned());
+            if s.recent.len() > 4096
+                && let Some(old) = s.recent.pop_front()
+            {
+                s.seen.remove(&old);
             }
         }
-        self.engine.lock().confirm_order(oid, accepted);
+        pending
+    }
+
+    pub(super) fn confirm(&self, oid: &str, accepted: bool) {
+        let pending = self.forget(oid);
+        if !accepted && let Some(cancel) = pending.and_then(|p| p.cancel) {
+            cancel.notify_one();
+        }
+        self.engine.lock().external_status(oid, accepted);
     }
 
     fn confirmed_rows(&self, ids: &[String], rows: Vec<Value>) -> Vec<String> {
@@ -61,8 +70,8 @@ impl Twitch {
                 continue;
             };
             let accepted = match row["status"].as_str() {
-                Some("FULFILLED") => true,
-                Some("CANCELED") => false,
+                Some("FULFILLED" | "fulfilled") => true,
+                Some("CANCELED" | "canceled") => false,
                 _ => continue,
             };
             if missing.remove(id) {
@@ -78,10 +87,18 @@ impl Twitch {
         if !missing.is_empty() {
             // Successful PATCH responses can omit redemptions already processed by Twitch.
             let rows = api.redemptions(rid, &missing, None).await?;
-            ensure!(
-                self.confirmed_rows(&missing, rows).is_empty(),
-                "Twitch не подтвердил ответ на заказ"
-            );
+            let missing = self.confirmed_rows(&missing, rows);
+            if !missing.is_empty() {
+                ensure!(
+                    api.reward(rid).await?.is_none(),
+                    "Twitch не подтвердил ответ на заказ"
+                );
+                for id in missing {
+                    self.forget(&id);
+                    self.engine.lock().unconfirmed(&id);
+                }
+                self.notice("Награда удалена. Twitch не подтвердил списание или возврат баллов");
+            }
         }
         Ok(())
     }
@@ -99,11 +116,20 @@ impl Twitch {
                 }
             }
             let mut failure = None;
-            for ((rid, played), ids) in groups {
-                for batch in ids.chunks(50) {
-                    if let Err(e) = self.submit(api, &rid, batch, played).await {
-                        failure = Some(e);
+            let mut sends = stream::iter(groups)
+                .map(|((rid, played), ids)| async move {
+                    let mut result = Ok(());
+                    for batch in ids.chunks(50) {
+                        if let Err(e) = self.submit(api, &rid, batch, played).await {
+                            result = Err(e);
+                        }
                     }
+                    result
+                })
+                .buffer_unordered(4);
+            while let Some(result) = sends.next().await {
+                if let Err(e) = result {
+                    failure = Some(e);
                 }
             }
             let Some(e) = failure else { return };
@@ -124,31 +150,101 @@ impl Twitch {
         }
     }
 
-    // Before the first subscription restore outstanding decisions. Other purchases
-    // made while the player was off still get the usual refund.
-    pub(super) async fn restore(&self, api: &Api) -> Result<()> {
-        let mut saved: HashMap<_, _> = self.engine.lock().pending_answers().into_iter().collect();
-        let rewards = self.ids();
-        for rid in &rewards {
-            for event in api.unfulfilled(rid).await? {
-                if let Some(id) = event["id"].as_str() {
-                    let answer = saved.remove(id).unwrap_or(false);
-                    if self.reserve(id, rid) {
+    // Each reward gets its own request and deadline. Keep scanning the rest
+    // when a reward is gone, slow, or temporarily unavailable.
+    pub(super) async fn scan(&self, api: &Api) -> (Vec<Value>, bool) {
+        let saved: HashMap<_, _> = self.engine.lock().pending_answers().into_iter().collect();
+        let mut checks: HashMap<String, Vec<_>> = HashMap::new();
+        for (id, p) in &self.state.lock().pending {
+            if p.answer.is_none() {
+                checks.entry(p.rid.clone()).or_default().push(id.clone());
+            }
+        }
+        let mut rewards = stream::iter(self.ids())
+            .map(|rid| {
+                let pending = checks.remove(&rid).unwrap_or_default();
+                let saved = &saved;
+                async move {
+                    let scan = async {
+                        let rows = match api.unfulfilled(&rid).await {
+                            Ok(rows) => rows,
+                            Err(e) => {
+                                if api.reward(&rid).await?.is_some() {
+                                    return Err(e);
+                                }
+                                // Keep IDs for other accounts in player.json, but don't
+                                // keep polling a deleted reward on this connection.
+                                self.state.lock().rewards.retain(|row| row["id"] != rid);
+                                return Ok((vec![], false));
+                            }
+                        };
+                        let open: HashSet<_> =
+                            rows.iter().filter_map(|row| row["id"].as_str()).collect();
+                        // A missing row is not a cancellation. Ask for its exact status,
+                        // including replies whose acknowledgement was lost on shutdown.
+                        let verify: HashSet<_> = pending
+                            .iter()
+                            .chain(saved.keys())
+                            .filter(|id| !open.contains(id.as_str()))
+                            .cloned()
+                            .collect();
+                        let ids: Vec<_> = verify.into_iter().collect();
+                        for batch in ids.chunks(50) {
+                            let Ok(statuses) = api.redemptions(&rid, batch, None).await else {
+                                return Ok((rows, true));
+                            };
+                            self.confirmed_rows(batch, statuses);
+                        }
+                        Ok::<_, anyhow::Error>((rows, false))
+                    };
+                    let result = timeout(Duration::from_secs(6), scan).await;
+                    (rid, result)
+                }
+            })
+            .buffer_unordered(8);
+        let mut missed = Vec::new();
+        let mut retry = false;
+        while let Some((rid, result)) = rewards.next().await {
+            let Ok(Ok((rows, incomplete))) = result else {
+                retry = true;
+                continue;
+            };
+            retry |= incomplete;
+            let offline = self.state.lock().restoring.remove(&rid);
+            for row in rows {
+                let Some(id) = row["id"].as_str() else {
+                    continue;
+                };
+                if let Some(&answer) = saved.get(id) {
+                    if self.reserve(id, &rid) {
                         self.answer(id, answer);
                     }
+                } else if offline {
+                    if self.reserve(id, &rid) {
+                        let (user, text) = super::eventsub::viewer(&row);
+                        self.engine.lock().offline_refund(id, &user, &text);
+                        self.answer(id, false);
+                    }
+                } else {
+                    missed.push(row);
                 }
             }
         }
-        // If a reply was lost after the server committed it, look up the exact
-        // redemption. Absence from the unfulfilled list is not proof of a refund.
-        let mut ids: Vec<_> = saved.into_keys().collect();
-        for rid in &rewards {
-            let mut missing = Vec::new();
-            for batch in ids.chunks(50) {
-                let rows = api.redemptions(rid, batch, None).await?;
-                missing.extend(self.confirmed_rows(batch, rows));
-            }
-            ids = missing;
+        (missed, retry)
+    }
+
+    pub(super) async fn restore(&self, api: &Api) -> Result<()> {
+        ensure!(
+            self.engine.lock().history_available(),
+            "Не удалось прочитать историю заказов. Восстановление приостановлено"
+        );
+        let ids = self.ids();
+        self.state.lock().restoring.extend(ids);
+        let (_, retry) = self.scan(api).await;
+        if retry {
+            self.notice(
+                "Некоторые награды не удалось восстановить, повторю сверку после подключения",
+            );
         }
         Ok(())
     }
@@ -169,11 +265,11 @@ impl Twitch {
             .rewards
             .iter()
             .any(|r| r["id"] == rid && r["is_enabled"] != false);
-        if enabled {
-            api.request(Method::PATCH, REWARDS, &query, json!({"is_enabled":false}))
-                .await?;
-        }
         let result = async {
+            if enabled {
+                api.request(Method::PATCH, REWARDS, &query, json!({"is_enabled":false}))
+                    .await?;
+            }
             ensure!(
                 api.unfulfilled(rid).await?.is_empty() && !self.has_pending(rid),
                 WAIT
@@ -183,13 +279,31 @@ impl Twitch {
             Ok(())
         }
         .await;
-        if enabled
-            && result.is_err()
-            && let Err(e) = api
-                .request(Method::PATCH, REWARDS, &query, json!({"is_enabled":true}))
-                .await
-        {
-            self.notice(format!("Проверьте, включена ли награда: {e}"));
+        if result.is_err() {
+            // Either PATCH or DELETE can succeed even if its response is lost.
+            match api.reward(rid).await {
+                Ok(None) => return Ok(()),
+                Ok(Some(row)) if row["is_enabled"] == true => return result,
+                _ => {}
+            }
+            if enabled
+                && let Err(e) = api
+                    .request(Method::PATCH, REWARDS, &query, json!({"is_enabled":true}))
+                    .await
+            {
+                self.notice(format!(
+                    "Не удалось подтвердить включение награды. Проверьте её в Twitch: {e}"
+                ));
+                if let Some(row) = self
+                    .state
+                    .lock()
+                    .rewards
+                    .iter_mut()
+                    .find(|r| r["id"] == rid)
+                {
+                    row["is_enabled"] = json!(false);
+                }
+            }
         }
         result
     }

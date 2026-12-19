@@ -2,6 +2,7 @@ player.json
 player_token.json
 playlists.json
 history.json
+history.pending.json
 loudness.json
 player.log
 *.json-*.bak

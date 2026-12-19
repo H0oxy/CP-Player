@@ -1,9 +1,15 @@
 //! Resolve catalog metadata and signed stream URLs using the standalone yt-dlp.
+pub mod direct;
 pub mod fallback;
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Stdio, sync::LazyLock, time::Duration};
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 use tokio::{process::Command, sync::Semaphore, time::timeout};
 use url::Url;
 
@@ -62,7 +68,7 @@ fn http(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
-fn query(text: &str, settings: &Value) -> Result<String> {
+pub fn query(text: &str, settings: &Value) -> Result<String> {
     static DOMAIN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^([\w-]+\.)+[a-z]{2,}(/\S*)?$").unwrap());
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -157,9 +163,43 @@ fn extraction_error(stderr: &str) -> anyhow::Error {
     )
 }
 
+// A scope follows nested retries and SoundCloud searches. Spawned preloads
+// deliberately do not inherit it. All background users share the same limit.
+tokio::task_local! {
+    pub static URGENT: Option<(u64, Instant)>;
+    pub static PRELOAD: tokio::sync::watch::Receiver<bool>;
+}
+
+// A prepared item can become current while still waiting behind two
+// imports. Promote that same lookup instead of restarting extraction.
+async fn background_permit(pool: &Semaphore) -> Result<Option<tokio::sync::SemaphorePermit<'_>>> {
+    if URGENT.try_with(|_| ()).is_ok() {
+        return Ok(None);
+    }
+    if let Ok(mut priority) = PRELOAD.try_with(Clone::clone) {
+        tokio::select! {
+            biased;
+            result=priority.wait_for(|active|*active)=>{result?; Ok(None)},
+            permit=pool.acquire()=>Ok(Some(permit?)),
+        }
+    } else {
+        Ok(Some(pool.acquire().await?))
+    }
+}
+
+pub fn timing(trace: Option<(u64, Instant)>, stage: &str) {
+    if let Some((id, start)) = trace {
+        crate::log(format!(
+            "order={id} stage={stage} ms={}",
+            start.elapsed().as_millis()
+        ));
+    }
+}
+
 async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
     // Shared across lookups from the player, Twitch and simultaneous imports.
     static SLOTS: Semaphore = Semaphore::const_new(3);
+    static BACKGROUND: Semaphore = Semaphore::const_new(2);
     ensure!(
         http(query)
             || query.starts_with("ytsearch1:")
@@ -167,7 +207,10 @@ async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
             || query.starts_with("scsearch5:"),
         "Нужна ссылка HTTP или HTTPS"
     );
+    let urgent = URGENT.try_with(|v| *v).ok();
+    let _background = background_permit(&BACKGROUND).await?;
     let _slot = SLOTS.acquire().await?;
+    timing(urgent.flatten(), "extract_start");
     let mut cmd = command("yt-dlp");
     cmd.args([
         "--ignore-config",
@@ -204,6 +247,7 @@ async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
     .await
     .context("истекло время ожидания yt-dlp")?
     .context("не удалось запустить yt-dlp")?;
+    timing(urgent.flatten(), "extract_end");
     if !result.status.success() {
         return Err(extraction_error(&String::from_utf8_lossy(&result.stderr)));
     }
@@ -249,14 +293,14 @@ fn metadata(e: &Value) -> Value {
         "duration":e["duration"].as_f64().unwrap_or_default(),"thumbnail":thumb})
 }
 
-pub async fn listing(url: &str, proxy: &str) -> Result<(String, Vec<Value>, bool)> {
+pub async fn listing(url: &str, proxy: &str) -> Result<(String, Vec<Value>, bool, bool)> {
     let info = extract(
         url,
         proxy,
         &[
             "--flat-playlist",
             "--playlist-end",
-            "500",
+            "501",
             "--ignore-no-formats-error",
         ],
     )
@@ -268,6 +312,7 @@ pub async fn listing(url: &str, proxy: &str) -> Result<(String, Vec<Value>, bool
         .unwrap_or(std::slice::from_ref(&info));
     let tracks = list
         .iter()
+        .take(500)
         .filter(|e| !live(e))
         .map(metadata)
         .filter(|m| {
@@ -279,7 +324,7 @@ pub async fn listing(url: &str, proxy: &str) -> Result<(String, Vec<Value>, bool
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| host(url));
-    Ok((title, tracks, many))
+    Ok((title, tracks, many, list.len() > 500))
 }
 
 async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
@@ -333,15 +378,43 @@ async fn rutube_likes(info: &Value, proxy: &str) -> Result<Value> {
     Ok(v["positive"].take())
 }
 
+// Re-run the rules at queue insertion, including the original site before
+// redirects and any alternate recording chosen during validation.
+pub fn recheck(text: &str, meta: &Value, settings: &Value) -> Result<()> {
+    let q = query(text, settings)?;
+    let mut info = meta.clone();
+    info["webpage_url"] = meta["url"].clone();
+    check(&info, settings)?;
+    for candidate in [meta, &json!({"url":q})] {
+        if let Some(reason) = crate::store::banned(settings, candidate) {
+            anyhow::bail!(reason);
+        }
+    }
+    Ok(())
+}
+
 pub async fn vet(text: &str, s: &Value, imminent: bool) -> Result<(Value, Option<Track>)> {
     let q = query(text, s)?;
     let proxy = string(s, "music_proxy");
+    if s["music_min_likes"].as_u64().unwrap_or_default() == 0
+        && s["music_min_views"].as_u64().unwrap_or_default() == 0
+        && let Some(track) = direct::probe(&q, proxy).await
+    {
+        recheck(text, &track.meta, s)?;
+        return Ok((track.meta.clone(), Some(track)));
+    }
     // Resolve imminent orders while the old track is still playing. Farther
     // down the queue a signed URL can expire, so just validate the metadata.
     let can_switch = (fallback::youtube(&q) || q.starts_with("ytsearch1:")) && fallback::enabled(s);
+    let started = Instant::now();
     let mut lookup = one(&q, proxy, !imminent).await;
-    if can_switch && lookup.as_ref().is_err_and(|e| !e.is::<Unavailable>()) {
-        lookup = one(&q, proxy, !imminent).await;
+    // Keep at least part of the validation budget for the alternate site.
+    if can_switch
+        && lookup.as_ref().is_err_and(|e| !e.is::<Unavailable>())
+        && let Some(left) = Duration::from_secs(16).checked_sub(started.elapsed())
+        && let Ok(retry) = timeout(left, one(&q, proxy, !imminent)).await
+    {
+        lookup = retry;
     }
     let mut info = match lookup {
         Err(err) if can_switch => {
@@ -365,7 +438,15 @@ pub async fn vet(text: &str, s: &Value, imminent: bool) -> Result<(Value, Option
     }
     check(&info, s)?;
     let track = imminent.then(|| parse_track(&info, proxy)).transpose()?;
-    Ok((metadata(&info), track))
+    Ok((order_metadata(&info), track))
+}
+
+fn order_metadata(info: &Value) -> Value {
+    let mut meta = metadata(info);
+    for key in ["view_count", "like_count"] {
+        meta[key] = info[key].clone();
+    }
+    meta
 }
 
 #[derive(Clone, Debug)]
@@ -400,6 +481,7 @@ impl Stream {
 }
 
 pub struct Track {
+    pub checked: Instant,
     pub meta: Value,
     pub site: String,
     pub audio: Stream,
@@ -413,19 +495,37 @@ fn parse_track(info: &Value, proxy: &str) -> Result<Track> {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(std::slice::from_ref(info));
+    let codec = |f: &Value, key: &str| !matches!(string(f, key), "" | "none" | "unknown");
     let audio = formats
         .iter()
-        .find(|f| f["acodec"] != "none")
+        .filter(|f| http(string(f, "url")))
+        .find(|f| codec(f, "acodec"))
+        .or_else(|| {
+            formats
+                .iter()
+                .find(|f| f["acodec"] != "none" && !codec(f, "vcodec") && http(string(f, "url")))
+        })
         .context("нет звука")?;
     let video = formats
         .iter()
-        .find(|f| f["vcodec"] != "none")
+        .find(|f| {
+            codec(f, "vcodec")
+                || (formats.len() == 1 && f["vcodec"] != "none" && !codec(f, "acodec"))
+        })
         .and_then(|v| Stream::from_format(v, info).ok());
-    let mut meta = metadata(info);
-    for key in ["view_count", "like_count"] {
-        meta[key] = info[key].clone();
-    }
+    let mut meta = order_metadata(info);
+    // Keep only an eligibility bit, never raw extractor JSON or signed URLs.
+    meta["repeatable"] = json!(
+        info["is_drm"] != true
+            && info["has_drm"] != true
+            && (matches!(string(info, "availability"), "public" | "unlisted")
+                || (string(info, "availability").is_empty() && info["webpage_url"] == info["url"]))
+            && ["format_note", "format_id"]
+                .iter()
+                .all(|k| !string(info, k).to_lowercase().contains("preview"))
+    );
     Ok(Track {
+        checked: Instant::now(),
         meta,
         site: host(string(info, "webpage_url")),
         audio: Stream::from_format(audio, info)?,
@@ -442,6 +542,22 @@ pub async fn resolve(page: &str, proxy: &str) -> Result<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn promotion_skips_the_background_backlog() {
+        let pool = Semaphore::new(0);
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let mut waiting = std::pin::pin!(PRELOAD.scope(rx, background_permit(&pool)));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        tx.send(true).unwrap();
+        assert!(waiting.await.unwrap().is_none());
+        assert!(
+            URGENT
+                .scope(None, background_permit(&pool))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
     #[test]
     fn explicit_claim_is_final_but_network_failure_can_retry() {
         let err = extraction_error(
@@ -495,5 +611,9 @@ mod tests {
         assert!(parse_track(&a, "").unwrap().video.is_none());
         let mux = parse_track(&json!({"url":"https://mux"}), "").unwrap();
         assert_eq!(mux.audio.url, mux.video.unwrap().url);
+        let incomplete = json!({"url":"https://v","vcodec":"avc1"});
+        let t = parse_track(&json!({"requested_formats":[incomplete,a]}), "").unwrap();
+        assert_eq!(t.audio.url, "https://a");
+        assert!(parse_track(&incomplete, "").is_err());
     }
 }

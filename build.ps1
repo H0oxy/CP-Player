@@ -31,20 +31,28 @@ if (!(Test-Path -LiteralPath $yt)) {
     $ProgressPreference = 'SilentlyContinue'
     Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe' -OutFile $yt
 }
-$file = [IO.File]::OpenRead($yt)
-$algorithm = [Security.Cryptography.SHA256]::Create()
-try {
-    $actual = [BitConverter]::ToString($algorithm.ComputeHash($file)).Replace('-', '')
-    if ($actual -ne $sha) { throw 'Unexpected yt-dlp SHA256' }
-} finally {
-    $file.Dispose()
-    $algorithm.Dispose()
+function Assert-PlayerToolHash([string]$Path, [string]$Digest, [string]$Version) {
+    $file = [IO.File]::OpenRead($Path)
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try {
+        $actual = [BitConverter]::ToString($algorithm.ComputeHash($file)).Replace('-', '')
+        if ($actual -ne $Digest) { throw "Unexpected SHA256 for $Path. Expected $Version ($Digest)" }
+    } finally {
+        $file.Dispose()
+        $algorithm.Dispose()
+    }
+}
+Assert-PlayerToolHash $yt $sha 'yt-dlp 2026.10.26'
+$tools = @{
+    'ffmpeg.exe' = @('3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec', 'FFmpeg 9.0.2 essentials_build (Gyan)')
+    'deno.exe' = @('924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266', 'Deno 2.9.8 x86_64-pc-windows-msvc')
 }
 foreach ($name in 'ffmpeg.exe','deno.exe') {
     $source = Join-Path $cache $name
     if (!(Test-Path -LiteralPath $source)) {
         $source = (Get-Command $name -CommandType Application | Select-Object -First 1).Source
     }
+    Assert-PlayerToolHash $source $tools[$name][0] $tools[$name][1]
     Copy-Item -LiteralPath $source -Destination (Join-Path $helpers $name) -Force
 }
 Copy-Item -LiteralPath $yt -Destination $helpers -Force
