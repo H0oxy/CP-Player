@@ -99,20 +99,13 @@
   @keyframes mq{0%,8%{transform:translateX(0)}55%,72%{transform:translateX(calc(-1 * var(--d)))}100%{transform:translateX(0)}}
 
   /* --- волна в цвет обложки --- */
-  .bars{display:flex;align-items:center;gap:3px;height:20px;flex:none}
-  .bars i{width:3.5px;height:100%;border-radius:2px;
-    background:linear-gradient(180deg,rgba(255,255,255,.9),var(--tint) 45%,rgba(var(--rgb),.75));transform:scaleY(.25);transform-origin:center;
-    animation:wave 1s ease-in-out infinite;transition:background .6s}
-  .bars i:nth-child(1){animation-duration:.9s}
-  .bars i:nth-child(2){animation-duration:.7s;animation-delay:-.3s}
-  .bars i:nth-child(3){animation-duration:1.05s;animation-delay:-.5s}
-  .bars i:nth-child(4){animation-duration:.8s;animation-delay:-.15s}
-  .bars i:nth-child(5){animation-duration:.95s;animation-delay:-.6s}
-  .still .bars i{animation:none;transform:scaleY(.18)}
-  /* уровни звука пришли — столбики идут за музыкой, а не по кругу */
-  .live:not(.still) .bars i{animation:none;transition:transform .09s linear}
+  /* Меняем высоту, сохраняя круглые концы даже на самых коротких ударах. */
+  .bars{display:flex;align-items:center;gap:2px;height:20px;flex:none;contain:layout paint}
+  .bars i{flex:none;width:4px;height:4px;min-height:4px;border-radius:20px;background-color:var(--tint);
+    background-image:linear-gradient(rgba(255,255,255,.24),transparent 65%);
+    transition:height 115ms ease-out,background-color .45s}
+  .live:not(.still) .bars i{transition:height 34ms cubic-bezier(.2,.6,.35,1),background-color .45s}
   .expanded .bars{height:26px;align-self:flex-start;margin-top:6px}
-  @keyframes wave{0%,100%{transform:scaleY(.25)}50%{transform:scaleY(1)}}
   @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 </style></head><body>
 <div id="stage">
@@ -356,6 +349,7 @@ let instance, poll = null, missed = 0, lastPush = -Infinity, lastLevels = -Infin
 const liveUpdates = () => events?.readyState === 1 && performance.now() - lastPush < 950;
 function resetPlayer() {
   clearTimeout(pauseTimer); pauseTimer = 0;
+  resetBars();
   clearNotices();
   eid = null; booted = moving = false;
   stopClip(); want = "hide";
@@ -390,12 +384,14 @@ function applyState(s, pushed) {
   if (!pushed && s.orders_seq > cursor) recoverOrders();
   const n = s.now;
   if (!n || mode === "off") {
+    resetBars();
     booted = true;
     clearTimeout(pauseTimer); pauseTimer = 0;
     eid = null; moving = false; stopClip(); want = "hide";
     return render();
   }
   if (!n.playing) {  // пауза, перемотка или следующий трек ищется: островок держит то, что звучало, волна стоит
+    resetBars();
     moving = false; I.classList.add("still");
     stopClip();
     if (n.eid === eid) base = n.elapsed;
@@ -418,6 +414,7 @@ function applyState(s, pushed) {
   base = n.elapsed; at = performance.now(); dur = n.duration; moving = true;
   I.classList.remove("still");
   const key = n.eid + ":" + n.session;  // перемотка или пауза — клип заново с нового места
+  if (key !== meterKey) resetBars(key);
   const wantClip = mode === "clip" && n.clip && failedClip !== key;
   if (!wantClip) { if (clipKey) stopClip(); }
   else if (key !== clipKey) { stopClip(); clipKey = key; V.src = `/clip?eid=${n.eid}&t=${n.elapsed.toFixed(1)}`; }
@@ -435,19 +432,28 @@ function progress() {  // 4 раза в секунду, а не каждый к�
   $("left").textContent = dur > 0 ? "−" + fmt(dur - el) : "";
 }
 
-// волна: уровни пяти полос (дБ). Обычная громкость полосы — середина столбика, удар — выше, провал — ниже;
-// быстрый подъём, плавный спад. Числа подобраны на настоящей музыке: в покое ~0,4 высоты, удары — до верха
+// Своя громкость и свой диапазон у каждой полосы.
 const BAR_ORDER = [3, 1, 0, 2, 4];  // бас в центре, высокие по краям
-const avg = [null, null, null, null, null], shown = [0, 0, 0, 0, 0];
+const peaks = [.81, .90, .97, .91, .82];
+const meters = BAR_ORDER.map(() => ({mean:null, spread:3, db:-100, height:.17}));
 const bars = [...document.querySelectorAll(".bars")].map(b => [...b.children]);
 const barsVisible = () => moving && state !== "hidden" && state !== "pill" && state !== "notice";
+let meterKey = null, meterTime = null;
+function resetBars(key = null) {
+  meterKey = key;
+  meterTime = null;
+  if (!I.classList.contains("live")) return;
+  I.classList.remove("live");
+  for (const group of bars) for (const bar of group) bar.style.height = "";
+  for (const m of meters) { m.mean = null; m.spread = 3; m.db = -100; m.height = .17; }
+}
 async function levels() {  // резерв при разрыве EventSource
   if (liveUpdates() && performance.now() - lastLevels < 500 && barsVisible()) {
     return setTimeout(levels, 400);
   }
   let lv = [];
   const seen = barsVisible();
-  const previous = lastLevels;
+  const previous = lastLevels, key = meterKey;
   if (seen) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1000);
@@ -456,23 +462,45 @@ async function levels() {  // резерв при разрыве EventSource
       if (Array.isArray(data)) lv = data;
     } catch {} finally { clearTimeout(timeout); }
   }
-  if (previous === lastLevels) drawLevels(lv);
+  if (seen && barsVisible() && key === meterKey && previous === lastLevels) drawLevels(lv);
   setTimeout(levels, seen ? 66 : 400);
 }
-function drawLevels(lv) {
-  if (lv.length !== 5 && I.classList.contains("live")) {  // звук кончился — столбики снова во власти CSS
-    bars.flat().forEach(b => b.style.transform = ""); shown.fill(0); avg.fill(null);
-  }
-  I.classList.toggle("live", lv.length === 5);
-  if (lv.length === 5) {
-    BAR_ORDER.forEach((band, i) => {
-      const db = Math.max(lv[band], -60);
-      avg[band] = avg[band] === null ? db : avg[band] * .95 + db * .05;  // ~1,3 с памяти
-      const k = db < -50 ? 0 : Math.max(0, Math.min(1, .45 + (db - avg[band]) / 10));
-      shown[i] = Math.max(k, shown[i] * .6);
-      for (const g of bars) g[i].style.transform = `scaleY(${(.18 + .82 * shown[i]).toFixed(3)})`;
-    });
-  }
+function fade(low, high, value) {
+  const t = Math.max(0, Math.min(1, (value - low) / (high - low)));
+  return t * t * (3 - 2 * t);
+}
+function drawLevels(lv, now = performance.now()) {
+  if (!Array.isArray(lv) || lv.length !== 5 || !lv.every(Number.isFinite)) return resetBars(meterKey);
+  const dt = meterTime === null ? 33 : Math.max(1, Math.min(120, now - meterTime));
+  meterTime = now;
+  I.classList.add("live");
+  const loudest = Math.max(...lv);
+  BAR_ORDER.forEach((band, i) => {
+    const m = meters[i], db = lv[band];
+    // Плавно гасим шум и слабые призвуки. Тишина не сдвигает опорный уровень.
+    const presence = fade(-80,-57,db) * fade(-52,-32,db - loudest);
+    let target = .17;
+    if (presence > 0) {
+      const rise = m.mean === null ? 0 : fade(1,12,db - m.db);
+      m.mean ??= db;
+      const delta = db - m.mean;
+      const swing = Math.tanh(delta / (3 + 1.25 * m.spread));
+      target += (peaks[i] - .17) * presence * (.49 + .39 * swing + .11 * rise);
+      m.mean += delta * (1 - Math.exp(-dt / (delta > 0 ? 620 : 1300)));
+      m.spread += (Math.min(12, Math.abs(delta)) - m.spread) * (1 - Math.exp(-dt / 950));
+    }
+    // Удар сразу виден на первом кадре. Спад привязан ко времени, включая резервный опрос.
+    m.db = db;
+    m.height = target >= m.height ? target : target + (m.height - target) * Math.exp(-dt / 95);
+  });
+  // Подчёркиваем перепады между соседями, не меняя сами уровни. У краёв шкалы эффект слабеет.
+  meters.forEach(({height: h}, i) => {
+    const left = meters[i - 1], right = meters[i + 1];
+    const neighbor = !left ? right.height : !right ? left.height : (left.height + right.height) / 2;
+    const accent = (h - .17) * (.97 - h) * Math.tanh((h - neighbor) / .12);
+    const height = (100 * (h + accent)).toFixed(1) + "%";
+    for (const group of bars) group[i].style.height = height;
+  });
 }
 setInterval(() => { if (!liveUpdates()) tick(); }, 300);
 tick(); setInterval(progress, 250); levels();

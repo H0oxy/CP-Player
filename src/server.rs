@@ -203,26 +203,31 @@ fn state_events(
     server: Server,
     widget: bool,
 ) -> impl futures_util::Stream<Item = Result<Event, Infallible>> {
-    use tokio::time::{Instant, sleep, sleep_until};
+    use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
     let rx = server.app.inner.lock().events.state.subscribe();
     let sync = Duration::from_millis(if widget { 600 } else { 1000 });
+    let mut timer = interval(Duration::from_millis(33));
+    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     stream::unfold(
-        (server, rx, Instant::now(), false),
-        move |(server, mut rx, next, meters)| async move {
+        (server, rx, Instant::now(), false, timer),
+        move |(server, mut rx, next, meters, mut timer)| async move {
             tokio::select! {
                 biased;
                 change = rx.changed() => change.ok()?,
                 _ = sleep_until(next) => {},
-                _ = sleep(Duration::from_millis(66)), if meters => {
-                    let values = server.app.inner.lock().levels();
+                _ = timer.tick(), if meters => {
+                    let values = meter_values(&server);
                     let event = Event::default().event("levels").json_data(values).unwrap();
-                    return Some((Ok(event), (server,rx,next,meters)));
+                    return Some((Ok(event), (server,rx,next,meters,timer)));
                 }
             }
             let data = snapshot(&server, widget);
             let meters = widget && data["widget"] != "off" && data["now"]["playing"] == true;
             let event = Event::default().event("state").data(data.to_string());
-            Some((Ok(event), (server, rx, Instant::now() + sync, meters)))
+            Some((
+                Ok(event),
+                (server, rx, Instant::now() + sync, meters, timer),
+            ))
         },
     )
 }
@@ -311,8 +316,14 @@ async fn widget_shown(State(server): State<Server>, Json(data): Json<WidgetShown
     StatusCode::NO_CONTENT
 }
 
+fn meter_values(server: &Server) -> Vec<f32> {
+    // Drop the engine lock before processing the sample window.
+    let meter = server.app.inner.lock().meter();
+    meter.levels()
+}
+
 async fn levels(State(server): State<Server>) -> Json<Vec<f32>> {
-    Json(server.app.inner.lock().levels())
+    Json(meter_values(&server))
 }
 
 async fn history(State(server): State<Server>) -> Json<Value> {

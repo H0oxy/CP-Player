@@ -94,8 +94,17 @@
 ## Second instance must not clear the audio cache
 - Rust uses unique temporary filenames for each session. A second launch cannot clear an active cache.
 
-## Wave: peak-normalized bars sat at the top
-- **Fix:** each band is centered on its own moving average (EMA 0.95 per frame, ~1.3 s): `0.45 + (dB - avg) / 10`, fast attack, release `x 0.6` per frame, below -50 dB -> 0.
+## Widget bars had uneven widths
+- **Symptom** The 0.7.4 compact and expanded widgets showed alternating 3 and 4 pixel bars at 100% display scale.
+- **Cause** A 3.5 px width and 3 px gap placed alternating edges between device pixels.
+- **Fix** Give each bar a fixed 4 px width, 4 px minimum height and 2 px gap. Only its height animates.
+- **Verification** Pixel counts across the center line of both layouts in Edge at 100%, 125%, 150% and 200% were uniformly 4, 5, 6 and 8 pixels respectively.
+
+## Widget bars stayed near full height on loud passages
+- **Symptom** In 0.7.4 the bars often moved together, hit the top after quiet passages and lost detail on softer notes.
+- **Cause** Adding the channels could cancel stereo content. The five Haar bands overlapped, and a fixed 10 dB display range around a moving average clipped large changes. Silence pulled the average down.
+- **Fix in 0.7.5** Measure stereo power in five frequency ranges with a 2,048-sample Hann window. Compute the FFT outside the audio and engine locks. Send levels at about 30 Hz over SSE. Each bar learns its own range, responds immediately to a rising note and falls with a 95 ms time constant. A final display adjustment emphasizes differences between neighbors, tapering near both height limits. Silence and pause settle to dots. Playback samples and output gain are unchanged.
+- **Verification** Tests cover tones in both stereo phases, muted output, isolated drum hits, silence and session changes. [Browser measurements](latency.md#widget-bars-in-075) cover pulse response and the distribution of heights on a music fixture.
 
 ## Widget: no expand after "play now" / playlist play / instant orders
 - **Fix** Each decoder gets its own playback clock and levels. A command increments the generation so an old decoder cannot publish completion or timing for a new entry.

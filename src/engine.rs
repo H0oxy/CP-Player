@@ -954,12 +954,8 @@ impl Engine {
         Some(result)
     }
 
-    pub fn levels(&self) -> Vec<f32> {
-        if self.playback.live() {
-            self.playback.levels()
-        } else {
-            vec![]
-        }
+    pub fn meter(&self) -> Playback {
+        self.playback.clone()
     }
 
     pub fn clip(&self, eid: u64, seek: f64) -> Option<tokio::process::Child> {

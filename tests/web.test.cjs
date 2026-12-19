@@ -31,10 +31,11 @@ function element() {
 async function page(name, data, globals = {}) {
   const ids = {}, timers = new Map(), posts = [];
   const get = id => ids[id] ??= element();
+  const waves = Array.from({length: 2}, () => ({children: Array.from({length: 5}, element)}));
   const context = vm.createContext({
     document: {
       getElementById: get, createElement: element, createElementNS: element,
-      addEventListener() {}, querySelectorAll: () => [], documentElement: element()
+      addEventListener() {}, querySelectorAll: selector => selector === ".bars" ? waves : [], documentElement: element()
     },
     AbortController, performance, location: {hash: ""}, localStorage: {getItem() {}}, innerHeight: 600,
     addEventListener() {}, requestAnimationFrame(fn) { if (name === "widget") fn(); },
@@ -180,6 +181,48 @@ test("video errors fall back to the cover for this session and a stalled level p
   timers.get(1000)();
   await poll;
   assert.ok(timers.has(66));
+});
+
+test("the widget follows real peaks without pinning quiet or loud passages", async () => {
+  const state = {instance: 1, widget: "cover", expand: 8,
+    now: {eid: 1, session: 8, playing: true, elapsed: 0, title: "Test"}};
+  const {run, tick, get} = await page("widget", {"/api/state":state});
+  const draw = run("drawLevels"), bars = run("bars");
+  let time = 0;
+  function sample(db, step = 33) {
+    draw(db, time += step);
+    const values = Array.from(bars[0], b => parseFloat(b.style.height));
+    assert.deepEqual(values, Array.from(bars[1], b => parseFloat(b.style.height)));
+    return values;
+  }
+  const steady = db => Array(5).fill(db);
+  const first = sample(steady(-42));
+  for (const db of [-56, -18, -38]) {
+    for (let i=0; i<90; ++i) {
+      const h = sample(steady(db));
+      assert.ok(Math.max(...h) < 97);
+      if (i===89) assert.ok(h.every(v => v>32 && v<68), h.join(","));
+    }
+  }
+  const quiet = sample(steady(-38));
+  const kick = sample([-8,-38,-38,-38,-38]);
+  assert.ok(kick[2] > 86 && kick[2] > quiet[2]+25);
+  assert.ok(kick[2] - kick[1] > 50 && kick[2] - kick[3] > 50);
+  assert.ok(Math.abs(kick[0]-quiet[0])<1 && Math.abs(kick[4]-quiet[4])<1);
+  const decay = sample(steady(-38));
+  assert.ok(kick[2]>decay[2] && decay[2]>quiet[2]+10);
+  const hat = sample([-38,-38,-38,-38,-9]);
+  assert.ok(hat[4]>70 && hat[4]>hat[0]+25);
+  for(let i=0;i<15;i++) sample(steady(-120));
+  assert.ok(sample(steady(-120)).every(v => v<18));
+  sample(steady(-8));
+  state.now.session++;
+  await tick();
+  assert.ok(!get("island").classList.contains("live"));
+  assert.deepEqual(sample(steady(-42)),first);
+  state.now.playing=false; state.paused=true;
+  await tick();
+  assert.ok(bars.every(group => group.every(bar => bar.style.height==="")));
 });
 
 test("widget shows an order immediately, updates it in place and queues the next one", async () => {

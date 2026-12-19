@@ -19,6 +19,7 @@ const MAX_LAG: usize = RATE / 4;
 const KEEP: usize = RATE / 10;
 const WINDOW: usize = 2048;
 mod devices;
+mod spectrum;
 use devices::Devices;
 
 #[derive(Debug)]
@@ -74,7 +75,7 @@ pub fn filter(gain: f64) -> Option<String> {
 struct Buffers {
     pcm: VecDeque<u8>,
     mirror: Option<VecDeque<[i16; 2]>>,
-    tail: VecDeque<i32>,
+    tail: VecDeque<[i16; 2]>,
     frames: u64,
     stream_required: bool,
     stream_frames: u64,
@@ -127,8 +128,7 @@ impl Buffers {
             if self.tail.len() == WINDOW {
                 self.tail.pop_front();
             }
-            self.tail
-                .push_back(i32::from(frame[0]) + i32::from(frame[1]));
+            self.tail.push_back(frame);
             if let Some(copy) = &mut self.mirror {
                 if copy.len() == MAX_LAG {
                     copy.drain(..MAX_LAG - KEEP);
@@ -237,14 +237,22 @@ impl Playback {
     }
 
     pub fn levels(&self) -> Vec<f32> {
-        let samples = {
+        let mut samples = [[0; 2]; WINDOW];
+        {
             let buf = self.buffers.lock();
-            if buf.tail.len() != WINDOW {
+            if buf.tail.is_empty()
+                || buf
+                    .last_frame
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+            {
                 return vec![];
             }
-            std::array::from_fn(|i| f64::from(buf.tail[i]))
-        };
-        bands(samples)
+            let (a, b) = buf.tail.as_slices();
+            let dst = &mut samples[WINDOW - buf.tail.len()..];
+            dst[..a.len()].copy_from_slice(a);
+            dst[a.len()..].copy_from_slice(b);
+        }
+        spectrum::bands(&samples)
     }
 
     fn render_output(&self, out: &mut [i16], mirror: bool, timestamp: OutputStreamTimestamp) {
@@ -284,26 +292,6 @@ impl Playback {
             self.consumed.notify_one();
         }
     }
-}
-
-// Те же пять полос Хаара и шкала в дБ, на которые настроена анимация OBS.
-fn bands(mut x: [f64; WINDOW]) -> Vec<f32> {
-    let mut energy = [0.0; 9];
-    let mut n = WINDOW;
-    for level in &mut energy[..8] {
-        n /= 2;
-        for i in 0..n {
-            let (a, b) = (x[2 * i], x[2 * i + 1]);
-            *level += ((a - b) / 2.0).powi(2);
-            x[i] = (a + b) / 2.0;
-        }
-        *level /= n as f64;
-    }
-    energy[8] = x[..n].iter().map(|s| (s / 2.0).powi(2)).sum::<f64>() / n as f64;
-    let e = energy;
-    [e[7] + e[8], e[5] + e[6], e[4], e[2] + e[3], e[1]]
-        .map(|v| ((100.0 * (v / 32768.0_f64.powi(2) + 1e-12).log10()).round() / 10.0) as f32)
-        .to_vec()
 }
 
 pub struct Output {
@@ -555,16 +543,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn five_bands_match_original_widget_input_before_volume() {
+    async fn widget_reads_stereo_before_volume_and_discards_old_frames() {
         let (p, mut output) = silent();
         p.volume(0., 0.);
         assert!(p.levels().is_empty());
-        let pcm: Vec<_> = (0..WINDOW * 2)
-            .flat_map(|i| ((((i * 7919) % 65536) as i32 - 32768) as i16).to_le_bytes())
+        let pcm: Vec<_> = (0..WINDOW)
+            .flat_map(|i| {
+                let v = (16384. * (std::f32::consts::TAU * 1000. * i as f32 / RATE as f32).sin())
+                    as i16;
+                [v, -v].into_iter().flat_map(i16::to_le_bytes)
+            })
             .collect();
         output.write(&pcm).await.unwrap();
-        p.buffers.lock().render(&mut [0; WINDOW * 2]);
-        assert_eq!(p.levels(), [-44.4, -27.6, -27.3, -17.1, -3.8]);
+        let mut muted = [0; WINDOW * 2];
+        p.buffers.lock().render(&mut muted);
+        assert!(muted.iter().all(|v| *v == 0));
+        assert!((p.levels()[2] + 9.).abs() < 0.2);
+        output.write(&vec![0; WINDOW * FRAME]).await.unwrap();
+        p.buffers.lock().render(&mut muted[..200]);
+        p.buffers.lock().render(&mut muted[200..]);
+        assert_eq!(p.levels(), [-120.; 5]);
         drop(output);
         assert!(p.levels().is_empty());
     }

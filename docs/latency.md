@@ -1,5 +1,20 @@
 # CP Player local latency measurements
 
+## Widget bars in 0.7.5
+
+The 0.7.4 and 0.7.5 compact widgets ran side by side in headless Edge on Windows. The source was a 44.1 kHz stereo sine at 85 Hz, stepping from 512 to 16,384 peak PCM units for 185 ms every 811 ms, starting at 1 s. Each version's Rust analyzer processed the preceding 2,048 frames at its nominal update interval (66 or 33 ms). The test replayed these precomputed levels on the source timeline through the respective widget JavaScript and CSS.
+
+On each animation frame (about 60 Hz), the test read the rendered height of the center bar using `getBoundingClientRect()`. All 20 pulses crossed 80% of the 20 px bar area in both builds. The median time from pulse onset to this threshold fell from **128.3 to 59.0 ms**. The 95th percentile fell from **159.0 to 75.4 ms**. These times include sampling cadence and CSS interpolation. They exclude analyzer execution time, actual event transport, device latency and OBS capture.
+
+A separate 16 s synthetic stereo track with drums, bass, keys, volume changes and a break ran through both analyzers and widget scripts at 15 and 30 Hz respectively. The table covers all five JavaScript target heights before CSS interpolation in the intervals [0.2, 6) and [8, 15.8) seconds, omitting the intro, break and final fade.
+
+| Metric | 0.7.4 | 0.7.5 |
+| --- | ---: | ---: |
+| Median height | 75.3% | 55.0% |
+| Mean absolute height difference across adjacent pairs, relative to full scale | 15.8% | 27.5% |
+| Share of heights at or above 95% | 37.5% | 0.5% |
+| Share of heights at or below 20% | 4.4% | 1.7% |
+
 ## Track transitions in 0.7.4
 
 Baseline `a7d8379` (0.7.3) and 0.7.4 ran on the same Windows PC in the Cargo test profile with FFmpeg 9.0.2 on PATH. The test recorded callbacks that consumed actual source frames while both volume sliders were zero. Times are milliseconds, nearest rank, ten repetitions per configuration. With ten samples p95 is the slowest run.

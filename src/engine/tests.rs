@@ -222,7 +222,7 @@ fn interrupted_playlist_resumes_and_controls_invalidate_decoder() {
     assert_ne!(old, e.generation);
     assert_eq!(e.elapsed(), 0.);
     assert_eq!(e.snapshot()["now"]["playing"], false);
-    assert!(e.levels().is_empty());
+    assert!(e.meter().levels().is_empty());
     e.finish(true);
     e.take_next();
     assert_eq!(e.snapshot()["now"]["title"], "Song 1");
