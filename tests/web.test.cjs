@@ -181,7 +181,7 @@ test("video errors fall back to the cover for this session and a stalled level p
   const poll = run("levels()");
   timers.get(1000)();
   await poll;
-  assert.ok(timers.has(66));
+  assert.ok(timers.has(33));
 });
 
 test("the two six-bar waves follow bass, melody and cymbals without pinning at the limits", async () => {
@@ -235,8 +235,47 @@ test("the two six-bar waves follow bass, melody and cymbals without pinning at t
   assert.ok(bars.every(group => group.every(bar => bar.style.height==="")));
 });
 
+test("a split attack moves the wave and its light together, then releases and resets", async () => {
+  for (const [band, center, light] of [[0, 2, "bass-light"], [2, 3, "melody-light"]]) {
+    const state = {instance:1, widget:"cover", expand:0,
+      now:{eid:1, session:1, playing:true, elapsed:0, title:"Test"}};
+    const {get, run, tick} = await page("widget", {"/api/state":state});
+    const draw = run("drawLevels"), bars = run("bars");
+    let time = 0;
+    function frame(db, elapsed = 17) {
+      const levels = Array(5).fill(-40);
+      levels[band] = db;
+      draw(levels, time += elapsed);
+      const heights = bars.map(group => parseFloat(group[center].style.height));
+      assert.equal(heights[0], heights[1]);
+      return [heights[0], +get(light).style.opacity];
+    }
+    const start = frame(-40);
+    for (let i=0; i<100; ++i) frame(-40);
+    const quiet = frame(-40);
+    frame(-34, 13);
+    frame(-24, 16);
+    const peak = frame(-10, 18);
+    assert.ok(peak[0] > 80 && peak[1] > .6, peak.join(","));
+    // Saturated bars can take several frames to leave the height cap.
+    for (let i=0; i<4; ++i) frame(-40);
+    const decay = frame(-40);
+    for (let i=0; i<2; ++i) {
+      assert.ok(quiet[i] < decay[i] && decay[i] < peak[i], JSON.stringify({quiet, peak, decay}));
+    }
+    state.now.session++;
+    await tick();
+    assert.equal(+get(light).style.opacity, 0);
+    assert.deepEqual(frame(-40), start);
+    state.now.playing = false;
+    await tick();
+    assert.equal(+get(light).style.opacity, 0);
+    assert.ok(bars.every(group => group.every(bar => bar.style.height === "")));
+  }
+});
+
 test("sustained mids keep the crest through small bass fluctuations but yield to a kick", async () => {
-  for (const step of [33, 66]) {
+  for (const step of [17, 33, 66]) {
     const state = {instance: 1, widget: "cover",
       now: {eid: 1, session: 8, playing: true, elapsed: 0, title: "Test"}};
     const {run, tick} = await page("widget", {"/api/state":state});

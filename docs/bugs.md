@@ -1,5 +1,12 @@
 # Bugs and pitfalls
 
+## Music lights and the melody bar lag behind attacks
+
+- **Symptom** The light could peak well after the bar. Some sharp melody notes took over 150 ms to reach 80% height.
+- **Cause** A rise split between updates could miss the single-frame attack threshold. CSS added separate 65 and 80 ms transitions.
+- **Fix** Send levels every 17 ms, detect rises across updates and give both center bars and the lights the same 18 ms transition. Keep gradual decay.
+- **Verification** The web test covers split attacks, release, pause and session reset in both layouts. See [output and browser measurements](latency.md#widget-synchronization-in-081).
+
 ## First plays have inconsistent volume
 
 - **Symptom** Uncached songs could start much louder or quieter than previously downloaded tracks.

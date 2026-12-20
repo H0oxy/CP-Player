@@ -206,7 +206,8 @@ fn state_events(
     use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
     let rx = server.app.inner.lock().events.state.subscribe();
     let sync = Duration::from_millis(if widget { 600 } else { 1000 });
-    let mut timer = interval(Duration::from_millis(33));
+    // Match a 60 Hz widget without queuing stale samples on a slow client.
+    let mut timer = interval(Duration::from_millis(17));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     stream::unfold(
         (server, rx, Instant::now(), false, timer),

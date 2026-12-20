@@ -1,5 +1,26 @@
 # CP Player local latency measurements
 
+## Widget synchronization in 0.8.1
+
+The player sends the latest stereo spectrum every 17 ms while the OBS widget is active. The fallback poll interval is 33 ms. The two central bars and the lights use 18 ms transitions. The other bars use 40 ms. A fast-falling reference with a 36 ms rise detects attacks spread over several updates. The previous release times and the 2,048-sample analysis window remain unchanged. The audio path has no additional buffering.
+
+The comparison used the default Windows audio device at zero player volume, the production SSE route and a compact widget in headless Edge at 60 Hz with the Currents album cover. Test-only instrumentation logged the source frame number, callback time and CPAL playback offset for each block. The median offset was 33.4 ms. Loopback clock samples aligned the browser and Rust clocks at the start and end. Each animation frame recorded rendered heights and computed light opacity. All times below are relative to the estimated output time of the source sample. Negative values mean an early visual response.
+
+Two runs per version each contained sixteen 85 Hz and sixteen 1 kHz pulses on a continuous two-tone stereo signal at 44.1 kHz. Each pulse raised one component from 448 to 14,336 peak PCM units for 185 ms every 811 ms. Search for the first threshold crossing from 80 ms before to 350 ms after each onset. Medians and nearest-rank p95 values count detected pulses only.
+
+| Threshold | 0.8.0 median | 0.8.1 median | 0.8.0 p95 | 0.8.1 p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Bass bar at 80% height | 21.8 ms | 15.4 ms | 189.4 ms | 26.8 ms |
+| Melody bar at 80% height | 100.5 ms | 7.1 ms | 181.3 ms | 18.7 ms |
+| Bass light at 60% opacity | 57.5 ms | 7.9 ms | 78.7 ms | 24.6 ms |
+| Melody light at 60% opacity | 108.8 ms | 7.1 ms | 181.3 ms | 18.7 ms |
+
+The old bass bar missed two of 32 crossings. All four signals reached their thresholds on every pulse in 0.8.1. The earliest new crossing was 9.4 ms before the estimated output time. Individual timings depend on sample and display phase.
+
+One run per version continued with the same 16-second synthetic stereo music fixture used in the earlier tests. Select 125 ms grid points with a rise of at least 8 dB between adjacent 20 ms RMS windows and a final level above −42 dBFS. Of 23 candidates, 15 had at least ten percentage points of bass bar and light movement in both versions. Median time to half the local rise fell from 20.0 to 8.4 ms for the bar and 37.5 to 8.4 ms for the light. The slowest bar response in this smaller set increased from 36.8 to 66.4 ms. A local rise spans the minimum from −75 to −10 ms and the maximum from 0 to 125 ms.
+
+This measures a browser frame against the output device clock. It excludes acoustic delay, physical display scanout, a separate virtual cable and any additional buffering or offsets in OBS.
+
 ## Playback and first-play loudness in 0.8.0
 
 The player prepares three to five upcoming entries (default five) with at most two background downloads. A priority order promotes matching preparation and suspends unrelated preloads until audio is ready. The current playlist keeps playing during that wait. A loopback test checked the first five entries and excluded the sixth.

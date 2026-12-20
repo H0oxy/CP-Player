@@ -26,7 +26,7 @@
   .surface{position:absolute;inset:0;border-radius:inherit;overflow:hidden;background:#000}
 
   /* Узкая кайма остаётся внутри отступов источника OBS. Свет лежит за текстом и видео. */
-  .light{position:absolute;inset:0;border-radius:inherit;opacity:0;pointer-events:none;transition:opacity 65ms linear}
+  .light{position:absolute;inset:0;border-radius:inherit;opacity:0;pointer-events:none;transition:opacity 18ms linear}
   #halo{box-shadow:0 0 2px 1px rgba(var(--rgb),.65),0 0 8px 1px rgba(var(--rgb),.65)}
   #bass-light{background:radial-gradient(ellipse 35% 125% at 7% 94%,rgba(var(--light-rgb),.62),transparent 90%)}
   #melody-light{background:radial-gradient(ellipse 34% 125% at 100% 52%,rgba(var(--light-rgb),.5),transparent 90%)}
@@ -127,8 +127,9 @@
     background-image:linear-gradient(var(--wave-top,#f0cbff),transparent 85%);
     background-size:100% 32px;background-position:center;
     transition:height 115ms ease-out,background-color .45s}
-  .live:not(.still) .bars i{transition:height 80ms cubic-bezier(.2,.6,.35,1),background-color .45s}
-  .live:not(.still) .bars i:nth-child(3){transition-duration:20ms,.45s}
+  .live:not(.still) .bars i{transition:height 40ms cubic-bezier(.2,.6,.35,1),background-color .45s}
+  /* Удар и вспышка должны появиться в одном кадре. Спад сглаживает drawLevels. */
+  .live:not(.still) .bars i:is(:nth-child(3),:nth-child(4)){transition-duration:18ms,.45s}
   .expanded .bars{height:40px;align-self:flex-start}
   .expanded .bars i{background-size:100% 40px}
   @media (prefers-reduced-motion:reduce){
@@ -549,7 +550,7 @@ function pulseLights(values, loudest) {
   melodyLight.style.opacity = melody.toFixed(2);
   halo.style.opacity = Math.max(bass, .8 * melody).toFixed(2);
 }
-const meters = Array.from({length:5}, () => ({mean:null, spread:3, db:-100, value:0}));
+const meters = Array.from({length:5}, () => ({mean:null, spread:3, db:-100, base:null, value:0}));
 const bars = [...document.querySelectorAll(".bars")].map(b => [...b.children]);
 const barsVisible = () => moving && state !== "hidden" && state !== "pill" && state !== "notice";
 let meterKey = null, meterTime = null, midFocus = 0;
@@ -561,7 +562,7 @@ function resetBars(key = null) {
   if (!I.classList.contains("live")) return;
   I.classList.remove("live");
   for (const group of bars) for (const bar of group) bar.style.height = "";
-  for (const m of meters) { m.mean = null; m.spread = 3; m.db = -100; m.value = 0; }
+  for (const m of meters) { m.mean = null; m.spread = 3; m.db = -100; m.base = null; m.value = 0; }
 }
 async function levels() {  // резерв при разрыве EventSource
   if (liveUpdates() && performance.now() - lastLevels < 500 && barsVisible()) {
@@ -579,7 +580,7 @@ async function levels() {  // резерв при разрыве EventSource
     } catch {} finally { clearTimeout(timeout); }
   }
   if (seen && barsVisible() && key === meterKey && previous === lastLevels) drawLevels(lv);
-  setTimeout(levels, seen ? 66 : 400);
+  setTimeout(levels, seen ? 33 : 400);
 }
 function fade(low, high, value) {
   const t = Math.max(0, Math.min(1, (value - low) / (high - low)));
@@ -622,12 +623,21 @@ function drawLevels(lv, now = performance.now()) {
       m.mean += delta * (1 - Math.exp(-dt / (delta > 0 ? 620 : 1300)));
       m.spread += (Math.min(12, Math.abs(delta)) - m.spread) * (1 - Math.exp(-dt / 950));
     }
-    // Ускоряем только фронт удара. Между ударами волна плавно опадает.
-    const attack = i === 0 ? 200 - 180 * fade(5, 16, db - m.db)
-      : 200 - 170 * fade(18, 30, db - m.db) * fade(-20, -5, db - loudest);
+    // Фронт ноты может прийти за несколько кадров. Опорный уровень
+    // сразу следует за спадом и догоняет нарастание за несколько десятков мс.
+    m.base ??= db;
+    const jump = db - m.base;
+    m.base += jump * (jump < 0 ? 1 : 1 - Math.exp(-dt / 36));
+    const hit = i === 0 ? fade(7, 17, jump)
+      : fade(13, 20, jump) * fade(-17, -3, db - loudest);
+    // На плотной записи удары заметно тише. Подчёркиваем только ведущую полосу.
+    const beat = i === 0 || i === 2 ? fade(2.5, 7, jump) * fade(-9, -1, db - loudest) : 0;
+    const attack = Math.min(200 / (1 + 2 * beat), 200 - (i < 3 ? 190 : 170) * hit);
     m.db = db;
     const release = loudest <= -80 ? 75 : i >= 3 ? 180 : 320;
-    m.value += (target - m.value) * (1 - Math.exp(-dt / (target > m.value ? attack : release)));
+    const rate = 1 - Math.exp(-dt / (target > m.value ? attack : release));
+    const step = (target - m.value) * Math.min(.8, rate);
+    m.value += step;
     return m.value;
   });
   pulseLights(values, loudest);
