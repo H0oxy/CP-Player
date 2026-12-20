@@ -1,0 +1,132 @@
+use super::*;
+use crate::{App, vault};
+use axum::{Form, Json, Router, routing::post};
+use std::collections::HashMap;
+
+#[tokio::test]
+async fn public_login_and_rotating_credentials_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let hub = &app.donations;
+    let link = &hub.links["donatex"];
+    app.inner.lock().s["port"] = json!(6117);
+    let public_id = "player-demo_123";
+    let url = hub.dx.lock().authorize(public_id, 6117).unwrap();
+    let args: HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(url.host_str(), Some("donatex.gg"));
+    assert_eq!(url.path(), "/api/connect/authorize");
+    assert_eq!(
+        args["redirect_uri"],
+        "http://127.0.0.1:6117/donations/donatex"
+    );
+    assert_eq!(hub.summary()["donatex_redirect"], args["redirect_uri"]);
+    assert_eq!(args["code_challenge_method"], "S256");
+    assert_eq!(args["response_type"], "code");
+    assert_eq!(args["scope"], "openid offline_access donations.subscribe");
+    assert!(!args.contains_key("code_verifier") && !args.contains_key("client_secret"));
+    let expected = args["code_challenge"].clone();
+    let token_handler = move |Form(form): Form<HashMap<String, String>>| {
+        let expected = expected.clone();
+        async move {
+            assert_eq!(form["client_id"], public_id);
+            assert!(!form.contains_key("client_secret"));
+            let step = match form["grant_type"].as_str() {
+                "authorization_code" => {
+                    assert_eq!(
+                        form["redirect_uri"],
+                        "http://127.0.0.1:6117/donations/donatex"
+                    );
+                    assert_eq!(form["code"], "one-use-code");
+                    let hash = digest(&SHA256, form["code_verifier"].as_bytes());
+                    assert_eq!(expected, URL_SAFE_NO_PAD.encode(hash));
+                    1
+                }
+                "refresh_token" => {
+                    assert_eq!(form["refresh_token"], "refresh-1");
+                    2
+                }
+                _ => panic!("unexpected grant"),
+            };
+            Json(json!({
+                "access_token": format!("access-{step}"),
+                "refresh_token": format!("refresh-{step}"),
+                "expires_in": 3600, "scope": SCOPE, "token_type": "Bearer"
+            }))
+        }
+    };
+    let routes = Router::new().route("/token", post(token_handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let data = json!({"state":args["state"],"code":"one-use-code"});
+    assert!(
+        complete(
+            &hub.dx,
+            link,
+            &json!({"state":"wrong","code":"a"}),
+            &endpoint
+        )
+        .await
+        .is_err()
+    );
+    complete(&hub.dx, link, &data, &endpoint).await.unwrap();
+    assert!(complete(&hub.dx, link, &data, &endpoint).await.is_err());
+    assert_eq!(link.key.borrow().as_deref(), Some("access-1"));
+    assert!(!rotate(&hub.dx, link, "access-1", &endpoint).await.unwrap());
+    hub.dx.lock().grant.as_mut().unwrap().expires_at = now() + 5;
+    assert!(rotate(&hub.dx, link, "access-1", &endpoint).await.unwrap());
+    let stored = vault::read(&link.path).unwrap().unwrap();
+    assert_eq!(stored["access_token"], "access-2");
+    assert_eq!(stored["refresh_token"], "refresh-2");
+    assert!(!hub.summary().to_string().contains("access-2"));
+    assert!(!hub.summary().to_string().contains("refresh-2"));
+    let (restart, _) = App::new(dir.path());
+    assert_eq!(
+        restart.donations.links["donatex"].key.borrow().as_deref(),
+        Some("access-2")
+    );
+    task.abort();
+}
+
+#[test]
+fn old_logins_and_late_replies_cannot_replace_the_selected_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let hub = &app.donations;
+    let link = &hub.links["donatex"];
+    let mut session = hub.dx.lock();
+    assert!(session.authorize("invalid client", 8735).is_err());
+    session.authorize("client", 8735).unwrap();
+    let prior = json!(session.login.as_ref().unwrap().state);
+    session.authorize("other", 8735).unwrap();
+    assert!(session.take_login(&prior).is_err());
+    let state = json!(session.login.as_ref().unwrap().state);
+    session.login.as_mut().unwrap().started -= Duration::from_secs(605);
+    assert!(session.take_login(&state).is_err());
+    let generation = session.generation;
+    drop(session);
+    hub.configure(&json!({"provider":"donatex","action":"connect","token":"old-external-key"}))
+        .unwrap();
+    let late = Grant {
+        access_token: "late".into(),
+        client_id: "client".into(),
+        refresh_token: "other".into(),
+        expires_at: now() + 3600,
+    };
+    assert!(hub.dx.lock().save(link, generation, late).is_err());
+    let (restart, _) = App::new(dir.path());
+    assert_eq!(
+        restart.donations.links["donatex"].key.borrow().as_deref(),
+        Some("old-external-key")
+    );
+    hub.configure(&json!({"provider":"donatex","action":"disconnect"}))
+        .unwrap();
+    assert!(vault::read(&link.path).unwrap().is_none());
+    assert!(link.key.borrow().is_none());
+    // An in-flight refresh can fail after disconnect. Only a vault error is
+    // actionable when the user has no saved login.
+    *link.status.lock() = "renew";
+    assert_eq!(hub.summary()["sources"]["donatex"]["status"], "off");
+    *link.status.lock() = "vault";
+    assert_eq!(hub.summary()["sources"]["donatex"]["status"], "vault");
+}

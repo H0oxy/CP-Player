@@ -369,9 +369,16 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .setup-notice p{font-size:13px;line-height:1.35;color:#cdc6de;margin:3px 0 0}
 .setup-notice button{min-height:33px;padding:0 12px;font:600 13px var(--ui);border-radius:18px;background:var(--lilac);color:#211736}
 .setup-notice button:hover{background:#d6c5ff}
-.setup-notice.ready{padding-block:11px;background:#1a2b26;box-shadow:none}
-.setup-notice.ready>svg,.setup-notice.ready b{color:#7ee0b6}
-.setup-notice.ready p{color:#b6cec4}
+.bridge-ok{display:inline-flex;align-items:center;gap:4px;padding:4px 9px 4px 7px;border-radius:20px;white-space:nowrap;
+ font:550 12px/1.2 var(--ui);letter-spacing:0;background:#70e1ac18;color:#7ee0b6}
+.bridge-ok svg{width:14px;height:14px;stroke-width:2.4}
+@media(max-width:335px){
+ .bridge-ok{padding:4px 6px;gap:2px;font-size:11px}
+ .pref-head:has(.bridge-ok) .icon{width:30px}
+}
+@media(max-width:292px){
+ .bridge-ok{padding:4px;font-size:0;gap:0}
+}
 .pref-open,.service{display:flex;align-items:center;gap:10px;font-weight:510}
 .pref-open{width:100%;text-align:left;justify-content:flex-start;min-height:50px}
 .pref-open:hover{color:var(--lilac)}
@@ -409,6 +416,12 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 #feed-list .gbtn{margin-top:12px}
 #feed-list a{color:var(--lilac);text-decoration:underline}
 #feed-list input{font-size:14px}
+#feed-list .url{align-items:center;gap:6px}
+#feed-list .url .mono{font-size:13px;user-select:all;min-width:0}
+#feed-list .auth-caption{display:block;color:var(--text);font-size:13px;margin:12px 0 6px;font-weight:550}
+#feed-list .auth-alt{width:100%;margin-top:7px;min-height:32px;font-size:13px;color:var(--lilac)}
+#feed-list .hint b{font-weight:550;color:var(--text)}
+#feed-list .auth-instructions{margin-bottom:13px}
 #feed-tip{margin:0 4px 14px}
 .pref-open svg:last-child{width:16px;height:16px;color:var(--mute)}
 .pref-open small{margin-left:auto;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:36%;color:var(--mute)}
@@ -915,7 +928,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <fieldset id="s-fields" disabled>
     <div class="pref-stack">
       <section>
-        <h2 class="pref-head" style="--badge:#da435d"><svg aria-hidden="true"><use href="#i-phones"/></svg>Звук</h2>
+        <h2 class="pref-head" style="--badge:#da435d"><svg aria-hidden="true"><use href="#i-phones"/></svg>Звук<span class="bridge-ok hidden" id="audio-ready" role="status"><svg aria-hidden="true"><use href="#i-check"/></svg>Подключён</span></h2>
         <div class="setup-notice" id="audio-notice">
           <svg aria-hidden="true"><use href="#i-live"/></svg>
           <div><b id="audio-title">Автонастройка звука</b><p id="audio-state" role="status"></p></div>
@@ -928,7 +941,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
         <p class="pref-hint">Новые выходы заработают со следующего трека.</p>
       </section>
       <section id="look-heading">
-        <h2 class="pref-head"><svg aria-hidden="true"><use href="#i-island"/></svg>Виджет OBS<button id="s-designs" class="icon discrete" aria-controls="widget-gallery" aria-expanded="false" title="Выбрать дизайн виджета" aria-label="Выбрать дизайн виджета"><svg aria-hidden="true"><use href="#i-designs"/></svg></button></h2>
+        <h2 class="pref-head"><svg aria-hidden="true"><use href="#i-island"/></svg>Виджет OBS<span class="bridge-ok hidden" id="widget-ready" role="status"><svg aria-hidden="true"><use href="#i-check"/></svg>Подключён</span><button id="s-designs" class="icon discrete" aria-controls="widget-gallery" aria-expanded="false" title="Выбрать дизайн виджета" aria-label="Выбрать дизайн виджета"><svg aria-hidden="true"><use href="#i-designs"/></svg></button></h2>
         <div class="setup-notice" id="widget-notice">
           <svg aria-hidden="true"><use href="#i-island"/></svg>
           <div><b id="bridge-title">Автонастройка виджета</b><p id="bridge-state" role="status"></p></div>
@@ -2830,42 +2843,77 @@ for(const id of ["sample-code","sample-value","sample-text"]) $(id).oninput=()=>
 
 const providers=[
   ["donationalerts","DonationAlerts","#ff9855","Создайте приложение в DonationAlerts. Скопируйте адрес возврата ниже в Redirect URI и введите только Client ID. Подтвердите доступ в браузере.","https://www.donationalerts.com/application/clients"],
-  ["donatex","DonateX","#9f8bff","В кабинете откройте «Настройки → API и доступ». External token даёт полный доступ. Плеер использует его только для чтения новых донатов.","https://donatex.gg/api-docs/authentication"],
+  ["donatex","DonateX","#9f8bff","Создайте публичное приложение в DonateX.","https://donatex.gg/streamer/settings#oauth-apps"],
   ["donatty","Donatty","#78dcbd","Выпустите секретный ключ для чтения донатов и потока событий. Донаты из DonationAlerts повторно не обрабатываются.","https://developers.donatty.com/tokens/secret-key/"],
   ["local","Другой сервис","#9abbfc","Для бота на этом компьютере. Задайте один и тот же случайный ключ от 32 символов здесь и в боте. Формат запроса есть в гайде."]
 ];
 const providerFields=new Map();
 for (const [provider,name,color,help,url] of providers){
-  const da=provider==="donationalerts", local=provider==="local";
+  const da=provider==="donationalerts", dx=provider==="donatex", local=provider==="local";
+  let oauth=da||dx;
   const status=h("small",{text:"Не подключено"});
   const result=h("p",{class:"hint",role:"status"});
-  const field=h("input",{type:"password",autocomplete:"new-password",maxlength:2400,spellcheck:"false",
-    placeholder:da?"Client ID":local?"Ключ бота":provider==="donatex"?"External token":"Секретный ключ","aria-label":name+" · ключ"});
+  const field=h("input",{id:"feed-key-"+provider,type:"password",autocomplete:"new-password",maxlength:2400,spellcheck:"false"});
+  const label=h("label",{class:"auth-caption",for:field.id});
   const address=h("span",{class:"mono"});
-  const copy=h("button",{class:"mini","aria-label":"Скопировать адрес",onclick:async()=>{
+  const copy=h("button",{class:"mini",title:"Скопировать адрес","aria-label":"Скопировать адрес",onclick:async()=>{
+    if(!address.textContent)return;
     try {await navigator.clipboard.writeText(address.textContent);result.textContent="Адрес скопирован";}
     catch {result.textContent="Скопируйте выделенный адрес"; const r=document.createRange();r.selectNodeContents(address);getSelection().removeAllRanges();getSelection().addRange(r);}
   }},icon("copy"));
-  const connect=h("button",{class:"pbtn",text:da?"Войти в DonationAlerts":"Подключить"});
+  const connect=h("button",{class:"pbtn"});
   const disconnect=h("button",{class:"gbtn hidden",text:"Отключить и удалить ключ"});
-  const form=h("div",{},h("p",{class:"hint"},help," ",url?h("a",{href:url,target:"_blank",rel:"noreferrer",text:da?"Приложения":"Инструкция"}):null),
-    da||local?h("div",{class:"url"},address,copy):null,field,connect);
+  const instructions=h("div",{class:"auth-instructions"},
+    dx?h("p",{class:"hint"},h("a",{href:url,target:"_blank",rel:"noreferrer",text:"Создайте приложение в DonateX"})," и выберите ",h("b",{text:"«Публичное (PKCE)»"}),". Разрешите только ",h("b",{text:"«Оповещения и вебхуки»"}),".")
+      :h("p",{class:"hint"},help," ",url?h("a",{href:url,target:"_blank",rel:"noreferrer",text:da?"Приложения":"Инструкция"}):null),
+    oauth?h("span",{class:"auth-caption",text:"Адрес возврата (Redirect URI)"}):null,
+    oauth||local?h("div",{class:"url"},address,copy):null,
+    dx?h("p",{class:"hint",text:"Скопируйте адрес в DonateX, нажмите «Создать» и вставьте полученный Client ID ниже."}):null);
+  const external=dx?h("p",{class:"hint hidden",text:"Личный токен из раздела «Настройки → API и доступ» даёт полный доступ. Адрес возврата для него не нужен."}):null;
+  const alternate=dx?h("button",{class:"auth-alt"}):null;
+  const form=h("div",{},instructions,external,label,field,connect,alternate);
+  function showMethod(){
+    const caption=oauth?"Client ID":local?"Ключ бота":dx?"External token":"Секретный ключ";
+    label.textContent=caption;
+    field.placeholder="Вставьте "+caption;
+    field.setAttribute("aria-label",name+" · "+caption);
+    connect.textContent=oauth?"Войти в "+name:"Подключить";
+    if(dx){
+      alternate.textContent=oauth?"У меня есть External token":"Войти через OAuth";
+      instructions.classList.toggle("hidden",!oauth);
+      external.classList.toggle("hidden",oauth);
+    }
+  }
+  showMethod();
+  if(dx)alternate.onclick=()=>{
+    oauth=!oauth;
+    field.value="";
+    result.textContent="";
+    showMethod();
+  };
   const section=h("details",{},h("summary",{},name,status,icon("right")),form,disconnect,result);
   section.style.setProperty("--service",color);
   $("feed-list").append(section);
-  const controls={status,field,form,address,result,disconnect};
+  const controls={status,field,form,address,result,disconnect,connect,alternate,copy};
   providerFields.set(provider,controls);
   const send=async action=>{
     if (settingsInstance==null || settingsInstance!==S?.instance || connect.disabled) return;
-    connect.disabled=disconnect.disabled=true;
     const value=field.value.trim();
+    if(action!=="disconnect" && !value){
+      result.textContent=field.placeholder;
+      return field.focus();
+    }
+    connect.disabled=disconnect.disabled=true;
+    if(alternate)alternate.disabled=true;
     field.value="";
-    const r=await post("/api/donations",{instance:settingsInstance,action,provider,...(action==="disconnect"?{}:da?{client_id:value}:{token:value})});
+    const r=await post("/api/donations",{instance:settingsInstance,action,provider,...(action==="disconnect"?{}:oauth?{client_id:value}:{token:value})});
     connect.disabled=disconnect.disabled=false;
+    if(alternate)alternate.disabled=false;
     result.textContent=r.ok?(action==="oauth"?"Подтвердите доступ в браузере.":""):r.error;
+    if(dx && action==="disconnect" && r.ok){oauth=true;showMethod();}
     await refreshFeeds();
   };
-  connect.onclick=()=>send(da?"oauth":"connect");
+  connect.onclick=()=>send(oauth?"oauth":"connect");
   disconnect.onclick=()=>send("disconnect");
   section.ontoggle=()=>{if(!section.open)field.value="";};
 }
@@ -2880,7 +2928,7 @@ async function refreshFeeds(){
   try {data=await read("/api/donations");} catch {}
   if(seq!==feedRequest || !sheet.open)return;
   if (!data?.sources || data.instance!==settingsInstance) return text("feed-last","Не удалось проверить подключение");
-  const labels={paused:"Приём выключен",waiting:"Ключ сохранён",online:"Подключено",connecting:"Подключаю…",off:"Не подключено",retry:"Повторяю…",vault:"Проверьте доступ"};
+  const labels={renew:"Нужен вход",paused:"Приём выключен",waiting:"Ключ сохранён",online:"Подключено",connecting:"Подключаю…",off:"Не подключено",retry:"Повторяю…",vault:"Проверьте доступ"};
   for(const [name,controls] of providerFields){
     const src=data.sources[name];
     if(!src) continue;
@@ -2890,8 +2938,9 @@ async function refreshFeeds(){
     form.classList.toggle("hidden",src.saved);
     disconnect.classList.toggle("hidden",!src.saved);
     if(name==="donationalerts")address.textContent=data.redirect;
+    if(name==="donatex" && address.textContent!==data.donatex_redirect)address.textContent=data.donatex_redirect||"";
     if(name==="local")address.textContent=data.endpoint;
-    if(src.saved)result.textContent=src.status==="retry"?"Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически.":"";
+    if(src.saved)result.textContent=src.status==="renew"?"Не удалось обновить доступ DonateX. Проверьте сеть. Если ошибка повторится, отключите сервис и войдите заново.":src.status==="retry"?"Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически.":"";
   }
   text("feed-last",data.last||"");
 }
@@ -2968,14 +3017,18 @@ function updateBridge(s) {
   const missing=b.api && s.obs_status==="missing";
   $("bridge-install").classList.toggle("hidden",!!b.online && !missing);
   text("bridge-install",missing?"Добавить виджет":b.installed?"Проверить":"Подключить");
-  const ready=b.online && b.api && b.shader && b.glass && (s.widget_theme!=="glass" || b.drawing);
-  $("widget-notice").classList.toggle("ready",!!ready);
-  text("bridge-title",ready?"Виджет подключён":b.online?"Виджет в OBS":"Автонастройка виджета");
+  const ready=b.online && b.api && b.shader && b.glass && !missing && (s.widget_theme!=="glass" || b.drawing);
+  $("widget-notice").classList.toggle("hidden",!!ready);
+  $("widget-ready").classList.toggle("hidden",!ready);
+  $("widget-ready").title=$("bridge-state").textContent;
+  text("bridge-title",b.online?"Виджет в OBS":"Автонастройка виджета");
   $("obs-setup").classList.toggle("hidden",!!b.installed);
   const active=b.audio && b.receiving;
-  $("audio-notice").classList.toggle("ready",!!active);
-  text("audio-title",active?"Звук подключён":b.audio?"Проверьте звук в OBS":"Автонастройка звука");
-  text("audio-state",active?"В микшере OBS — «CP Player · Музыка».":b.audio
+  $("audio-notice").classList.toggle("hidden",!!active);
+  $("audio-ready").classList.toggle("hidden",!active);
+  $("audio-ready").title="В микшере OBS — «CP Player · Музыка».";
+  text("audio-title",b.audio?"Проверьте звук в OBS":"Автонастройка звука");
+  text("audio-state",b.audio
     ? "Нет связи с источником музыки в активной сцене."
     : "Bridge добавит музыку в микшер OBS с отдельной громкостью.");
   text("bridge-audio",b.audio?"Проверить":"Настроить");
@@ -3048,7 +3101,6 @@ $("bridge-install").onclick=()=>bridgePrompt("canvas");
 $("bridge-audio").onclick=()=>bridgePrompt("audio");
 
 function obsStatus(status) {
-  $("obs-link").classList.toggle("hidden",!$("s-obs-canvas").checked);
   const label={
     offline:"Нет связи с OBS. Проверьте сервер и порт. Повторим автоматически.",
     password:"OBS запрашивает пароль сервера. Вставьте его ниже.",
@@ -3062,6 +3114,8 @@ function obsStatus(status) {
   }[status] || "Подключаюсь к OBS…";
   text("obs-state",S?.bridge?.installed && status==="offline" ? "Жду подключения Bridge…" : label);
   $("obs-state").classList.toggle("ready",status==="ready");
+  $("obs-link").classList.toggle("hidden",!$("s-obs-canvas").checked ||
+    (status==="ready" && S?.bridge?.installed && !$("widget-ready").classList.contains("hidden")));
   const setup=$("obs-setup");
   if (status && status!==setup.dataset.status) {
     if (status==="ready") setup.open=false;

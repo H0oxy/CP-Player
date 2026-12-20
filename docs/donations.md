@@ -32,12 +32,20 @@ accepting requests.
   callback clears the fragment before posting the token locally. The server
   checks a single-use random state valid for ten minutes. The player obtains
   the user's socket token and signs the private donation channel.
-- [DonateX](https://donatex.gg/api-docs/realtime) uses the channel owner's
-  personal [external token](https://donatex.gg/api-docs/authentication).
-  This is a full-access credential. The only network operation is a SignalR
-  subscription with the online-status side effect disabled. Music links
-  can come from the dedicated field. Test events, reruns and unsafe events
-  are excluded.
+- [DonateX](https://donatex.gg/api-docs/authentication) defaults to a public
+  OAuth client using the authorization code grant and PKCE with S256.
+  Register the exact return address shown in the player, normally
+  `http://127.0.0.1:8735/donations/donatex`. Select **Публичное (PKCE)**
+  and **Оповещения и вебхуки**. Paste only the Client ID. The player requests
+  `openid offline_access donations.subscribe` for the
+  [live subscription](https://donatex.gg/api-docs/realtime).
+  It checks the single-use state, exchanges the code on the backend, and
+  stores the access and refresh tokens in Windows Credential Manager.
+  Before reconnecting with an expiring access token, the player rotates
+  both tokens. A personal external token remains an alternative with full
+  account access. The subscription does not change public online status.
+  Music links can come from the dedicated field. Test events, reruns and
+  unsafe events are excluded.
 - [Donatty](https://developers.donatty.com/realtime/) uses a scoped secret key
   for a Centrifugo HTTP stream. Only native payments are handled. This avoids
   importing a linked DonationAlerts feed twice. Pending moderation is held
@@ -90,4 +98,6 @@ The local test suite exercises provider-shaped messages, moderation decisions,
 duplicate delivery after restart, boundaries, disabled services, wrong bot
 credentials, stale callbacks, autosave, queue priority, widget privacy and
 history. A cached track fixture exercises the complete local submission path.
-Provider authorization and real payments require an account owner.
+A loopback token server checks the DonateX redirect, PKCE verifier,
+refresh rotation and restart. Stale or repeated callbacks cannot restore a
+disconnected account. Live provider sign-in and payments require an account owner.

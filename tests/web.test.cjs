@@ -1471,6 +1471,71 @@ test("donation settings autosave valid currency rows and allow a blank prefix wi
   assert.ok(!JSON.stringify(posts).includes("fake-key"));
 });
 
+test("healthy OBS connections use header badges and recover their setup prompts when offline", async()=>{
+  const {get,run}=await page("panel",{"/api/state":{instance:5,rev:0,queue:[],notices:[]}});
+  const hidden=id=>get(id).classList.contains("hidden");
+  run('updateBridge({bridge:{online:true,api:true,shader:true,glass:true,audio:true,receiving:true}})');
+  for(const name of ["audio","widget"]){
+    assert.ok(hidden(name+"-notice"));
+    assert.ok(!hidden(name+"-ready"));
+  }
+  run('updateBridge({obs_status:"missing",bridge:{online:true,api:true,audio:true,receiving:false}})');
+  for(const name of ["audio","widget"]){
+    assert.ok(!hidden(name+"-notice"));
+    assert.ok(hidden(name+"-ready"));
+  }
+  assert.equal(get("bridge-install").textContent,"Добавить виджет");
+  assert.equal(get("bridge-audio").textContent,"Проверить");
+});
+
+test("DonateX shows the player's own callback and keeps OAuth and personal keys separate", async()=>{
+  const url="http://127.0.0.1:6166/donations/donatex";
+  const {run,get,posts}=await page("panel",{
+    "/api/state":{instance:8,rev:0,queue:[],notices:[]},
+    "/api/settings":{instance:8,music_sites:[],devices:[],donation_rules:{
+      enabled:false,priority:true,mode:"link",command:"",ranges:[{currency:"RUB",min:"1",max:""}]}},
+    "/api/donations":{instance:8,ok:true,donatex_redirect:url,sources:{donatex:{status:"off",saved:false}}}
+  });
+  await run("loadSettings()");
+  get("open-donations").onclick();get("feed-tab").onclick();
+  await run("refreshFeeds()");
+  const dx=run("providerFields.get('donatex')");
+  assert.equal(dx.address.textContent,url);
+  assert.equal(dx.connect.textContent,"Войти в DonateX");
+  dx.field.value="client-123";
+  await dx.connect.onclick();
+  assert.deepEqual(posts.at(-1),{instance:8,action:"oauth",provider:"donatex",client_id:"client-123"});
+  dx.alternate.onclick();
+  assert.equal(dx.field.value,"");
+  dx.field.value="mock-personal-key";
+  await dx.connect.onclick();
+  assert.deepEqual(posts.at(-1),{instance:8,action:"connect",provider:"donatex",token:"mock-personal-key"});
+  assert.equal(dx.field.value,"");
+});
+
+test("dedicated login callback clears the URL and sends only the correct provider's parameters",async()=>{
+  const html=readFileSync(join(__dirname,"../web/donation-auth.html"),"utf8");
+  const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  for(const [pathname,expected] of [
+    ["/donations/donatex",{provider:"donatex",action:"callback",state:"a",code:"one-time-code"}],
+    ["/donations/auth",{provider:"donationalerts",action:"callback",state:"b",token:"access"}]
+  ]){
+    const sequence=[],status=element();
+    await vm.runInNewContext(script,{
+      document:{querySelector:()=>status},URLSearchParams,
+      location:{pathname,search:"?state=a&code=one-time-code",hash:"#access_token=access&state=b"},
+      history:{replaceState:(state,title,path)=>sequence.push(path)},
+      fetch:async(path,opts)=>{
+        assert.equal(path,"/api/donations");
+        sequence.push(JSON.parse(opts.body));
+        return {json:async()=>({ok:true})};
+      }
+    });
+    assert.deepEqual(sequence,[pathname,expected]);
+    assert.match(status.textContent,/Доступ получен/);
+  }
+});
+
 test("stream selector confirms Bridge and leaves both Windows device selectors available",async()=>{
   const state={instance:5,widget:"mini",queue:[],notices:[],bridge:{installed:true,online:true,api:true}};
   const prefs={instance:5,device_self:"Phones",device_stream:"Speakers",devices:["Phones","Speakers"],music_sites:[]};

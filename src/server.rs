@@ -224,6 +224,10 @@ pub fn router(app: App) -> Router {
             "/donations/auth",
             get(async || Html(include_str!("../web/donation-auth.html"))),
         )
+        .route(
+            "/donations/donatex",
+            get(async || Html(include_str!("../web/donation-auth.html"))),
+        )
         .route("/api/history", get(history))
         .route("/api/settings", get(get_settings).post(post_settings))
         .route("/api/cmd", post(command))
@@ -538,7 +542,9 @@ async fn donation_setup(State(server): State<Server>, Json(d): Json<Value>) -> J
     if d["action"] != "callback" && d["instance"] != server.app.inner.lock().instance {
         return error(RESTARTED);
     }
-    let result = if d["action"] == "preview" {
+    let result = if d["action"] == "callback" && d["provider"] == "donatex" {
+        hub.complete_donatex(&d).await
+    } else if d["action"] == "preview" {
         hub.preview(&d)
     } else {
         hub.configure(&d)

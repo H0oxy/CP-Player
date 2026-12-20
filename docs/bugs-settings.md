@@ -17,6 +17,20 @@ The two output selectors still list Windows devices. Only the stream selector
 offers Bridge. Selecting it asks for confirmation before modifying the scene.
 The original OBS source ID remains stable for existing scenes.
 
+Connected sources used to retain large setup cards. A compact status now
+sits beside each category heading, with the original detail on hover.
+When setup or recovery is needed the corresponding action returns. Edge
+checks at widths from 300 to 1300 pixels cover the header and gallery control.
+
+## DonateX sign-in
+
+The previous form only accepted a personal external token. The OAuth setup
+now shows the exact redirect URI, uses a public client with PKCE and keeps
+the token option available. A late refresh failure could also show a login
+prompt after disconnect. With no saved credential, only a vault failure
+overrides the disconnected status. Local callback and browser tests cover
+both login methods, refresh, disconnect, and recovery after restart.
+
 ## Music sources
 
 The old site list only gated viewer requests. The two switches now control

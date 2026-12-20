@@ -1,4 +1,5 @@
 //! Only host-selected, authenticated donation feeds can submit music requests.
+mod donatex;
 mod live;
 mod rules;
 #[cfg(test)]
@@ -42,6 +43,7 @@ pub struct Hub {
     links: BTreeMap<&'static str, Link>,
     enabled: watch::Sender<bool>,
     auth: Mutex<Option<(String, Instant)>>,
+    dx: Mutex<donatex::Session>,
     last: Mutex<String>,
     tx: mpsc::Sender<Request>,
     rx: Mutex<Option<mpsc::Receiver<Request>>>,
@@ -71,11 +73,16 @@ impl Hub {
     pub fn new(inner: Shared) -> Arc<Self> {
         let dir = inner.lock().dir.clone();
         let enabled = inner.lock().s["donation_rules"]["enabled"] == true;
+        let mut dx = donatex::Session::default();
         let links = SERVICES
             .into_iter()
             .map(|(provider, _)| {
                 let path = dir.join(format!("donations-{provider}"));
                 let (token, status) = match vault::read(&path) {
+                    Ok(Some(v)) if provider == "donatex" && v.is_object() => match dx.restore(v) {
+                        Ok(key) => (Some(key), "waiting"),
+                        Err(_) => (None, "vault"),
+                    },
                     Ok(Some(v)) => (v.as_str().map(str::to_owned), "waiting"),
                     Ok(None) => (None, "off"),
                     Err(_) => (None, "vault"),
@@ -102,6 +109,7 @@ impl Hub {
             links,
             enabled: watch::channel(enabled).0,
             auth: Mutex::new(None),
+            dx: Mutex::new(dx),
             last: Mutex::default(),
             tx,
             rx: Mutex::new(Some(rx)),
@@ -156,20 +164,38 @@ impl Hub {
         loop {
             let token = key.borrow_and_update().clone();
             let active = *enabled.borrow_and_update();
+            let Some(token) = token.filter(|_| active) else {
+                tokio::select! { _=key.changed()=>{}, _=enabled.changed()=>{} }
+                delay = 2;
+                continue;
+            };
+            *link.status.lock() = "connecting";
+            let started = Instant::now();
+            let failed_refresh = if provider == "donatex" {
+                match donatex::renew(&self.dx, link, &token).await {
+                    Ok(true) => continue,
+                    Ok(false) => false,
+                    Err(_) => true,
+                }
+            } else {
+                false
+            };
+            if !failed_refresh {
+                tokio::select! {
+                    biased;
+                    _=key.changed()=>{delay=2;continue;}
+                    _=enabled.changed()=>{delay=2;continue;}
+                    _=live::listen(&sink,&token)=>{}
+                }
+            }
+            if started.elapsed() > Duration::from_secs(60) {
+                delay = 2;
+            }
+            *link.status.lock() = if failed_refresh { "renew" } else { "retry" };
             tokio::select! {
-                biased;
                 _=key.changed()=>delay=2,
                 _=enabled.changed()=>delay=2,
-                _=async {
-                    let Some(token)=token.filter(|_|active) else {return std::future::pending::<()>().await};
-                    *link.status.lock()="connecting";
-                    let started=Instant::now();
-                    let _=live::listen(&sink,&token).await;
-                    if started.elapsed()>Duration::from_secs(60) {delay=2;}
-                    *link.status.lock()="retry";
-                    tokio::time::sleep(Duration::from_secs(delay)).await;
-                    delay=(delay*2).min(60);
-                }=>{}
+                _=tokio::time::sleep(Duration::from_secs(delay))=>delay=(delay*2).min(60),
             }
         }
     }
@@ -180,17 +206,19 @@ impl Hub {
         let mut sources = json!({});
         for (provider, link) in &self.links {
             let saved = link.key.borrow().is_some();
-            let status = if saved && !*self.enabled.borrow() {
-                "paused"
-            } else if saved && *provider == "local" {
-                "online"
-            } else {
-                *link.status.lock()
+            let reported = *link.status.lock();
+            let status = match (saved, reported) {
+                (false, "vault") => "vault",
+                (false, _) => "off",
+                (true, _) if !*self.enabled.borrow() => "paused",
+                (true, _) if *provider == "local" => "online",
+                _ => reported,
             };
             sources[*provider] = json!({"saved":saved,"status":status});
         }
         json!({"instance":e.instance,"sources":sources,"last":*self.last.lock(),
           "redirect":format!("http://127.0.0.1:{port}/donations/auth"),
+          "donatex_redirect":donatex::redirect(port.as_u64().unwrap_or(8735)),
           "endpoint":format!("http://127.0.0.1:{port}/api/donations/incoming")})
     }
 
@@ -198,6 +226,9 @@ impl Hub {
         let action = d["action"].as_str().unwrap_or_default();
         let provider = d["provider"].as_str().unwrap_or_default();
         let link = self.links.get(provider).context("Неизвестный сервис")?;
+        if action == "oauth" && provider == "donatex" {
+            return self.authorize_donatex(d["client_id"].as_str().unwrap_or_default());
+        }
         if action == "oauth" {
             ensure!(provider == "donationalerts");
             let id = d["client_id"].as_str().unwrap_or_default().trim();
@@ -231,6 +262,7 @@ impl Hub {
         } else if provider == "donationalerts" {
             *self.auth.lock() = None;
         }
+        let dx = (provider == "donatex").then(|| self.dx.lock());
         if action == "disconnect" {
             vault::delete(&link.path).context("Не удалось удалить ключ из Windows")?;
             link.key.send_replace(None);
@@ -255,6 +287,9 @@ impl Hub {
                 .context("Не удалось сохранить ключ в Windows")?;
             *link.status.lock() = "waiting";
             link.key.send_replace(Some(token.to_owned()));
+        }
+        if let Some(mut session) = dx {
+            session.reset();
         }
         Ok(json!({}))
     }
