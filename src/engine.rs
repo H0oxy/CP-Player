@@ -60,6 +60,8 @@ struct Entry {
     meta: Value,
     user: String,
     ready: Ready,
+    // Exact, accepted YouTube search. Never persisted or sent to the widget.
+    search: Option<String>,
     // Keep the playlist URL stable when an alternate recording plays.
     alternative: Option<String>,
     // Audio actually rendered across pauses, seeks and requeues. A seek is not listening time.
@@ -117,7 +119,8 @@ impl Entry {
                     && music::fallback::youtube(page)
                     && music::fallback::enabled(settings);
                 let proxy = string(settings, "music_proxy");
-                if matches!(self.origin, Origin::Playlist(_))
+                if (matches!(self.origin, Origin::Playlist(_) | Origin::Replay)
+                    || self.meta["direct_format"].is_string())
                     && mode != Lookup::Recover
                     && let Some(track) = music::direct::playlist(page, settings).await
                 {
@@ -285,6 +288,7 @@ impl Engine {
             meta,
             user,
             ready: Ready::default(),
+            search: None,
             alternative: None,
             heard: 0.,
             resume_at: 0.,

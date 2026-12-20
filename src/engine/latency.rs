@@ -54,18 +54,17 @@ async fn order_latency() {
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(1)
         .clamp(1, 12);
-    for label in ["direct", "repeat", "catalogue", "loaded"] {
+    for label in ["direct", "repeat", "query-file", "catalogue", "loaded"] {
         let mut accepted = Vec::new();
         let mut audible = Vec::new();
         for n in 0..runs {
-            // A query string deliberately keeps the two catalogue scenarios
-            // on the generic yt-dlp path even if the payload is a WAV.
-            let suffix = if matches!(label, "catalogue" | "loaded") {
-                "?v=1"
-            } else {
-                ""
+            // An extensionless endpoint still needs the generic extractor.
+            let suffix = match label {
+                "catalogue" | "loaded" => "?v=1",
+                "query-file" => ".wav?v=1",
+                _ => ".wav",
             };
-            let url = format!("{base}/{label}{n}.wav{suffix}").replace("repeat", "direct");
+            let url = format!("{base}/{label}{n}{suffix}").replace("repeat", "direct");
             let mut background = Vec::new();
             if label == "loaded" {
                 while ready.try_recv().is_ok() {}

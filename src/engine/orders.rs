@@ -171,6 +171,14 @@ impl Engine {
         if let Some(t) = track
             && t.proxy == string(&self.s, "music_proxy")
         {
+            if t.meta["repeatable"] == true
+                && music::fallback::youtube(item.url())
+                && item.meta["from_youtube"] != true
+            {
+                item.search = music::query(&text, &self.s)
+                    .ok()
+                    .filter(|q| q.starts_with("ytsearch1:"));
+            }
             let _ = item.ready.set(Ok(t));
         }
         timing(item.trace(), "queued");
@@ -201,10 +209,27 @@ impl Engine {
     }
 
     fn repeat(&self, query: &str, text: &str) -> Option<Accepted> {
-        if query.starts_with("ytsearch") {
-            return None;
-        }
-        let key = url_key(query);
+        // A previous text search can identify a recording, never authorize it.
+        // Reuse only a fresh result for the exact query and the same route.
+        let key = if query.starts_with("ytsearch1:") {
+            let item = self
+                .orders
+                .iter()
+                .rev()
+                .chain(&self.current)
+                .chain(self.previous.iter().rev())
+                .find(|e| e.search.as_deref() == Some(query))?;
+            let track = item.track()?;
+            if track.proxy != string(&self.s, "music_proxy")
+                || track.checked.elapsed() > METADATA_TTL
+                || item.alternative.is_some()
+            {
+                return None;
+            }
+            item.key()
+        } else {
+            url_key(query)
+        };
         let eligible =
             |t: &Track| t.meta["repeatable"] == true && url_key(string(&t.meta, "url")) == key;
         let (track, seconds) = if let Some(cached) = self.cache.file(&key) {
@@ -270,6 +295,66 @@ pub async fn order(inner: Shared, oid: String, user: String, text: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn text_repeat_reuses_only_an_exact_fresh_and_still_allowed_youtube_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let mut e = app.inner.lock();
+        let url = "https://www.youtube.com/watch?v=abcdef12345";
+        let text = "Artist   song";
+        let q = "ytsearch1:Artist song";
+        let meta =
+            json!({"title":"Track","url":url,"duration":20.,"like_count":2,"repeatable":true});
+        let t = Arc::new(Track {
+            initial: None,
+            secondary: None,
+            checked: Instant::now(),
+            meta: meta.clone(),
+            site: "youtube.com".into(),
+            audio: music::Stream {
+                url: "https://cdn.test/audio".into(),
+                headers: String::new(),
+            },
+            video: None,
+            proxy: String::new(),
+        });
+        e.received("one", "a", text);
+        e.commit_order(
+            "one".into(),
+            "a".into(),
+            text.into(),
+            Ok((meta, Some(t.clone()))),
+        );
+        assert_eq!(e.orders.len(), 1);
+        assert!(Arc::ptr_eq(
+            &e.repeat(q, "Artist song").unwrap().1.unwrap(),
+            &t
+        ));
+        assert!(
+            e.repeat("ytsearch1:Artist song live", "Artist song live")
+                .is_none()
+        );
+        assert!(!e.snapshot().to_string().contains("ytsearch1:"));
+        e.s["music_proxy"] = json!("http://127.0.0.1:5000");
+        assert!(e.repeat(q, text).is_none());
+        e.s["music_proxy"] = json!("");
+        e.s["music_min_likes"] = json!(3);
+        assert!(e.repeat(q, text).is_none());
+        e.s["music_min_likes"] = json!(0);
+        e.s["blacklist"] = json!(["Track"]);
+        assert!(e.repeat(q, text).is_none());
+        e.s["blacklist"] = json!([]);
+        let queued = e.orders.front_mut().unwrap();
+        queued.alternative = Some("https://soundcloud.com/artist/song".into());
+        assert!(e.repeat(q, text).is_none());
+        e.orders[0].alternative = None;
+        e.orders[0].ready = Ready::default();
+        let mut old = Arc::try_unwrap(t).ok().unwrap();
+        old.checked = Instant::now() - METADATA_TTL - Duration::from_secs(1);
+        assert!(e.orders[0].ready.set(Ok(Arc::new(old))).is_ok());
+        assert!(e.repeat(q, text).is_none());
+    }
 
     #[test]
     fn reuse_requires_matching_rules_route_and_fresh_track() {

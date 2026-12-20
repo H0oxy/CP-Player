@@ -1,5 +1,30 @@
 # CP Player local latency measurements
 
+## Direct audio and repeated requests in 0.8.2
+
+An allowed single-file URL can go straight to FFmpeg even with query parameters. The path selects the demuxer. The decoder and cache use the full URL, while the display title uses the filename. Supported extensions are WAV, MP3, FLAC, OGG, OGA, OPUS, M4A, AIF and AIFF. The decoder must produce audio and report a finite duration without a bitrate estimate. Direct probes disallow redirects and external M4A data references. Orders that need view or like counts still use the catalogue. The same file probe also handles single-track imports, missing playlist durations and replays.
+
+The player remembers the exact YouTube search of an accepted request in memory. Whitespace is normalized and case is preserved. A repeat can use a matching eligible stream up to 30 seconds old or a completed local file with metadata up to five minutes old. The search must still match the route and recording. The player rechecks channel rules for every request. New searches, alternate recordings, platform pages without a usable result and remote playlist listings still need yt-dlp.
+
+The Windows test used the same portable tools beside the two Cargo test binaries. Each version placed five distinct orders for three-second WAV files over loopback HTTP. The file names ended in `.wav?v=1`. Run `engine::tests::latency::order_latency` alone with `CP_PLAYER_ORDER_SAMPLES=5`. Compare `catalogue` in 0.8.1 with `query-file` in 0.8.2. The new `catalogue` case uses an extensionless path. Both outputs were muted and loudness leveling was off.
+
+| Median from receipt in the player | 0.8.1 | 0.8.2 |
+| --- | ---: | ---: |
+| Accepted and queued | 2463.9 ms | 29.7 ms |
+| First observed playback progress | 2499.0 ms | 39.2 ms |
+
+Plain WAV links already used FFmpeg and took about 39 ms to start in both versions. These measurements exclude Twitch delivery, internet access and physical device latency. They do not predict the duration of a new YouTube lookup.
+
+A separate test interrupted a playing playlist with three different `.wav?v=1` orders per build. It used the same portable tools, a muted Windows output, a 16-second stereo backing track and the real widget over SSE in headless Edge at 60 Hz. Browser timestamps were aligned to the player using loopback clock samples before and after the run. The table shows medians from receipt. The sound measurement uses the first output callback that consumed the new track. The visibility measurement uses the computed opacity of the accepted notification on each animation frame.
+
+| Priority order during playlist playback | 0.8.1 | 0.8.2 |
+| --- | ---: | ---: |
+| Widget receives the accepted title | 1480.8 ms | 29.5 ms |
+| First audio callback for the order | 1515.1 ms | 33.6 ms |
+| Accepted notification at 90% opacity | 1494.2 ms | 274.6 ms |
+
+The initial receipt notification, transitions and display intervals are unchanged. OBS capture, the physical display and live Twitch traffic were outside this test.
+
 ## Widget synchronization in 0.8.1
 
 The player sends the latest stereo spectrum every 17 ms while the OBS widget is active. The fallback poll interval is 33 ms. The two central bars and the lights use 18 ms transitions. The other bars use 40 ms. A fast-falling reference with a 36 ms rise detects attacks spread over several updates. The previous release times and the 2,048-sample analysis window remain unchanged. The audio path has no additional buffering.

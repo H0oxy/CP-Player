@@ -30,6 +30,10 @@ impl Initial {
 
 fn input(cmd: &mut Command, format: &str) {
     cmd.args(["-max_redirects", "0", "-f", format]);
+    if format == "mov" {
+        // M4A must be self-contained. Never follow external data references.
+        cmd.args(["-enable_drefs", "0", "-use_absolute_path", "0"]);
+    }
 }
 
 pub fn restrict(cmd: &mut Command, track: &Track) {
@@ -43,8 +47,9 @@ fn format(page: &str) -> Option<&'static str> {
         return None;
     }
     let url = Url::parse(page).ok()?;
-    if url.query().is_some()
-        || url.fragment().is_some()
+    // A CDN can sign the query. Only the path chooses the fixed demuxer.
+    // Send the original, unmodified URL to the decoder and cache.
+    if url.fragment().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
         || !url.has_host()
@@ -61,7 +66,9 @@ fn format(page: &str) -> Option<&'static str> {
         "wav" => Some("wav"),
         "flac" => Some("flac"),
         "mp3" => Some("mp3"),
-        "opus" | "ogg" => Some("ogg"),
+        "opus" | "ogg" | "oga" => Some("ogg"),
+        "m4a" => Some("mov"),
+        "aif" | "aiff" => Some("aiff"),
         _ => None,
     }
 }
@@ -165,8 +172,15 @@ async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
         Ok(message)
     });
     let pcm = Prepared::from_probe(child, errors, seconds).await?;
-    let info =
-        json!({"url":page,"webpage_url":page,"duration":seconds,"vcodec":"none","acodec":format});
+    // Never use a query parameter or its value as the public song title.
+    let filename = page
+        .split('?')
+        .next()?
+        .rsplit('/')
+        .next()?
+        .replace(['_', '-'], " ");
+    let info = json!({"url":page,"webpage_url":page,"title":filename,
+        "duration":seconds,"vcodec":"none","acodec":format});
     let mut track = parse_track(&info, proxy).ok()?;
     track.meta["direct_format"] = json!(format);
     track.initial = Some(Initial::new(pcm));
@@ -178,6 +192,13 @@ pub async fn playlist(page: &str, settings: &Value) -> Option<Track> {
     allow(page, settings).ok()?;
     let _permit = background_permit(&BACKGROUND).await.ok()?;
     probe(page, string(settings, "music_proxy")).await
+}
+
+// Imports store display metadata only. The one-shot decoder stays local
+// to this check and signed stream URLs are never added as extra fields.
+pub async fn metadata_for_file(page: &str, settings: &Value) -> Option<Value> {
+    let track = playlist(page, settings).await?;
+    Some(metadata(&track.meta))
 }
 
 #[cfg(test)]
@@ -234,12 +255,78 @@ mod tests {
             let duration = track.meta["duration"].as_f64().unwrap();
             assert!((duration - 2.).abs() < 0.1, "{ext} {duration}");
         }
-        for name in ["page.mp3", "other.wav"] {
+        for name in [
+            "page.mp3",
+            "other.wav",
+            "other.wav?id=2",
+            "page.mp3?sig=abc",
+        ] {
             assert!(
                 probe(&format!("{base}/{name}"), "").await.is_none(),
                 "{name}"
             );
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "Uses real FFmpeg and loopback HTTP"]
+    async fn signed_files_keep_the_exact_query_but_never_display_it() {
+        use axum::{Router, http::Uri, routing::get};
+        let files = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut router = Router::new();
+        for ext in ["wav", "mp3", "m4a", "aiff"] {
+            let path = files.path().join(format!("music.{ext}"));
+            let mut cmd = command("ffmpeg");
+            cmd.args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=400",
+                "-t",
+                "2",
+            ]);
+            if ext == "m4a" {
+                cmd.args(["-movflags", "+faststart"]);
+            }
+            assert!(cmd.arg(&path).output().await.unwrap().status.success());
+            let data = std::fs::read(path).unwrap();
+            router = router.route(
+                &format!("/some-track.{ext}"),
+                get(move |uri: Uri| async move {
+                    assert_eq!(uri.query(), Some("k=a%2Fb&k=secret"));
+                    data
+                }),
+            );
+        }
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut s = json!({"music_sites":["127.0.0.1"],"music_max_minutes":1});
+        for ext in ["wav", "mp3", "m4a", "aiff"] {
+            let url = format!("{base}/some-track.{ext}?k=a%2Fb&k=secret");
+            let (meta, track) = vet(&url, &s, true).await.unwrap();
+            let track = track.unwrap();
+            assert!(track.initial.as_ref().unwrap().take().is_some(), "{ext}");
+            assert_eq!(track.audio.url, url);
+            assert_eq!(meta["title"], format!("some track.{ext}"));
+            assert!(
+                (meta["duration"].as_f64().unwrap() - 2.).abs() < 0.1,
+                "{ext}"
+            );
+            let imported = metadata_for_file(&url, &s).await.unwrap();
+            assert_eq!(imported["title"], meta["title"]);
+            assert_eq!(imported["url"], url);
+            assert!(imported.get("direct_format").is_none());
+        }
+        let url = format!("{base}/some-track.wav?k=a%2Fb&k=secret");
+        s["blacklist"] = json!(["some track"]);
+        assert!(vet(&url, &s, true).await.is_err());
+        s["music_sites"] = json!([]);
+        assert!(metadata_for_file(&url, &s).await.is_none());
+        assert!(vet(&url, &s, true).await.is_err());
         server.abort();
     }
 
@@ -249,7 +336,10 @@ mod tests {
             "file:///tmp/x.wav",
             "https://youtu.be/video.mp3",
             "https://x/a.m3u8",
-            "https://x/song.mp3?sig=1",
+            "https://x/song?file=test.mp3",
+            "https://x/song.mp3#start",
+            "https://music.youtube.com/song.mp3?sig=1",
+            "https://x/song.m3u8?file=track.wav",
             "https://x/u.mp3/",
             "https://user:pass@x/a.wav",
             "https://soundcloud.com/a/b.ogg",
@@ -257,6 +347,9 @@ mod tests {
             assert_eq!(format(page), None);
         }
         assert_eq!(format("https://x/track.MP3"), Some("mp3"));
+        assert_eq!(format("https://x/song.mp3?sig=1"), Some("mp3"));
+        assert_eq!(format("https://x/song.M4A?token=a/b"), Some("mov"));
+        assert_eq!(format("https://x/song.aif"), Some("aiff"));
         assert_eq!(
             duration("  Duration: 00:03:02.30, bitrate: 128 kb/s"),
             Some(182.3)

@@ -602,18 +602,28 @@ async fn import(app: &App, d: &Value, pid: &str, search: bool) -> Json<Value> {
         }
         url.to_owned()
     };
-    let proxy = text(&app.inner.lock().s["music_proxy"]).to_owned();
-    match music::listing(&source, &proxy).await {
-        Ok(items) => apply_listing(app, pid, &source, proxy, search, items),
-        Err(err) => error(err),
-    }
+    // Use one route and allowed-site snapshot for the whole import.
+    let settings = {
+        let e = app.inner.lock();
+        json!({"music_proxy":e.s["music_proxy"], "music_sites":e.s["music_sites"]})
+    };
+    let items =
+        if !search && let Some(meta) = music::direct::metadata_for_file(&source, &settings).await {
+            (String::new(), vec![meta], false, false)
+        } else {
+            match music::listing(&source, text(&settings["music_proxy"])).await {
+                Ok(items) => items,
+                Err(err) => return error(err),
+            }
+        };
+    apply_listing(app, pid, &source, settings, search, items)
 }
 
 fn apply_listing(
     app: &App,
     pid: &str,
     source: &str,
-    proxy: String,
+    settings: Value,
     search: bool,
     (title, mut tracks, many, truncated): (String, Vec<Value>, bool, bool),
 ) -> Json<Value> {
@@ -662,7 +672,7 @@ fn apply_listing(
         "truncated":truncated
     }));
     if !bare.is_empty() {
-        tokio::spawn(fill(app.clone(), pid, bare, proxy));
+        tokio::spawn(fill(app.clone(), pid, bare, settings));
     }
     if let Some(message) = e.lib.save_error() {
         return error(message);
@@ -672,7 +682,7 @@ fn apply_listing(
 
 const BACKGROUND_LIMIT: usize = 2;
 
-async fn fill_one(app: &App, pid: &str, url: String, proxy: &str) -> Option<(String, Value)> {
+async fn fill_one(app: &App, pid: &str, url: String, settings: &Value) -> Option<(String, Value)> {
     // Share two metadata slots between imports. Leave room for playback in
     // the global yt-dlp pool and recheck the playlist after waiting.
     static SLOTS: Semaphore = Semaphore::const_new(BACKGROUND_LIMIT);
@@ -688,13 +698,18 @@ async fn fill_one(app: &App, pid: &str, url: String, proxy: &str) -> Option<(Str
     {
         return None;
     }
-    let meta = music::meta(&url, proxy).await.ok()?;
+    let meta = match music::direct::metadata_for_file(&url, settings).await {
+        Some(meta) => meta,
+        None => music::meta(&url, text(&settings["music_proxy"]))
+            .await
+            .ok()?,
+    };
     Some((url, meta))
 }
 
-async fn fill(app: App, pid: String, urls: Vec<String>, proxy: String) {
+async fn fill(app: App, pid: String, urls: Vec<String>, settings: Value) {
     let mut pending = stream::iter(urls)
-        .map(|url| fill_one(&app, &pid, url, &proxy))
+        .map(|url| fill_one(&app, &pid, url, &settings))
         .buffer_unordered(BACKGROUND_LIMIT);
     let mut batch = HashMap::new();
     while let Some(row) = pending.next().await {
@@ -1014,7 +1029,7 @@ mod tests {
                     &app,
                     &pid,
                     "https://example.test/list",
-                    String::new(),
+                    json!({}),
                     false,
                     ("remote".into(), tracks, true, true),
                 );
@@ -1105,7 +1120,7 @@ mod tests {
             &app,
             &pid,
             url,
-            String::new(),
+            json!({}),
             false,
             ("".into(), tracks, false, false),
         );
@@ -1141,6 +1156,63 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "Uses real FFmpeg and loopback HTTP"]
+    async fn direct_import_and_duration_fill_preserve_the_file_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let pid = {
+            let mut e = app.inner.lock();
+            e.s["music_sites"] = json!(["127.0.0.1"]);
+            e.lib.create("Список", true, "")
+        };
+        let path = dir.path().join("music.wav");
+        let out = music::command("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440",
+                "-t",
+                "1",
+            ])
+            .arg(&path)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        let data = std::fs::read(path).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/some-track.wav?key=one",
+            listener.local_addr().unwrap()
+        );
+        let route = Router::new().route("/some-track.wav", get(move || async move { data }));
+        let server = tokio::spawn(async move { axum::serve(listener, route).await.unwrap() });
+
+        let result = import(&app, &json!({"url":url}), &pid, false).await.0;
+        assert_eq!(result["added"], 1, "{result}");
+        assert_eq!(result["filling"], 0);
+        let other = url.replace("key=one", "key=two");
+        let settings = {
+            let mut e = app.inner.lock();
+            let entry = &e.lib.get(&pid).unwrap().tracks[0];
+            assert_eq!(entry["url"], url);
+            assert_eq!(entry["title"], "some track.wav");
+            assert_eq!(entry["duration"], 1.);
+            assert_eq!(e.lib.add(&pid, vec![json!({"url":other,"duration":0})]), 1);
+            e.s.clone()
+        };
+        fill(app.clone(), pid.clone(), vec![other.clone()], settings).await;
+        let e = app.inner.lock();
+        let entry = &e.lib.get(&pid).unwrap().tracks[1];
+        assert_eq!(entry["url"], other);
+        assert_eq!(entry["duration"], 1.);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn stale_or_duplicate_tracks_do_not_start_background_lookups() {
         use futures_util::FutureExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1157,7 +1229,7 @@ mod tests {
             &app,
             &pid,
             url,
-            String::new(),
+            json!({}),
             false,
             ("".into(), vec![track], false, false),
         );
@@ -1165,7 +1237,7 @@ mod tests {
         assert_eq!(result.0["added"], 0);
         // Stale jobs return immediately, without awaiting an external process.
         app.inner.lock().lib.remove(&pid, url);
-        let lookup = || fill_one(&app, &pid, url.into(), "").now_or_never();
+        let lookup = || fill_one(&app, &pid, url.into(), &Value::Null).now_or_never();
         assert_eq!(lookup(), Some(None));
         app.inner.lock().lib.delete(&pid);
         assert_eq!(lookup(), Some(None));
