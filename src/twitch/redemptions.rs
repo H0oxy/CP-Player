@@ -63,7 +63,7 @@ impl Twitch {
         self.engine.lock().external_status(oid, accepted);
     }
 
-    fn confirmed_rows(&self, ids: &[String], rows: Vec<Value>) -> Vec<String> {
+    fn confirmed_rows(&self, ids: &[String], rows: &[Value]) -> Vec<String> {
         let mut missing: HashSet<_> = ids.iter().cloned().collect();
         for row in rows {
             let Some(id) = row["id"].as_str() else {
@@ -83,11 +83,11 @@ impl Twitch {
 
     async fn submit(&self, api: &Api, rid: &str, ids: &[String], played: bool) -> Result<()> {
         let rows = api.redemptions(rid, ids, Some(played)).await?;
-        let missing = self.confirmed_rows(ids, rows);
+        let missing = self.confirmed_rows(ids, &rows);
         if !missing.is_empty() {
             // Successful PATCH responses can omit redemptions already processed by Twitch.
             let rows = api.redemptions(rid, &missing, None).await?;
-            let missing = self.confirmed_rows(&missing, rows);
+            let missing = self.confirmed_rows(&missing, &rows);
             if !missing.is_empty() {
                 ensure!(
                     api.reward(rid).await?.is_none(),
@@ -189,13 +189,28 @@ impl Twitch {
                             .cloned()
                             .collect();
                         let ids: Vec<_> = verify.into_iter().collect();
+                        let mut incomplete = false;
                         for batch in ids.chunks(50) {
                             let Ok(statuses) = api.redemptions(&rid, batch, None).await else {
                                 return Ok((rows, true));
                             };
-                            self.confirmed_rows(batch, statuses);
+                            // Only a live reservation for this reward needs another
+                            // scan. History can also contain IDs from other channels.
+                            let missing = self.confirmed_rows(batch, &statuses);
+                            let still_open = |id: &str| {
+                                statuses.iter().any(|row| {
+                                    row["id"] == id
+                                        && matches!(
+                                            row["status"].as_str(),
+                                            Some("UNFULFILLED" | "unfulfilled")
+                                        )
+                                })
+                            };
+                            incomplete |= missing
+                                .iter()
+                                .any(|id| pending.contains(id) && !still_open(id));
                         }
-                        Ok::<_, anyhow::Error>((rows, false))
+                        Ok::<_, anyhow::Error>((rows, incomplete))
                     };
                     let result = timeout(Duration::from_secs(6), scan).await;
                     (rid, result)

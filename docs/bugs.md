@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[0.8.3 fixes](bugs-0.8.3.md) cover settings, playlist edits, playback, Twitch reconciliation, catalogue reuse and concurrent notifications.
+
 ## Music lights and the melody bar lag behind attacks
 
 - **Symptom** The light could peak well after the bar. Some sharp melody notes took over 150 ms to reach 80% height.
@@ -204,7 +206,7 @@ Numbers below refer to the December 20 audit of commit `6675d74`. See [Local lat
 
 - **Symptom** A second order could overwrite the first card. A failed video or level request could leave the widget stuck.
 - **Cause** Polling exposed only the last accepted song. Media errors and level request deadlines were missing.
-- **Fix** Send received, accepted and rejected updates over `/api/orders` with a stable numeric order ID and a 64-event replay window. Show song details only after acceptance. Replace the current card for that order and queue other cards. Fall back to the cover for a failed playback session and time out stalled level requests.
+- **Fix** Send received, accepted and rejected updates over `/api/orders` with a stable numeric order ID and a 256-event replay window in 0.8.3. Show song details only after acceptance. Replace the current card for that order and queue other cards. Fall back to the cover for a failed playback session and time out stalled level requests.
 - **Verification** Server tests cover cursor replay and data filtering. Node tests use the embedded scripts. An Edge fixture exercised EventSource, the visibility callback and paired notifications.
 
 ### Occupied port and inconsistent Windows bundles (8, 11)

@@ -31,11 +31,17 @@ struct App {
 }
 
 impl App {
+    #[cfg(test)]
     fn new(dir: &Path) -> (Self, Replies) {
+        Self::try_new(dir).unwrap()
+    }
+
+    fn try_new(dir: &Path) -> Result<(Self, Replies)> {
+        let settings = store::try_settings(dir)?;
         let (tx, rx) = mpsc::unbounded_channel();
-        let inner = Arc::new(Mutex::new(engine::Engine::new(dir, tx)));
+        let inner = Arc::new(Mutex::new(engine::Engine::new(dir, tx, settings)));
         let twitch = twitch::Twitch::new(inner.clone());
-        (Self { inner, twitch }, rx)
+        Ok((Self { inner, twitch }, rx))
     }
 }
 
@@ -100,7 +106,7 @@ async fn occupied_port_must_identify_the_player() {
 }
 
 async fn start(dir: &Path) -> Result<()> {
-    let (app, mut answers) = App::new(dir);
+    let (app, mut answers) = App::try_new(dir)?;
     let port = app.inner.lock().s["port"].as_u64().unwrap_or(8735) as u16;
     let base = format!("http://127.0.0.1:{port}");
     let listener = match TcpListener::bind(("127.0.0.1", port)).await {
@@ -131,8 +137,16 @@ async fn start(dir: &Path) -> Result<()> {
     let quit = async { Ok::<_, anyhow::Error>(tokio::signal::ctrl_c().await?) };
     tokio::pin!(quit);
     let mut retry = tokio::time::interval(Duration::from_secs(3));
+    let positions = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            store::Library::flush_position(&app.inner).await;
+        }
+    };
+    tokio::pin!(positions);
     let outcome = loop {
         tokio::select! {
+            _=&mut positions=>unreachable!(),
             _=retry.tick()=>app.inner.lock().retry_history(),
             result=&mut quit=>break result,
             Some((oid,ok))=answers.recv()=>app.twitch.answer(&oid,ok),
@@ -146,7 +160,7 @@ async fn start(dir: &Path) -> Result<()> {
     }
     app.twitch.shutdown().await;
     let mut engine = app.inner.lock();
-    engine.lib.retry_save();
+    engine.lib.flush_on_exit();
     engine.retry_history();
     engine.save_settings();
     outcome

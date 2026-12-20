@@ -1,4 +1,4 @@
-use super::{Api, Twitch};
+use super::{Api, MAX_ORDERS, Twitch};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, stream};
 use reqwest::Method;
@@ -15,9 +15,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungsten
 const WS_URL: &str = "wss://eventsub.wss.twitch.tv/ws";
 const SUBSCRIPTION: &str = "channel.channel_points_custom_reward_redemption.add";
 const UPDATE: &str = "channel.channel_points_custom_reward_redemption.update";
-const MAX_ORDERS: usize = 128;
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-type Order = (String, String, String);
+type Order = (String, String);
 type Queue = mpsc::Sender<Order>;
 
 pub(super) fn viewer(event: &Value) -> (String, String) {
@@ -125,7 +124,7 @@ impl Twitch {
             let checks = stream::unfold(rx, |mut rx| async move {
                 rx.recv().await.map(|order| (order, rx))
             })
-            .map(|(id, user, text)| async move {
+            .map(|(id, text)| async move {
                 let canceled = std::sync::Arc::new(tokio::sync::Notify::new());
                 if let Some(p) = self.state.lock().pending.get_mut(&id) {
                     p.cancel = Some(canceled.clone());
@@ -133,14 +132,14 @@ impl Twitch {
                 tokio::select! {
                     _ = canceled.notified() => None,
                     result = crate::engine::validate(self.engine.clone(), id.clone(), text.clone()) =>
-                        Some((id, user, text, result)),
+                        Some((id, text, result)),
                 }
             })
             .buffered(2);
             tokio::pin!(checks);
             while let Some(checked) = checks.next().await {
-                if let Some((id, user, text, result)) = checked {
-                    self.engine.lock().commit_order(id, user, text, result);
+                if let Some((id, text, result)) = checked {
+                    self.engine.lock().commit_order(id, text, result);
                 }
             }
         };
@@ -359,6 +358,6 @@ impl Twitch {
         if early || matches!(event["status"].as_str(), Some("fulfilled" | "FULFILLED")) {
             self.confirm(oid, true);
         }
-        Some((oid.to_owned(), user, text))
+        Some((oid.to_owned(), text))
     }
 }

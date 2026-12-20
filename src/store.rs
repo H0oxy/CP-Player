@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rand::seq::SliceRandom;
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -20,14 +20,18 @@ pub fn read_json(path: &Path, default: Value) -> Value {
         .unwrap_or(default)
 }
 
-pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
+fn prepare_json(path: &Path, data: &impl Serialize) -> Result<tempfile::NamedTempFile> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     {
         let mut writer = BufWriter::new(tmp.as_file_mut());
         serde_json::to_writer_pretty(&mut writer, data)?;
         writer.flush()?;
     }
-    tmp.persist(path)?;
+    Ok(tmp)
+}
+
+pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
+    prepare_json(path, data)?.persist(path)?;
     Ok(())
 }
 
@@ -68,7 +72,12 @@ pub fn normalize_client_id(cid: &str) -> String {
     cid.trim().chars().take(100).collect()
 }
 
+#[cfg(test)]
 pub fn settings(dir: &Path) -> Value {
+    try_settings(dir).unwrap()
+}
+
+pub fn try_settings(dir: &Path) -> Result<Value> {
     let path = dir.join("player.json");
     let mut s = json!({
         "port": 8735, "client_id": "", "music_min_views": 0, "music_min_likes": 0,
@@ -79,8 +88,13 @@ pub fn settings(dir: &Path) -> Value {
         "cover_transition": true, "music_glow": true, "prefetch_count": 5,
         "blacklist": [], "rewards": []
     });
-    match load_config::<serde_json::Map<String, Value>>(&path) {
-        Ok(saved) => {
+    // Only a genuinely new installation can start with empty settings.
+    // Otherwise shutdown or a delayed slider write would replace the original.
+    match fs::read(&path) {
+        Ok(bytes) => {
+            let saved = serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes).context(
+                "Повреждён player.json. Проверьте файл настроек и запустите плеер снова",
+            )?;
             for (key, mut value) in saved {
                 let valid = match key.as_str() {
                     "port" => value.as_u64().is_some_and(|n| (1..=65535).contains(&n)),
@@ -112,17 +126,17 @@ pub fn settings(dir: &Path) -> Value {
                 }
             }
         }
-        Err(err) => crate::log(format!("player.json: {err}")),
-    }
-    if !path.exists()
-        && let Err(err) = write_json(&path, &s)
-    {
-        crate::log(format!("player.json: {err}"));
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            write_json(&path, &s).context("Не удалось создать файл настроек player.json")?;
+        }
+        Err(err) => return Err(err).context(
+            "Не удалось прочитать player.json. Проверьте доступ к файлу и запустите плеер снова",
+        ),
     }
     s["client_id"] = json!(normalize_client_id(
         s["client_id"].as_str().unwrap_or_default()
     ));
-    s
+    Ok(s)
 }
 
 /// Only known services have aliases. For other hosts even a trailing
@@ -308,7 +322,7 @@ pub fn banned(s: &Value, t: &Value) -> Option<String> {
     Blacklist::new(s).reason(t)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Playlist {
     pub id: String,
     pub name: String,
@@ -316,10 +330,10 @@ pub struct Playlist {
     pub pos: usize,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
-    pub tracks: Vec<Value>,
+    pub tracks: Arc<Vec<Value>>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Library {
     pub active: String,
@@ -333,6 +347,8 @@ pub struct Library {
     save_error: Option<String>,
     #[serde(skip)]
     next_id: u64,
+    #[serde(skip)]
+    position_dirty: bool,
 }
 
 impl Library {
@@ -377,10 +393,54 @@ impl Library {
     fn persist(&mut self) {
         // Never overwrite a library that was inaccessible at startup.
         if let Some(path) = &self.path {
-            self.save_error = write_json(path, self).err().map(|err| {
-                crate::log(format!("playlists.json: {err}"));
-                format!("Изменения плейлистов остались в памяти. Проверьте доступ к playlists.json и повторите сохранение до выхода. {err}")
-            });
+            self.record_write(write_json(path, self));
+        }
+    }
+
+    fn record_write(&mut self, result: Result<()>) {
+        self.position_dirty = false;
+        self.save_error = result.err().map(|err| {
+            crate::log(format!("playlists.json: {err}"));
+            format!("Изменения плейлистов остались в памяти. Проверьте доступ к playlists.json и повторите сохранение до выхода. {err}")
+        });
+    }
+
+    // Snapshot only the playlist headers and shared track arrays. Build the
+    // file off the playback path. Only publish if no later edit has won.
+    pub async fn flush_position(inner: &crate::Shared) {
+        let snapshot = {
+            let engine = inner.lock();
+            let lib = &engine.lib;
+            if !lib.position_dirty || lib.path.is_none() || lib.save_error.is_some() {
+                return;
+            }
+            lib.clone()
+        };
+        let rev = snapshot.rev;
+        let temp = tokio::task::spawn_blocking(move || {
+            prepare_json(snapshot.path.as_ref().unwrap(), &snapshot)
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r);
+        inner.lock().lib.commit_position(rev, temp);
+    }
+
+    fn commit_position(&mut self, rev: u64, temp: Result<tempfile::NamedTempFile>) {
+        if self.position_dirty
+            && self.rev == rev
+            && let Some(path) = &self.path
+        {
+            self.record_write(temp.and_then(|file| {
+                file.persist(path)?;
+                Ok(())
+            }));
+        }
+    }
+
+    pub fn flush_on_exit(&mut self) {
+        if self.position_dirty || self.can_retry() {
+            self.persist();
         }
     }
 
@@ -419,7 +479,7 @@ impl Library {
             },
             pos: 0,
             source: source.into(),
-            tracks: Vec::new(),
+            tracks: Arc::default(),
         });
         if select {
             self.active.clone_from(&id);
@@ -486,7 +546,7 @@ impl Library {
             .map(url_key)
             .collect();
         let old_len = p.tracks.len();
-        p.tracks.extend(tracks.into_iter().filter(|t| {
+        Arc::make_mut(&mut p.tracks).extend(tracks.into_iter().filter(|t| {
             t["url"]
                 .as_str()
                 .is_some_and(|u| !u.is_empty() && have.insert(url_key(u)))
@@ -501,7 +561,7 @@ impl Library {
     pub fn update_tracks(&mut self, pid: &str, found: HashMap<String, Value>) {
         let Some(p) = self.get_mut(pid) else { return };
         let mut changed = false;
-        for t in &mut p.tracks {
+        for t in Arc::make_mut(&mut p.tracks) {
             if let Some(meta) = t["url"].as_str().and_then(|u| found.get(u)) {
                 for k in ["title", "artist", "thumbnail", "duration"] {
                     if meta[k].as_str().is_some_and(|x| !x.is_empty())
@@ -521,7 +581,7 @@ impl Library {
     pub fn remove(&mut self, pid: &str, url: &str) {
         if let Some(i) = self.find(pid, url) {
             let p = self.get_mut(pid).unwrap();
-            p.tracks.remove(i);
+            Arc::make_mut(&mut p.tracks).remove(i);
             if i < p.pos {
                 p.pos -= 1;
             }
@@ -536,8 +596,9 @@ impl Library {
             return;
         }
         let next = p.tracks[p.pos % n]["url"].clone();
-        let item = p.tracks.remove(from);
-        p.tracks.insert(to, item);
+        let tracks = Arc::make_mut(&mut p.tracks);
+        let item = tracks.remove(from);
+        tracks.insert(to, item);
         // Follow the playing track in the new order, otherwise preserve the previous next item.
         p.pos = p
             .tracks
@@ -551,7 +612,7 @@ impl Library {
 
     pub fn shuffle(&mut self, pid: &str) {
         if let Some(p) = self.get_mut(pid) {
-            p.tracks.shuffle(&mut rand::rng());
+            Arc::make_mut(&mut p.tracks).shuffle(&mut rand::rng());
             p.pos = 0;
             self.save();
         }
@@ -565,7 +626,8 @@ impl Library {
     pub fn set_pos(&mut self, pid: &str, pos: usize) {
         if let Some(p) = self.get_mut(pid).filter(|p| p.pos != pos) {
             p.pos = pos;
-            self.save();
+            self.rev += 1;
+            self.position_dirty = true;
         }
     }
 
@@ -715,6 +777,71 @@ mod tests {
         for (i, url) in urls.into_iter().enumerate() {
             assert_eq!(lib.find(&pid, url), Some(i));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_settings_do_not_create_a_writable_default_session() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        let saved = json!({"client_id":"test","rewards":["one"],"blacklist":["word"]});
+        write_json(&path, &saved).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(crate::App::try_new(dir.path()).is_err());
+        drop(lock);
+        assert_eq!(read_json(&path, Value::Null), saved);
+        assert_eq!(
+            crate::App::try_new(dir.path()).unwrap().0.inner.lock().s["client_id"],
+            "test"
+        );
+    }
+
+    #[test]
+    fn invalid_settings_remain_intact_until_repaired() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        fs::write(&path, b"{").unwrap();
+        assert!(crate::App::try_new(dir.path()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"{");
+    }
+
+    #[tokio::test]
+    async fn position_save_coalesces_seeks_and_cannot_overwrite_a_newer_edit() {
+        let dir = tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let pid = app.inner.lock().lib.active.clone();
+        let saved = || Library::load(dir.path()).lists[0].pos;
+        let stale = {
+            let mut engine = app.inner.lock();
+            let lib = &mut engine.lib;
+            lib.add(
+                &pid,
+                (0..5)
+                    .map(|i| json!({"url":format!("https://test/{i}")}))
+                    .collect(),
+            );
+            lib.set_pos(&pid, 1);
+            lib.set_pos(&pid, 2);
+            assert_eq!(saved(), 0);
+            lib.clone()
+        };
+        Library::flush_position(&app.inner).await;
+        assert_eq!(saved(), 2);
+        let temp = prepare_json(stale.path.as_ref().unwrap(), &stale);
+        let mut engine = app.inner.lock();
+        let lib = &mut engine.lib;
+        lib.rename(&pid, "Other");
+        lib.set_pos(&pid, 3);
+        lib.commit_position(stale.rev, temp);
+        assert_eq!(Library::load(dir.path()).lists[0].name, "Other");
+        assert_eq!(saved(), 2);
+        lib.flush_on_exit();
+        assert_eq!(saved(), 3);
     }
 
     #[test]

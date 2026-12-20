@@ -11,6 +11,7 @@ fn failed_history_is_recovered_before_twitch_can_issue_a_refund() {
         let mut e = app.inner.lock();
         enqueue(&mut e, 1);
         e.take_next();
+        e.current.as_mut().unwrap().heard = 30.;
         e.finish(true);
         assert!(e.history_dirty && dir.path().join("history.pending.json").is_file());
     }
@@ -65,7 +66,7 @@ fn stale_actions_and_stale_drop_targets_are_harmless() {
         &json!({"cmd":"pl_move","url":track(1)["url"],"target":track(3)["url"],"after":true}),
     );
     assert_eq!(
-        e.lib.get(&pid).unwrap().tracks,
+        e.lib.get(&pid).unwrap().tracks.as_slice(),
         [track(3), track(1), track(4)]
     );
 }
@@ -81,6 +82,7 @@ fn interrupted_order_keeps_position_and_seek_to_end_is_not_a_full_play() {
     e.position = 41.5;
     e.current.as_mut().unwrap().gain = Some(0.);
     e.play_now(second);
+    e.current.as_mut().unwrap().heard = 30.;
     e.finish(true);
     e.take_next();
     assert_eq!(e.elapsed(), 41.5);
@@ -92,6 +94,45 @@ fn interrupted_order_keeps_position_and_seek_to_end_is_not_a_full_play() {
     e.finish(true);
     assert_eq!(replies.try_recv().unwrap(), ("2".into(), true));
     assert_eq!(replies.try_recv().unwrap(), ("1".into(), false));
+}
+
+#[tokio::test]
+async fn completed_orders_count_only_audio_sent_to_the_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    for (n, duration, mirror_every, expected) in [(1, 31, 100, false), (2, 2, 1, true)] {
+        let playback = {
+            let mut e = app.inner.lock();
+            enqueue(&mut e, n);
+            e.take_next();
+            e.current.as_mut().unwrap().meta["duration"] = json!(duration);
+            e.meter()
+        };
+        playback.test_mirror(duration, mirror_every).await;
+        assert_eq!(playback.played(), duration as f64);
+        assert_eq!(playback.heard(), if n == 1 { 7.75 } else { 2. });
+        app.inner.lock().finish(true);
+        assert_eq!(replies.try_recv().unwrap(), (n.to_string(), expected));
+    }
+    // A restart must not hide a gap in the previous stream output.
+    let before = {
+        let mut e = app.inner.lock();
+        enqueue(&mut e, 3);
+        e.take_next();
+        e.current.as_mut().unwrap().meta["duration"] = json!(2.);
+        e.meter()
+    };
+    before.test_mirror(1, 100).await;
+    let after = {
+        let mut e = app.inner.lock();
+        e.command(&json!({"cmd":"pause"}));
+        e.command(&json!({"cmd":"pause"}));
+        e.meter()
+    };
+    after.test_mirror(1, 1).await;
+    app.inner.lock().finish(true);
+    assert_eq!(replies.try_recv().unwrap(), ("3".into(), false));
+    assert!(replies.try_recv().is_err());
 }
 
 #[test]
@@ -135,12 +176,7 @@ fn final_policy_uses_new_limits_and_both_urls() {
         e.received(&id, "viewer", &text);
         let old = e.s[field].take();
         e.s[field] = value;
-        e.commit_order(
-            id.clone(),
-            "viewer".into(),
-            text.clone(),
-            Ok((track(2), None)),
-        );
+        e.commit_order(id.clone(), text.clone(), Ok((track(2), None)));
         e.s[field] = old;
         assert!(e.orders.is_empty());
         assert_eq!(replies.try_recv().unwrap(), (id, false));
@@ -217,6 +253,43 @@ async fn failed_priority_order_leaves_the_background_and_next_order_intact() {
 }
 
 #[tokio::test]
+async fn tighter_limits_refund_a_queued_priority_order_before_interrupting_the_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let (generation, id) = {
+        let mut e = app.inner.lock();
+        e.s["orders_first"] = json!(true);
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        let pid = e.lib.active.clone();
+        e.lib.add(&pid, vec![track(1)]);
+        e.take_next();
+        let url = "http://127.0.0.1:9/song.wav";
+        let song = local(&mut e, Origin::Replay, url.into());
+        e.received("one", "viewer", url);
+        e.commit_order(
+            "one".into(),
+            url.into(),
+            Ok((song.meta.clone(), song.track().cloned())),
+        );
+        e.s["music_min_likes"] = json!(1);
+        (e.generation, e.orders[0].id)
+    };
+    timeout(
+        Duration::from_secs(2),
+        prepare_head(&app.inner, generation, id),
+    )
+    .await
+    .unwrap();
+    let e = app.inner.lock();
+    assert_eq!(e.generation, generation);
+    assert_eq!(e.current.as_ref().unwrap().meta, track(1));
+    assert!(e.orders.is_empty());
+    assert!(string(e.log.back().unwrap(), "reason").contains("лайков"));
+    assert_eq!(replies.try_recv().unwrap(), ("one".into(), false));
+    assert!(replies.try_recv().is_err());
+}
+
+#[tokio::test]
 #[ignore = "Uses real FFmpeg, loopback and muted audio"]
 async fn immediate_orders_wait_for_first_pcm_and_do_not_overtake() {
     use axum::{Router, routing::get};
@@ -244,6 +317,7 @@ async fn immediate_orders_wait_for_first_pcm_and_do_not_overtake() {
     let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     let (background, first) = {
         let mut e = app.inner.lock();
+        e.s["music_sites"] = json!(["127.0.0.1"]);
         e.s["orders_first"] = json!(true);
         e.s["volume_self"] = json!(0.);
         e.s["normalize"] = json!(false);

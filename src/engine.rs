@@ -69,7 +69,6 @@ struct Entry {
     resume_at: f64,
     gain: Option<f64>,
     live_gain: Option<crate::audio::LiveGain>,
-    sought_forward: bool,
     fulfilled: bool,
     received: Option<Instant>,
 }
@@ -233,7 +232,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(dir: &Path, reply: UnboundedSender<(String, bool)>) -> Self {
+    pub fn new(dir: &Path, reply: UnboundedSender<(String, bool)>, s: Value) -> Self {
         let mut engine = Self {
             instance: rand::random(),
             events: Default::default(),
@@ -245,7 +244,7 @@ impl Engine {
             proxy: String::new(),
             failures_for: None,
             like_cache: Cell::new(None),
-            s: store::settings(dir),
+            s,
             lib: Library::load(dir),
             dir: dir.into(),
             cache: Cache::new(dir),
@@ -294,7 +293,6 @@ impl Engine {
             resume_at: 0.,
             gain: None,
             live_gain: None,
-            sought_forward: false,
             fulfilled: false,
             received: None,
         }
@@ -474,7 +472,7 @@ impl Engine {
             .lib
             .like_target()
             .into_iter()
-            .flat_map(|p| &p.tracks)
+            .flat_map(|p| p.tracks.iter())
             .map(|t| url_key(string(t, "url")))
             .collect();
         let items: Vec<_> = self
@@ -713,15 +711,17 @@ impl Engine {
         if completed || played > 5. {
             self.fails = 0;
         }
-        // The end of a short song counts only if it was not skipped over.
+        // The source cursor includes forward seeks and dropped mirror frames.
+        // Only a genuinely complete short play can waive the 30-second rule.
         let ok = played >= REFUND_BEFORE
-            || (completed
-                && (!e.sought_forward || (e.duration() > 0. && played + 0.05 >= e.duration())));
+            || (completed && played > 0. && played + 0.05 >= self.elapsed());
         self.answer(
             &e,
             ok,
             if ok {
                 ""
+            } else if completed {
+                "воспроизведена только часть трека"
             } else {
                 "пропущен стримером"
             },
@@ -882,9 +882,6 @@ impl Engine {
                     } else {
                         t
                     };
-                    if pos > self.elapsed() {
-                        self.current.as_mut().unwrap().sought_forward = true;
-                    }
                     self.interrupt(pos);
                 }
             }

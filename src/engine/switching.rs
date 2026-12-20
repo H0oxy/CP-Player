@@ -264,12 +264,13 @@ async fn simultaneous_orders_share_one_probe_and_keep_separate_answers() {
     assert!(source.track.initial.as_ref().unwrap().take().is_none());
     server.abort();
     let mut e = app.inner.lock();
-    e.commit_order("one".into(), "a".into(), url.clone(), Ok(a));
+    e.commit_order("one".into(), url.clone(), Ok(a));
     e.s["blacklist"] = json!([url]);
-    e.commit_order("two".into(), "b".into(), url, Ok(b));
+    e.commit_order("two".into(), url, Ok(b));
     assert_eq!(e.orders.len(), 1);
     assert_eq!(answers.try_recv().unwrap(), ("two".into(), false));
     e.take_next();
+    e.current.as_mut().unwrap().heard = 3.;
     e.finish(true);
     assert_eq!(answers.try_recv().unwrap(), ("one".into(), true));
     assert!(answers.try_recv().is_err());

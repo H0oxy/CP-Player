@@ -1,5 +1,20 @@
 # CP Player local latency measurements
 
+## Concurrent orders in 0.8.3
+
+| Local Windows test | 0.8.2 | 0.8.3 |
+| --- | ---: | ---: |
+| Second event to card change | 1400 ms | 500 ms |
+| Ten events to last card start | 16.25 s | 1.83 s |
+| Add one search hit | 1606 ms | 0.89 ms |
+| Set playlist position, 500 / 5000 tracks | 0.97 / 2.45 ms | <0.001 ms each |
+| Cached priority order to output | 9.95 ms | 6.38 ms |
+| New priority WAV to output | 29.28 ms | 30.01 ms |
+
+Edge at 60 Hz with five real covers received synthetic accepted events. The second arrived about 400 ms after the first. Each browser row is one run to the first animation frame with changed text. In a burst, the last card now summarizes eight orders. A cover roll lasts 380 ms and can be disabled. See [order handling](bugs-0.8.3.md).
+
+Other rows use release medians. Five server calls added extensionless loopback WAV URLs with real yt-dlp versus a seeded search cache with known durations. Initial search and playback are excluded. Position updates use nine trials, batching 20,001 iterations for the in-memory path. Disk writes now run separately. Five muted runs of each switch scenario measured the first callback. The median interval across consecutive output callbacks stayed near 10 ms in all seven cases. Sub-period differences can reflect callback phase. Live Twitch, OBS and network sources were outside the comparison.
+
 ## Direct audio and repeated requests in 0.8.2
 
 An allowed single-file URL can go straight to FFmpeg even with query parameters. The path selects the demuxer. The decoder and cache use the full URL, while the display title uses the filename. Supported extensions are WAV, MP3, FLAC, OGG, OGA, OPUS, M4A, AIF and AIFF. The decoder must produce audio and report a finite duration without a bitrate estimate. Direct probes disallow redirects and external M4A data references. Orders that need view or like counts still use the catalogue. The same file probe also handles single-track imports, missing playlist durations and replays.
@@ -215,7 +230,7 @@ These are nearest-rank percentiles. With ten observations p95 is the slowest sam
 | Last primary callback carrying audio to output finish, primary only | 20 | 261.28 → 40.02 | 265.94 → 40.10 |
 | Same interval with a second output | 20 | 260.22 → 72.18 | 263.68 → 79.41 |
 
-The HTTP fixture publishes at varied offsets within each polling interval. The browser comparison used the two real widget HTML files in isolated headless Edge profiles at 500 × 170 with a local test server. Twenty accepted events were spaced 3137 ms apart with an otherwise idle widget. The timer ended on receipt of a callback from the opacity transition start of the notice layer. Both widgets displayed all 20 cards. During bursts different cards share the same display area for 1.8 seconds per card. A status update for the same order replaces its current card.
+The HTTP fixture publishes at varied offsets within each polling interval. The browser comparison used the two real widget HTML files in isolated headless Edge profiles at 500 × 170 with a local test server. Twenty accepted events were spaced 3137 ms apart with an otherwise idle widget. The timer ended on receipt of a callback from the opacity transition start of the notice layer. Both widgets displayed all 20 cards. Those builds held each card for 1.8 seconds. A status update for the same order replaces its current card.
 
 The audio fixture used a two-second 440 Hz stereo sine at 44.1 kHz. Every 20 ms the HTTP server released 4096 bytes of WAV or 512 bytes of 128 kb/s MP3. Faster probing preserved the entire PCM output byte for byte. Device tests used 200 ms of silence, one warm-up and 20 repetitions per output configuration. Both clocks delivered 8820 source frames. Finish time measures the drain after the primary callback. It excludes opening a new device and is not a measurement of silence between songs.
 

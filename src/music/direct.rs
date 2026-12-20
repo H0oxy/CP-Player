@@ -172,14 +172,7 @@ async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
         Ok(message)
     });
     let pcm = Prepared::from_probe(child, errors, seconds).await?;
-    // Never use a query parameter or its value as the public song title.
-    let filename = page
-        .split('?')
-        .next()?
-        .rsplit('/')
-        .next()?
-        .replace(['_', '-'], " ");
-    let info = json!({"url":page,"webpage_url":page,"title":filename,
+    let info = json!({"url":page,"webpage_url":page,
         "duration":seconds,"vcodec":"none","acodec":format});
     let mut track = parse_track(&info, proxy).ok()?;
     track.meta["direct_format"] = json!(format);

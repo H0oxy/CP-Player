@@ -451,6 +451,29 @@ mod tests {
         (playback, output)
     }
 
+    impl Playback {
+        // Feed 10 ms output callbacks and let the stream device lag independently.
+        pub(crate) async fn test_mirror(&self, seconds: usize, mirror_every: usize) {
+            self.require_stream();
+            self.buffers.lock().mirror = Some(VecDeque::new());
+            let mut out = Output {
+                playback: self.clone(),
+                devices: None,
+                notice: Box::new(|message| panic!("{message}")),
+            };
+            const FRAMES: usize = RATE / 100;
+            let mut mirror = vec![0; MAX_LAG * 2];
+            for n in 1..=seconds * 100 {
+                out.write(&[1; FRAMES * FRAME]).await.unwrap();
+                self.buffers.lock().render(&mut [0; FRAMES * 2]);
+                if n % mirror_every == 0 {
+                    self.buffers.lock().render_mirror(&mut mirror);
+                }
+            }
+            out.finish().await.unwrap();
+        }
+    }
+
     #[test]
     fn normalization_limits_gain_and_protects_peaks() {
         assert_eq!(loudness_gain(-8., 0.), -6.);

@@ -343,13 +343,11 @@ async fn missing_redemption_only_stops_retry_when_reward_is_gone() -> Result<()>
 }
 
 fn add(tw: &Twitch, id: &str, status: &str) {
-    let (oid, user, text) = tw
+    let (oid, text) = tw
         .redeem(&json!({"id":id,"reward":{"id":"mine"},"status":status,"user_input":"song"}))
         .unwrap();
     let track = json!({"url":"https://youtube.com/watch?v=test","title":"song","duration":120});
-    tw.engine
-        .lock()
-        .commit_order(oid, user, text, Ok((track, None)));
+    tw.engine.lock().commit_order(oid, text, Ok((track, None)));
     assert_eq!(
         tw.engine.lock().snapshot()["queue"]
             .as_array()
@@ -380,7 +378,6 @@ async fn manual_cancellation_removes_queued_or_checking_and_fulfilled_cannot_ref
     }
     tw.engine.lock().commit_order(
         "checking".into(),
-        "viewer".into(),
         "song".into(),
         Err(anyhow::anyhow!("late")),
     );
@@ -400,6 +397,47 @@ async fn manual_cancellation_removes_queued_or_checking_and_fulfilled_cannot_ref
         tw.engine.lock().history()["items"][0]["status"],
         "fulfilled"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_status_retries_live_orders_only_until_twitch_accounts_for_them() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let routes = Router::new().route(
+        REDEMPTIONS,
+        get(move |Query(q): Query<HashMap<String, String>>| {
+            let count = count.clone();
+            async move {
+                if q.contains_key("status") {
+                    return Json(json!({"data":[]}));
+                }
+                let statuses = match count.fetch_add(1, Ordering::SeqCst) {
+                    1 => json!([{"id":"queued","status":"CANCELED"}]),
+                    2 => json!([{"id":"open","status":"UNFULFILLED"}]),
+                    _ => json!([]),
+                };
+                Json(json!({"data":statuses}))
+            }
+        }),
+    );
+    let (tw, api) = mock_twitch(dir.path(), routes).await?;
+    tw.engine
+        .lock()
+        .offline_refund("other-channel", "user", "title");
+    add(&tw, "queued", "unfulfilled");
+    assert!(tw.scan(&api).await.1);
+    assert_eq!(tw.engine.lock().order_count(), 1);
+    assert!(!tw.scan(&api).await.1);
+    assert_eq!(tw.engine.lock().order_count(), 0);
+    assert_eq!(
+        tw.engine.lock().pending_answers(),
+        [("other-channel".into(), false)]
+    );
+    add(&tw, "open", "unfulfilled");
+    assert!(!tw.scan(&api).await.1);
+    assert_eq!(tw.engine.lock().order_count(), 1);
     Ok(())
 }
 

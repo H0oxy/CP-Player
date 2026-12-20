@@ -470,7 +470,7 @@ test("widget shows an order immediately, updates it in place and queues the next
   }
   const state = {instance: 1, widget:"cover", orders_seq:7};
   const data = {"/api/state":state};
-  const {get, timers, posts, tick} = await page("widget",data,{EventSource});
+  const {get, timers, posts, tick} = await page("widget",data,{EventSource,performance:{now:()=>0}});
   const emit = (seq,id,status,title) => events.onmessage({lastEventId:"1:" + seq,
     data: JSON.stringify({id,seq,status,title,user:"Listener"})});
   assert.equal(events.url, "/api/orders?instance=1&after=7&updates=true");
@@ -485,7 +485,7 @@ test("widget shows an order immediately, updates it in place and queues the next
   emit(11, 2, "accepted", "B");
   emit(11, 2, "accepted", "Repeated");
   assert.equal(get("n-title").textContent,"A");
-  timers.get(1800)();
+  timers.get(900)();
   assert.equal(get("n-title").textContent,"B");
   assert.deepEqual(posts, [
     {instance:1, id:1, status:"received"}, {instance:1, id:1, status:"accepted"},
@@ -508,13 +508,89 @@ test("widget recovers late order events when push delivery is unavailable", asyn
   const state = {instance: 9, widget:"cover", orders_seq:3};
   const data = {"/api/state":state, "/api/orders?instance=9&after=3&poll=true":{instance:9,
     events:[{id:2,seq:4,status:"accepted",title:"A"},{id:3,seq:5,status:"accepted",title:"B"}]}};
-  const {get,tick,timers} = await page("widget",data);
+  const {get,tick,timers} = await page("widget",data,{performance:{now:()=>0}});
   state.orders_seq = 5;
   await tick();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(get("n-title").textContent,"A");
-  timers.get(1800)();
+  timers.get(900)();
   assert.equal(get("n-title").textContent,"B");
+});
+
+test("a burst rolls to the next cover and groups the rest without losing decisions", async () => {
+  for (const count of [3, 4, 10, 128]) {
+    const state = {instance:1,widget:"cover",orders_seq:0};
+    const {get, timers, tick, run, posts} = await page("widget", {"/api/state":state}, {performance:{now:()=>0}});
+    const emit = (seq,id,status) => run(`receive({seq:${seq},id:${id},status:'${status}',title:'Track ${id}',user:'Viewer ${id}'})`);
+    for (let i=1;i<=count;i++) emit(i,i,"received");
+    for (let i=1;i<count;i++) emit(count+i,i,i===3 && count>3 ? "rejected" : "accepted");
+    assert.equal(get("n-title").textContent, "Track 1");
+    assert.equal(run("notices.length"), 2);
+    timers.get(900)();
+    assert.equal(get("n-title").textContent, "Track 2");
+    assert.equal(get("island").dataset.state, "notice");
+    timers.get(900)();
+    if (count === 3) {
+      assert.equal(get("n-title").textContent, "Проверяем…");
+      emit(6,3,"accepted");
+      assert.equal(get("n-title").textContent, "Track 3");
+    } else {
+      assert.match(get("n-title").textContent, new RegExp("Ещё " + (count - 2) + " заказ"));
+      assert.match(get("n-sub").textContent, /Проверяем 1/);
+      emit(2*count,count,"accepted");
+      assert.equal(get("n-sub").textContent, `Принято ${count-3} · Отказано 1`);
+      assert.equal(posts.length,3); // no fictitious acknowledgement for a batch
+      assert.equal(run("notices.length"),0);
+    }
+    timers.get(1800)();
+    assert.equal(run("shownNotice"),null);
+    emit(2*count+1, 200, "accepted");
+    emit(2*count+2, 201, "accepted");
+    state.widget="off"; await tick();
+    assert.equal(run("notices.length"),0);
+    assert.equal(run("shownNotice"),null);
+    assert.ok(!timers.has(900));
+  }
+});
+
+test("overlapping orders share the hold time and late decisions keep the group cover stable", async () => {
+  let now = 0;
+  const images = [];
+  class Image { set src(value) { images.push(value); } }
+  const {run,get,timers} = await page("widget", {"/api/state":{instance:1,widget:"cover"}}, {Image,performance:{now:()=>now}});
+  const emit = (id,status) => run(`receive({seq:cursor+1,id:${id},status:'${status}',thumbnail:'art${id}',title:'Order ${id}'})`);
+  emit(1,"accepted");
+  now = 400;
+  emit(2,"accepted");
+  emit(3,"accepted");
+  for (let id=4;id<=128;id++) emit(id,"received");
+  assert.deepEqual(images,["art2","art3"]);
+  now = 900;
+  timers.get(500)();
+  assert.equal(get("n-cover").src,"art2");
+  now = 1800;
+  timers.get(900)();
+  assert.equal(get("n-cover").src,"art3");
+  for (let id=4;id<=128;id++) emit(id,"accepted");
+  assert.equal(get("n-cover").src,"art3");
+  assert.equal(get("n-sub").textContent,"Принято 126");
+  assert.deepEqual(images,["art2","art3"]);
+  timers.get(1800)();
+  emit(129,"accepted");
+  now += 1450;
+  emit(130,"accepted");
+  timers.get(0)();
+  assert.equal(get("n-title").textContent,"Order 130");
+});
+
+test("in-place metadata changes preserve the playback session and expansion deadline",async()=>{
+  const state={instance:4,widget:"cover",expand:8,now:{eid:3,session:1,playing:true,elapsed:1,duration:20,
+    title:"Title",artist:"Artist",kind:"playlist",playlist:"Before"}};
+  const {tick,run,get}=await page("widget",{"/api/state":state});
+  const until=run("expandUntil");
+  state.now.playlist="After"; state.now.artist="New"; await tick();
+  assert.equal(get("sub").textContent,"New · «After»");
+  assert.equal(run("expandUntil"),until);
 });
 
 test("the state stream wins over an older poll, suppresses HTTP while healthy and falls back on disconnect", async () => {
@@ -634,4 +710,100 @@ test("unsaved Twitch IDs retry only the save and discovered rewards can be linke
   assert.match(row.children[1].lastChild.textContent,/вернуть нельзя/);
   await row.lastChild.onclick({currentTarget:row.lastChild});
   assert.deepEqual(posts,[{cmd:"tw_save"}, {cmd:"tw_link",rid:"r"}]);
+});
+
+test("playlist deletion requires two clicks on the same playlist and player instance", async () => {
+  const lists = ["a","b","c"].map(id => ({id, name:id, tracks:[]}));
+  const data = {"/api/state":{instance:1, rev:1, notices:[], queue:[]},
+    "/api/library":{rev:1, active:"a", lists, blacklist:[]}, "/api/cmd":{ok:true}};
+  const {get, run, tick, posts, timers} = await page("panel", data);
+  const del = get("pl-del");
+  del.onclick();
+  const oldTimer = timers.get(4000);
+  assert.equal(del.lastChild, "Удалить?");
+  data["/api/library"] = {rev:2, active:"b", lists:lists.slice(1), blacklist:[]};
+  await run("loadLibrary()");
+  assert.equal(run("viewPl"), "b");
+  assert.notEqual(del.lastChild, "Удалить?");
+  del.onclick();
+  oldTimer();
+  assert.equal(del.lastChild, "Удалить?");
+  assert.equal(posts.length, 0);
+  data["/api/state"] = {...data["/api/state"], instance:2, rev:2};
+  await tick();
+  await run("loadLibrary()");
+  del.onclick();
+  assert.equal(posts.length, 0);
+  await del.onclick();
+  assert.deepEqual(posts, [{cmd:"pl_delete", id:"b", instance:2}]);
+});
+
+test("settings cannot be saved before loading, on failure or from a superseded request", async () => {
+  const data = {"/api/state":{instance:1, rev:0, queue:[], notices:[]}};
+  const {get, run, posts} = await page("panel", data);
+  const save = get("s-save"), retry = get("s-retry");
+  await run("loadSettings()");
+  assert.ok(save.disabled && get("s-fields").disabled);
+  assert.ok(!get("s-load-error").classList.contains("hidden"));
+  await save.onclick();
+  let first;
+  data["/api/settings"] = new Promise(resolve => first = resolve);
+  const slow = retry.onclick();
+  await save.onclick();
+  assert.equal(posts.length, 0);
+  const settings = {instance:1, devices:[], music_sites:["youtube.com"], music_proxy:"", client_id:"new"};
+  data["/api/settings"] = {...settings, instance:2};
+  await retry.onclick();
+  assert.ok(save.disabled);
+  data["/api/settings"] = settings;
+  await retry.onclick();
+  first({...settings, client_id:"old"});
+  await slow;
+  assert.ok(!save.disabled && !get("s-fields").disabled);
+  assert.ok(get("s-load-error").classList.contains("hidden"));
+  assert.equal(get("s-client-id").value, "new");
+  data["/api/settings"] = {ok:true};
+  await save.onclick();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].instance, 1);
+  assert.ok(!("client_id" in posts[0]));
+  assert.deepEqual(posts[0].music_sites, ["youtube.com"]);
+  get("s-client-id").value = "changed";
+  await save.onclick();
+  assert.equal(posts[1].client_id, "changed");
+  await save.onclick();
+  assert.ok(!("client_id" in posts[2]));
+});
+
+test("history updates hearts when only the library changes and sends the displayed revision", async () => {
+  const row = {id:24, title:"Song", url:"https://example.test/music", liked:true};
+  const data = {"/api/state":{instance:2, rev:1, hist:8, queue:[], notices:[]},
+    "/api/history":{instance:2, rev:8, library_rev:1, items:[row]}, "/api/cmd":{ok:true}};
+  const {get, run, tick, posts} = await page("panel", data);
+  await run("tab='hist'; loadHistory()");
+  const heart = () => get("hist-list").firstChild.lastChild;
+  assert.ok(heart().classList.contains("on"));
+  data["/api/history"] = {...data["/api/history"], library_rev:2, items:[{...row, liked:false}]};
+  data["/api/state"].rev = 2;
+  await tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(!heart().classList.contains("on"));
+  await heart().onclick();
+  assert.deepEqual(posts, [{cmd:"hist_like", hid:24, instance:2, library_rev:2}]);
+});
+
+test("a playlist search result reuses the server lookup and reports newly blocked songs", async () => {
+  const track = {url:"https://www.youtube.com/watch?v=abcdefghijk", title:"Track", artist:"Singer"};
+  const data = {"/api/state":{instance:7, rev:1, notices:[], queue:[]},
+    "/api/library":{rev:1, active:"p", lists:[{id:"p", name:"Mix", tracks:[]}], blacklist:[]},
+    "/api/cmd":{ok:true, instance:7, search_id:"lookup", results:[track]}};
+  const {get, run, posts} = await page("panel", data);
+  await run("search('Singer Track')");
+  data["/api/cmd"] = {ok:true, added:0, banned:1};
+  const add = get("pl-found").firstChild.lastChild;
+  await add.onclick();
+  assert.deepEqual(posts, [{cmd:"pl_search", q:"Singer Track"},
+    {cmd:"pl_add", id:"p", url:track.url, instance:7, search_id:"lookup"}]);
+  assert.match(get("pl-status").textContent, /чёрном списке/);
+  assert.equal(add.disabled, false);
 });

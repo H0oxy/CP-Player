@@ -207,6 +207,8 @@ textarea{resize:vertical;min-height:84px}
 .bl .k svg.i{width:14px;height:14px}
 
 /* --- настройки --- */
+#s-fields{display:flex;flex-direction:column;gap:10px;min-width:0;margin:0;padding:0;border:0}
+#s-load-error{align-items:center;justify-content:space-between}
 .form{display:flex;flex-direction:column;gap:12px}
 .lbl{display:block;font-size:12px;font-weight:600;color:var(--dim);margin-bottom:5px}
 .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:8px}
@@ -468,6 +470,11 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
 
 <!-- ============ Настройки ============ -->
 <section id="t-set" class="hidden">
+  <div class="note hidden" id="s-load-error" role="alert">
+    <span>Не удалось загрузить настройки.</span>
+    <button class="pbtn" id="s-retry">Повторить</button>
+  </div>
+  <fieldset id="s-fields" disabled>
   <div class="card form">
     <div class="rowh"><b>Звук</b></div>
     <div><span class="lbl">Себе — наушники</span><select id="s-dev-self"></select></div>
@@ -522,7 +529,8 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
     <div><span class="lbl">Виджет — источник «Браузер», 500×170 (с клипом 500×440)</span>
       <div class="url"><span class="mono" id="u-widget"></span><button class="mini" data-copy="u-widget" title="Скопировать"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
   </div>
-  <button class="pbtn save" id="s-save"><svg class="i"><use href="#i-check"/></svg>Сохранить</button>
+  </fieldset>
+  <button class="pbtn save" id="s-save" disabled><svg class="i"><use href="#i-check"/></svg>Сохранить</button>
 </section>
 </main>
 <div id="toasts" aria-live="polite"></div>
@@ -589,6 +597,7 @@ function toast(text) {
 let tab = "now";
 function go(name) {
   tab = name;
+  if (name !== "lists") resetPlaylistDelete();
   document.querySelectorAll(".tab").forEach(b => b.classList.toggle("sel", b.dataset.tab === name));
   for (const t of ["now", "lists", "hist", "ban", "tw", "set"]) $("t-" + t).classList.toggle("hidden", t !== name);
   if (name === "hist") loadHistory();
@@ -667,7 +676,8 @@ async function tick() {
 }
 function applyState(s) {
   if (S && s.instance !== S.instance) {
-    libRev = 0; histRev = -1; lastNotice = null; twClientId = null;
+    lib = null; libRev = 0; histRev = -1; lastNotice = null; twClientId = null;
+    resetPlaylistDelete();
     historyApplied = ++historyRequest;
     libraryApplied = ++libraryRequest;
     queueKey = "";
@@ -686,7 +696,7 @@ function applyState(s) {
       : s.twitch.busy ? "Twitch подключается…" : s.twitch.client_id ? "Twitch: войдите" : "Twitch: нет Client ID";
   }
   if (tab === "tw" && !pendingReads.has("/api/twitch")) loadTwitch();
-  if (tab === "hist" && s.hist !== histRev && !pendingReads.has("/api/history")) loadHistory();
+  if (tab === "hist" && (s.hist !== histRev || s.rev !== histLibraryRev) && !pendingReads.has("/api/history")) loadHistory();
   renderNow(s);
   renderVol(s);
   document.querySelectorAll("#wmode button").forEach(b => b.classList.toggle("sel", b.dataset.mode === s.widget));
@@ -936,8 +946,9 @@ $("w-expand").addEventListener("input", e => { dragging = "expand"; paintRange(e
 $("w-expand").addEventListener("change", e => { cmd("widget_expand", {value: +e.target.value}); setTimeout(() => dragging = null, 800); });
 
 /* --- плейлисты --- */
-let viewPl = null, confirmDel = 0, libraryRequest = 0, libraryApplied = 0;
+let viewPl = null, confirmDel = null, libraryRequest = 0, libraryApplied = 0;
 function showPlaylist(pid) {
+  if (pid !== viewPl) resetPlaylistDelete();
   libraryApplied = ++libraryRequest;
   libRev = 0;
   viewPl = pid;
@@ -959,9 +970,10 @@ async function loadLibrary() {
 }
 function renderLists() {
   if (!lib) return;
+  if (confirmDel && confirmDel.id !== viewPl) resetPlaylistDelete();
   const chips = lib.lists.map(p => h("button", {class: "pl" + (p.id === viewPl ? " sel" : ""),
       title: p.id === lib.active ? "Играет сейчас" : "Открыть и играть этот плейлист",
-      onclick: () => { viewPl = p.id; confirmDel = 0; if (p.id !== lib.active) cmd("pl_select", {id: p.id}); renderLists(); }},
+      onclick: () => { viewPl = p.id; if (p.id !== lib.active) cmd("pl_select", {id: p.id}); renderLists(); }},
     p.id === lib.active ? h("span", {class: "eq" + (S && S.now && S.now.playing ? "" : " still")}, h("i"), h("i"), h("i")) : null,
     p.source ? icon("cloud") : null, p.name, h("small", {text: p.tracks.length})));
   chips.push(h("button", {class: "pl add", title: "Новый плейлист",
@@ -1009,6 +1021,7 @@ function trackUrl(text) {
   return /^[\w-]+(\.[\w-]+)+\/\S*$/.test(text) ? "https://" + text : null;
 }
 async function search(q) {  // название — 5 вариантов с YouTube, стример выбирает
+  const instance = S?.instance;
   const btn = $("pl-add"), st = $("pl-status"), ul = $("pl-found");
   btn.disabled = true; btn.replaceChildren(h("span", {class: "spin"}));
   st.className = "status"; st.textContent = "Ищу «" + q + "»…";
@@ -1021,9 +1034,9 @@ async function search(q) {  // название — 5 вариантов с YouT
     const add = h("button", {class: "mini", title: "В плейлист"}, icon("plus"));
     add.onclick = async () => {
       add.disabled = true;
-      const a = await cmd("pl_add", {id: viewPl, url: t.url});
-      if (a.ok) { add.classList.add("ok"); add.replaceChildren(icon("check")); st.className = "status ok"; st.textContent = a.added ? "Добавлено: " + t.title : "Уже в плейлисте"; }
-      else { add.disabled = false; st.className = "status err"; st.textContent = a.error || "Не получилось"; }
+      const a = await cmd("pl_add", {id: viewPl, url: t.url, search_id: r.search_id, instance: r.instance ?? instance});
+      if (a.ok && !a.banned) { add.classList.add("ok"); add.replaceChildren(icon("check")); st.className = "status ok"; st.textContent = a.added ? "Добавлено: " + t.title : "Уже в плейлисте"; }
+      else { add.disabled = false; st.className = "status err"; st.textContent = a.error || (a.banned ? "Трек в чёрном списке" : "Не получилось"); }
     };
     return h("li", {class: "item"}, thumb(t.thumbnail),
       h("div", {class: "it"}, h("div", {class: "t", text: t.title, title: t.title}),
@@ -1055,12 +1068,23 @@ async function addLink() {
 $("pl-add").onclick = addLink;
 $("pl-url").onkeydown = e => { if (e.key === "Enter") addLink(); };
 $("pl-shuffle").onclick = () => cmd("pl_shuffle", {id: viewPl});
+function resetPlaylistDelete() {
+  if (!confirmDel) return;
+  confirmDel = null;
+  $("pl-del").classList.remove("gbtn", "danger");
+  $("pl-del").replaceChildren(icon("trash"));
+}
 $("pl-del").onclick = () => {  // два нажатия: confirm() в доке OBS может не работать
+  if (!S || !lib?.lists.some(p => p.id === viewPl) || lib.lists.length < 2) return;
   const b = $("pl-del");
-  if (Date.now() - confirmDel < 4000) { confirmDel = 0; cmd("pl_delete", {id: viewPl}); b.classList.remove("gbtn", "danger"); b.replaceChildren(icon("trash")); return; }
-  confirmDel = Date.now();
+  if (confirmDel && confirmDel.id === viewPl && confirmDel.instance === S.instance && Date.now() - confirmDel.at < 4000) {
+    const {id, instance} = confirmDel;
+    resetPlaylistDelete();
+    return cmd("pl_delete", {id, instance});
+  }
+  const confirmation = confirmDel = {id:viewPl, instance:S.instance, at:Date.now()};
   b.classList.add("gbtn", "danger"); b.replaceChildren(icon("trash"), "Удалить?");
-  setTimeout(() => { if (Date.now() - confirmDel >= 4000) { b.classList.remove("gbtn", "danger"); b.replaceChildren(icon("trash")); } }, 4100);
+  setTimeout(() => { if (confirmDel === confirmation) resetPlaylistDelete(); }, 4000);
 };
 $("pl-pen").onclick = () => {
   const inp = $("pl-rename");
@@ -1088,7 +1112,7 @@ $("pl-new-name").onkeydown = e => { if (e.key === "Enter") createPl(); if (e.key
 
 /* --- чёрный список --- */
 /* --- история заказов --- */
-let histRev = -1, historyRequest = 0, historyApplied = 0;
+let histRev = -1, histLibraryRev = -1, historyRequest = 0, historyApplied = 0;
 const STATUS = {played: "сыграно", refund: "баллы возвращены", refused: "не принят", pending: "Ожидает подтверждения Twitch",
   unconfirmed: "Возврат не подтверждён", fulfilled: "Выполнено в Twitch"};
 function when(t) {
@@ -1099,9 +1123,11 @@ async function loadHistory() {
   const request = ++historyRequest;
   let r;
   try { r = await read("/api/history"); } catch (e) { return; }
-  if (request < historyApplied) return;
+  if (request < historyApplied || (r.instance != null && S && r.instance !== S.instance)) return;
   historyApplied = request;
   histRev = r.rev;
+  const instance = r.instance ?? S?.instance, library_rev = r.library_rev ?? S?.rev;
+  histLibraryRev = library_rev;
   $("hist-list").replaceChildren(...r.items.map(x => h("li", {class: "item"},
     thumb(x.thumbnail),
     h("div", {class: "it"}, h("div", {class: "t", text: x.title, title: x.title}),
@@ -1110,7 +1136,7 @@ async function loadHistory() {
         x.reason ? h("span", {text: ": " + x.reason, title: x.reason}) : null)),
     x.url ? h("button", {class: "heart" + (x.liked ? " on" : ""), title: x.liked ? "Убрать из своего плейлиста" : "В свой плейлист",
       onclick: async () => {
-        const res = await cmd("hist_like", {hid: x.id});
+        const res = await cmd("hist_like", {hid: x.id, instance, library_rev});
         if (res.need_playlist) toast("Своих плейлистов нет — создайте на вкладке «Плейлисты» или нажмите ♥ у играющего трека");
         else if (res.added) toast("♥ в «" + res.added + "»");
         loadHistory();
@@ -1246,9 +1272,20 @@ $("tw-save").onclick = async () => {
 };
 
 /* --- настройки --- */
+let settingsRequest = 0, settingsInstance = null, savedClientId = "";
+$("s-retry").onclick = loadSettings;
 async function loadSettings() {
+  const request = ++settingsRequest;
+  settingsInstance = null;
+  $("s-save").disabled = $("s-fields").disabled = true;
+  $("s-load-error").classList.add("hidden");
   let s;
-  try { s = await read("/api/settings"); } catch (e) { return; }
+  try { s = await read("/api/settings"); } catch {}
+  if (request !== settingsRequest) return;
+  if (!Array.isArray(s?.devices) || !Array.isArray(s.music_sites) || (S && s.instance != null && s.instance !== S.instance)) {
+    $("s-load-error").classList.remove("hidden");
+    return;
+  }
   const fill = (sel, first, cur) => {
     const names = s.devices.includes(cur) || !cur ? s.devices : [cur, ...s.devices];
     sel.replaceChildren(h("option", {value: "", text: first}),
@@ -1259,7 +1296,7 @@ async function loadSettings() {
   fill($("s-dev-stream"), "Нет — один выход на всё", s.device_stream);
   const cable = s.devices.find(n => /cable input/i.test(n));
   if (cable && !s.device_stream) $("s-dev-stream").options[0].textContent = "Нет — один выход (есть " + cable + ")";
-  $("s-client-id").value = s.client_id || "";
+  savedClientId = $("s-client-id").value = s.client_id || "";
   $("s-views").value = s.music_min_views; $("s-likes").value = s.music_min_likes; $("s-max").value = s.music_max_minutes;
   $("s-sites").value = s.music_sites.join("\n"); $("s-proxy").value = s.music_proxy;
   $("s-first").checked = s.orders_first; $("s-norm").checked = s.normalize;
@@ -1267,10 +1304,18 @@ async function loadSettings() {
   $("s-cover-transition").checked = s.cover_transition !== false;
   $("s-music-glow").checked = s.music_glow !== false;
   $("u-panel").textContent = s.panel_url; $("u-widget").textContent = s.widget_url;
+  settingsInstance = s.instance ?? S?.instance;
+  $("s-save").disabled = $("s-fields").disabled = false;
 }
 $("s-save").onclick = async () => {
+  if (settingsInstance == null || $("s-save").disabled || (S && settingsInstance !== S.instance)) return;
+  const request = settingsRequest;
+  $("s-save").disabled = true;
+  // В другом окне уже могли поменять Client ID. Повтор старого ID прервёт вход в Twitch.
+  const clientId = $("s-client-id").value.trim();
   const r = await post("/api/settings", {
-    client_id: $("s-client-id").value.trim(),
+    instance: settingsInstance,
+    client_id: clientId === savedClientId ? undefined : clientId,
     device_self: $("s-dev-self").value, device_stream: $("s-dev-stream").value,
     music_min_views: +$("s-views").value || 0, music_min_likes: +$("s-likes").value || 0,
     music_max_minutes: +$("s-max").value || 0,
@@ -1280,7 +1325,12 @@ $("s-save").onclick = async () => {
     music_sites: $("s-sites").value.split("\n").map(x => x.trim()).filter(Boolean),
     music_proxy: $("s-proxy").value.trim()
   });
-  if (r.ok) twClientId = null;
+  if (request !== settingsRequest) return;
+  $("s-save").disabled = false;
+  if (r.ok && clientId !== savedClientId) {
+    savedClientId = clientId;
+    twClientId = null;
+  }
   toast(r.ok ? "Сохранено. Устройства — со следующего трека" : r.error);
   tick();
 };

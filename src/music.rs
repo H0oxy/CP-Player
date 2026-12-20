@@ -275,7 +275,12 @@ fn metadata(e: &Value) -> Value {
     let page = first(e, &["webpage_url", "url"]);
     let mut title = first(e, &["track", "title"]).to_owned();
     if title.is_empty() {
+        // Only a filename can stand in for a missing title, never a signed
+        // query or a fragment. Preserve the original URL for the player.
         title = page
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
             .trim_end_matches('/')
             .rsplit('/')
             .next()
@@ -548,6 +553,25 @@ pub async fn resolve(page: &str, proxy: &str) -> Result<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_titles_use_only_the_file_name() {
+        let page = "https://cdn.test/Звук_1-2.mp3?sig=secret/path#more";
+        for field in ["url", "webpage_url"] {
+            let track = metadata(&json!({field:page}));
+            assert_eq!(track["url"], page);
+            assert_eq!(track["title"], "Звук 1 2.mp3");
+        }
+        assert_eq!(
+            metadata(&json!({"url":"https://a/b/#one/two"}))["title"],
+            "b"
+        );
+        assert_eq!(
+            metadata(&json!({"url":page,"title":"Track #1?"}))["title"],
+            "Track #1?"
+        );
+    }
+
     #[tokio::test]
     async fn promotion_skips_the_background_backlog() {
         let pool = Semaphore::new(0);

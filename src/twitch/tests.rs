@@ -255,10 +255,7 @@ async fn only_own_rewards_and_one_answer_per_order() -> Result<()> {
     for id in ["played", "refused", "pending"] {
         let event =
             json!({"id":id,"user_login":"viewer","user_input":"song","reward":{"id":"own"}});
-        assert_eq!(
-            tw.redeem(&event),
-            Some((id.into(), "viewer".into(), "song".into()))
-        );
+        assert_eq!(tw.redeem(&event), Some((id.into(), "song".into())));
         assert!(tw.redeem(&event).is_none());
     }
     tw.answer("played", true);

@@ -21,6 +21,8 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
+pub(crate) const MAX_ORDERS: usize = 128;
+
 #[derive(Clone)]
 pub struct Twitch {
     engine: Shared,

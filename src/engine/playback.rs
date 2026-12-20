@@ -12,17 +12,34 @@ pub(super) struct Start {
     seek: f64,
 }
 
-fn policy(item: &Entry, track: &Track, settings: &Value) -> Result<bool, Failure> {
+fn policy(item: &Entry, track: &Track, expected: f64, settings: &Value) -> Result<bool, Failure> {
     let alternate = track.site == "soundcloud.com"
         && (music::fallback::youtube(item.url()) || item.meta["from_youtube"] == true);
     if alternate {
-        music::fallback::recheck(track, settings, matches!(item.origin, Origin::Order(_)))
+        music::fallback::recheck(track, settings, false)
             .map_err(|e| Failure::Rejected(e.to_string()))?;
     }
-    for meta in [&item.meta, &track.meta] {
-        if let Some(reason) = store::banned(settings, meta) {
-            return Err(Failure::Rejected(reason));
+    if let Some(reason) = store::banned(settings, &item.meta) {
+        return Err(Failure::Rejected(reason));
+    }
+    // Recheck the resolved recording before its first output. A resume is
+    // not a new order. Never transfer counts to a different recording.
+    if matches!(item.origin, Origin::Order(_)) && item.heard == 0. {
+        let mut meta = track.meta.clone();
+        let url = string(&meta, "url");
+        if item.url() == url || item.key() == url_key(url) {
+            for key in ["view_count", "like_count"] {
+                if meta[key].is_null() {
+                    meta[key] = item.meta[key].clone();
+                }
+            }
         }
+        let duration = meta["duration"].as_f64().unwrap_or_default();
+        meta["duration"] = json!(duration.max(expected));
+        music::recheck(item.url(), &meta, settings)
+            .map_err(|e| Failure::Rejected(e.to_string()))?;
+    } else if !alternate && let Some(reason) = store::banned(settings, &track.meta) {
+        return Err(Failure::Rejected(reason));
     }
     Ok(alternate)
 }
@@ -54,7 +71,6 @@ async fn prepare(
             .await;
         result.map_err(Failure::Stream)?
     };
-    policy(item, &track, &settings)?;
     let key = item.audio_key();
     let cached = cached.or_else(|| cache.file(&key));
     let local = cached.is_some();
@@ -64,6 +80,7 @@ async fn prepare(
             .filter(|d| *d > 0.)
             .unwrap_or(item.duration())
     });
+    policy(item, &track, expected, &settings)?;
     let seek = cached
         .as_ref()
         .map_or(requested, |c| requested.min((c.seconds - 0.5).max(0.)));
@@ -130,7 +147,7 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
             return;
         }
         let result = result.and_then(|start| {
-            policy(&item, &start.track, &e.s)?;
+            policy(&item, &start.track, start.expected, &e.s)?;
             Ok(start)
         });
         let reason = match result {
@@ -181,7 +198,7 @@ async fn attempt(
         if e.generation != generation {
             return Ok(());
         }
-        let alternate = policy(&item, &track, &e.s)?;
+        let alternate = policy(&item, &track, expected, &e.s)?;
         if alternate && item.alternative.is_none() {
             e.notice("YouTube недоступен. Нашёл этот трек на SoundCloud");
         }
@@ -373,4 +390,55 @@ pub(super) async fn play_current(inner: &Shared, generation: u64) {
         }
         return;
     }
+}
+
+#[test]
+fn playback_rechecks_the_resolved_order_and_keeps_only_matching_verified_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let url = "https://rutube.ru/video/abcdef/";
+    let mut item = app.inner.lock().entry(
+        Origin::Order("o".into()),
+        json!({"url":url,"duration":58.,"like_count":4,"view_count":50}),
+        "viewer".into(),
+    );
+    let mut settings = json!({"music_sites":["rutube.ru","youtube.com","soundcloud.com"],
+        "music_min_views":50,"music_min_likes":4,"music_max_minutes":1});
+    let mut track = Track {
+        initial: None,
+        secondary: None,
+        checked: Instant::now(),
+        meta: json!({"url":url,"duration":58.}),
+        site: "rutube.ru".into(),
+        audio: music::Stream {
+            url: String::new(),
+            headers: String::new(),
+        },
+        video: None,
+        proxy: String::new(),
+    };
+    // RuTube likes can come from a separate request during validation.
+    assert!(policy(&item, &track, 58., &settings).is_ok());
+    assert!(policy(&item, &track, 61., &settings).is_err());
+    track.meta["duration"] = json!(61.);
+    assert!(policy(&item, &track, 58., &settings).is_err());
+    track.meta["duration"] = json!(58.);
+    track.meta["like_count"] = json!(0);
+    assert!(policy(&item, &track, 58., &settings).is_err());
+    track.meta["like_count"] = Value::Null;
+    settings["music_min_views"] = json!(51);
+    assert!(policy(&item, &track, 58., &settings).is_err());
+    settings["music_min_views"] = json!(50);
+    settings["music_sites"] = json!(["youtube.com", "soundcloud.com"]);
+    assert!(policy(&item, &track, 58., &settings).is_err());
+    item.heard = 1.;
+    assert!(policy(&item, &track, 58., &settings).is_ok());
+    item.heard = 0.;
+    item.meta["url"] = json!("https://www.youtube.com/watch?v=abcdef12345");
+    track.site = "soundcloud.com".into();
+    track.meta["url"] = json!("https://soundcloud.com/artist/song");
+    assert!(policy(&item, &track, 58., &settings).is_err());
+    track.meta["like_count"] = json!(4);
+    track.meta["view_count"] = json!(50);
+    assert!(matches!(policy(&item, &track, 58., &settings), Ok(true)));
 }

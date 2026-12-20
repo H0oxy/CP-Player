@@ -155,6 +155,7 @@ fn failed_reconnect_keeps_order_position_and_next_item() {
     let next = enqueue(&mut e, 2);
     e.take_next();
     e.position = 45.25;
+    e.current.as_mut().unwrap().heard = 45.25;
     assert!(e.retry(0, &anyhow::anyhow!("reset")));
     assert!(e.retry(1, &anyhow::anyhow!("timeout")));
     assert!(!e.retry(2, &anyhow::anyhow!("HTTP Error 404: not found")));
@@ -396,6 +397,7 @@ async fn arriving_orders_are_cached_while_playing_and_switch_offline() {
     };
     let first = {
         let mut engine = app.inner.lock();
+        engine.s["music_sites"] = json!(["127.0.0.1"]);
         engine.s["normalize"] = json!(false);
         engine.s["volume_self"] = json!(0.);
         add(&mut engine, 1)
@@ -585,6 +587,7 @@ async fn auto_resume_waits_out_a_long_outage_and_answers_once() {
         let mut e = app.inner.lock();
         e.s["volume_self"] = json!(0.);
         e.s["volume_stream"] = json!(0.);
+        e.s["music_sites"] = json!(["127.0.0.1"]);
         let mut item = regression::local(&mut e, Origin::Order("resume".into()), url.clone());
         let id = item.id;
         let track = Arc::get_mut(&mut item.ready)
@@ -662,6 +665,8 @@ async fn check_recovery(duration: f64) {
     let (id, generation, key) = {
         let mut engine = app.inner.lock();
         engine.s["volume_self"] = json!(0.);
+        engine.s["music_sites"] = json!(["127.0.0.1"]);
+        engine.s["music_max_minutes"] = json!(0);
         let meta = json!({"title":"Test","duration":duration,"url":format!("{base}/full.wav")});
         let item = engine.entry(Origin::Order("oid".into()), meta.clone(), "tester".into());
         let track = Track {

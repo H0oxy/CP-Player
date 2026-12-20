@@ -150,7 +150,7 @@ impl Engine {
         self.notice(format!("Заказ от {} не принят: {reason}", item.user));
     }
 
-    pub fn commit_order(&mut self, oid: String, _user: String, text: String, result: Validation) {
+    pub fn commit_order(&mut self, oid: String, text: String, result: Validation) {
         // Cancellation, logout or a duplicate result can win the race.
         if !self.checking.contains_key(&oid) {
             return;
@@ -289,7 +289,7 @@ pub async fn validate(inner: Shared, oid: String, text: String) -> Validation {
 pub async fn order(inner: Shared, oid: String, user: String, text: String) {
     inner.lock().received(&oid, &user, &text);
     let result = validate(inner.clone(), oid.clone(), text.clone()).await;
-    inner.lock().commit_order(oid, user, text, result);
+    inner.lock().commit_order(oid, text, result);
 }
 
 #[cfg(test)]
@@ -320,13 +320,9 @@ mod tests {
             proxy: String::new(),
         });
         e.received("one", "a", text);
-        e.commit_order(
-            "one".into(),
-            "a".into(),
-            text.into(),
-            Ok((meta, Some(t.clone()))),
-        );
+        e.commit_order("one".into(), text.into(), Ok((meta, Some(t.clone()))));
         assert_eq!(e.orders.len(), 1);
+        assert_eq!(e.orders[0].user, "a");
         assert!(Arc::ptr_eq(
             &e.repeat(q, "Artist song").unwrap().1.unwrap(),
             &t
