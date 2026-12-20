@@ -11,6 +11,17 @@ const SCOPES: [&str; 2] = ["channel:manage:redemptions", "channel:read:redemptio
 pub(super) const REWARDS: &str = "/channel_points/custom_rewards";
 const REDEMPTIONS: &str = "/channel_points/custom_rewards/redemptions";
 
+#[derive(Debug)]
+pub(super) struct PointsUnavailable;
+
+impl std::fmt::Display for PointsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("На этом канале недоступны баллы Twitch")
+    }
+}
+
+impl std::error::Error for PointsUnavailable {}
+
 pub(super) struct Api {
     http: Client,
     oauth: String,
@@ -345,10 +356,15 @@ impl Api {
                 _ if status.is_success() => return Ok(res.json().await?),
                 _ => {
                     let data = res.json::<Value>().await.unwrap_or_default();
-                    bail!(
-                        "{status}: {}",
-                        data["message"].as_str().unwrap_or("Ошибка Twitch")
-                    );
+                    let message = data["message"].as_str().unwrap_or("Ошибка Twitch");
+                    if status == StatusCode::FORBIDDEN
+                        && message
+                            .to_ascii_lowercase()
+                            .contains("must have partner or affiliate status")
+                    {
+                        return Err(PointsUnavailable.into());
+                    }
+                    bail!("{status}: {message}");
                 }
             }
         }

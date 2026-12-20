@@ -2,6 +2,77 @@ use super::*;
 use std::fs;
 
 #[test]
+fn rapid_skips_advance_once_and_pending_selection_can_be_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, (1..=4).map(track).collect());
+    e.take_next();
+    assert!(e.skip_live());
+    let token = e.target();
+    assert_eq!(e.selection.as_ref().unwrap().item.meta, track(2));
+    assert!(e.skip_live());
+    assert_ne!(token, e.target());
+    assert_eq!(e.selection.as_ref().unwrap().item.meta, track(3));
+    assert_eq!(e.current.as_ref().unwrap().meta, track(1));
+    e.finish(true); // the old song ran out while the new decoder was starting
+    assert_eq!(e.current.as_ref().unwrap().meta, track(3));
+    assert_eq!(e.previous.len(), 1);
+    assert_eq!(e.lookahead()[0].meta, track(4));
+
+    let removed = enqueue(&mut e, 5);
+    assert!(e.skip_live());
+    e.command(&json!({"cmd":"remove","eid":removed})).unwrap();
+    assert!(!e.valid_choice(e.selection.as_ref().unwrap()));
+    assert_eq!(replies.try_recv().unwrap(), ("5".to_string(), false));
+    e.finish(true);
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().meta, track(4));
+    assert!(e.skip_live());
+    e.command(&json!({"cmd":"pause"})).unwrap();
+    assert!(e.paused && e.target().is_none());
+    assert_eq!(e.current.as_ref().unwrap().meta, track(4));
+    assert!(replies.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn local_test_order_uses_rules_and_priority_without_a_redemption() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let url = "https://www.youtube.com/watch?v=abcdef12345";
+    {
+        let mut e = app.inner.lock();
+        e.s["orders_first"] = json!(true);
+        let pid = e.lib.active.clone();
+        let mut song = local(&mut e, Origin::Playlist(pid), url.into());
+        let ready = Arc::get_mut(&mut song.ready).unwrap().get_mut().unwrap();
+        let t = Arc::get_mut(ready.as_mut().unwrap()).unwrap();
+        t.meta["repeatable"] = json!(true);
+        t.meta["duration"] = json!(120.);
+        e.select_entry(song, 0.);
+    }
+    test_order(app.inner.clone(), url.into()).await.unwrap();
+    {
+        let mut e = app.inner.lock();
+        let id = e.immediate().unwrap().id;
+        assert_eq!(e.snapshot()["queue"][0]["kind"], "test");
+        assert_eq!(e.snapshot()["queue"][0]["refundable"], false);
+        assert_eq!(e.added["status"], "accepted");
+        assert_eq!(e.order_count(), 0);
+        e.play_now(id);
+        assert_eq!(e.widget_snapshot()["now"]["kind"], "order");
+        assert_eq!(e.widget_snapshot()["now"]["user"], "Тест");
+        e.finish(true);
+        e.s["blacklist"] = json!([url]);
+    }
+    assert!(test_order(app.inner.clone(), url.into()).await.is_err());
+    let e = app.inner.lock();
+    assert!(e.log.is_empty() && e.orders.is_empty());
+    assert!(replies.try_recv().is_err());
+}
+
+#[test]
 fn panel_previews_only_four_playlist_tracks_without_consuming_or_exposing_them() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = App::new(dir.path());

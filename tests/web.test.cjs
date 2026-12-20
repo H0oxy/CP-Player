@@ -1187,3 +1187,41 @@ test("late artwork updates the dock without rewinding playback time", async () =
   assert.equal(get("np-cover").src,"blob:one");
   assert.equal(run("at"),start);
 });
+
+test("an ineligible channel offers a local order and an explicit retry", async () => {
+  const twitch={login:"channel",online:false,points_unavailable:true,rewards:[]};
+  const state={instance:4,rev:0,queue:[],notices:[],twitch};
+  const {get,posts,run}=await page("panel",{"/api/state":state,"/api/twitch":twitch,"/api/cmd":{ok:true}});
+  await run("loadTwitch()");
+  assert.match(get("tw-who").textContent,/Баллы канала недоступны/);
+  assert.ok(get("tw-form").classList.contains("hidden"));
+  assert.ok(!get("tw-test").classList.contains("hidden"));
+  assert.equal(posts.length,0);
+  get("tw-test-query").value="  artist song  ";
+  await get("tw-test-send").onclick();
+  assert.deepEqual(posts[0],{cmd:"test_order",instance:4,text:"artist song"});
+  assert.equal(get("tw-test-query").value,"");
+  await get("tw-recheck").onclick();
+  assert.deepEqual(posts[1],{cmd:"tw_retry_points",instance:4});
+  twitch.points_unavailable=false;
+  twitch.online=true;
+  await run("loadTwitch()");
+  assert.ok(get("tw-test").classList.contains("hidden"));
+  assert.ok(!get("tw-form").classList.contains("hidden"));
+});
+
+test("a kick and a treble attack move opposite highlights over steady loud audio", async () => {
+  const {run,get}=await page("widget",{"/api/state":{instance:1,widget:"mini",now:{eid:1,playing:true,title:"A"}}});
+  const draw=run("drawLevels"), halo=get("halo").style;
+  let t=0;
+  const sample=(bass,high)=>draw([bass,-23,-24,high,-31,-8,-8],t+=17);
+  for(let i=0;i<80;i++)sample(-19,-29);
+  const x=key=>parseFloat(halo.getPropertyValue(key));
+  const l=x("--lx"), r=x("--rx"), dim=+halo.opacity;
+  sample(-10,-29);
+  assert.ok(+halo.opacity > dim+.3 && x("--lx")>l+8 && x("--rx")===r);
+  sample(-19,-19);
+  assert.ok(x("--rx")<r-8);
+  for(let i=0;i<90;i++)sample(-19,-29);
+  assert.equal(+halo.opacity,dim);
+});

@@ -612,6 +612,21 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
             Err(err) => error(err),
         });
     }
+    if cmd == "test_order" {
+        if d["instance"] != app.inner.lock().instance {
+            return Ok(error(RESTARTED));
+        }
+        let query = text(&d["text"]).trim();
+        if query.is_empty() || query.chars().count() > 500 {
+            return Ok(error("Укажите название или ссылку до 500 символов"));
+        }
+        return Ok(
+            match crate::engine::test_order(app.inner.clone(), query.to_owned()).await {
+                Ok(()) => response(json!({})),
+                Err(err) => error(err),
+            },
+        );
+    }
     let pid = {
         let e = app.inner.lock();
         if (cmd.starts_with("pl_") || matches!(cmd, "hist_like" | "q_add"))

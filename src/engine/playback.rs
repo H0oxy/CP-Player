@@ -24,7 +24,7 @@ fn policy(item: &Entry, track: &Track, expected: f64, settings: &Value) -> Resul
     }
     // Recheck the resolved recording before its first output. A resume is
     // not a new order. Never transfer counts to a different recording.
-    if matches!(item.origin, Origin::Order(_)) && item.heard == 0. {
+    if item.is_request() && item.heard == 0. {
         let mut meta = track.meta.clone();
         let url = string(&meta, "url");
         if item.url() == url || item.key() == url_key(url) {
@@ -127,11 +127,13 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
         }
         let (mut item, proxy) = {
             let e = inner.lock();
-            let Some(head) = e
-                .immediate()
-                .filter(|o| o.id == id && e.generation == generation)
-            else {
+            if e.generation != generation || e.target() != Some(id) {
                 return;
+            }
+            let head = if let Some(choice) = &e.selection {
+                &choice.item
+            } else {
+                e.immediate().unwrap()
             };
             (head.clone(), e.proxy.clone())
         };
@@ -141,7 +143,7 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
         let result = prepare(inner, &item, item.resume_at, number == RETRIES).await;
         let mut e = inner.lock();
         if e.generation != generation
-            || e.immediate().is_none_or(|o| o.id != id)
+            || e.target() != Some(id)
             || proxy != string(&e.s, "music_proxy")
         {
             return;
@@ -152,7 +154,15 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
         });
         let reason = match result {
             Ok(start) => {
-                e.play_now(id);
+                if let Some(choice) = e.selection.take() {
+                    if !e.valid_choice(&choice) {
+                        e.wake();
+                        return;
+                    }
+                    e.activate(choice, false);
+                } else {
+                    e.play_now(id);
+                }
                 e.current.as_mut().unwrap().ready = item.ready;
                 e.prepared = Some(start);
                 return;
@@ -163,8 +173,16 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
             Err(Failure::Stream(err)) => err.to_string(),
             Err(Failure::StreamDevice(reason) | Failure::Rejected(reason)) => reason,
         };
+        if e.selection.is_some() {
+            e.fail_choice(&reason);
+            return;
+        }
         let rejected = e.remove_queued(id).unwrap();
-        e.answer(&rejected, false, &reason);
+        if matches!(rejected.origin, Origin::Test) {
+            e.notice(format!("Не удалось воспроизвести тестовый заказ: {reason}"));
+        } else {
+            e.answer(&rejected, false, &reason);
+        }
         e.wake();
         return;
     }
@@ -218,7 +236,7 @@ async fn attempt(
         e.position = seek;
         e.session += 1;
         e.sync_volume();
-        if matches!(item.origin, Origin::Order(_)) && !string(&e.s, "device_stream").is_empty() {
+        if item.is_request() && !string(&e.s, "device_stream").is_empty() {
             e.playback.require_stream();
         }
         (e.cache.clone(), e.s.clone(), e.playback.clone())

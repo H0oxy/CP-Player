@@ -328,18 +328,20 @@ struct Data {
 }
 
 // Keep just one decoder ahead. A verified local copy can wait indefinitely.
-// The engine supplies a remote stream only while draining the last PCM buffer.
+// A short head start lets fast cache writes avoid a second remote connection.
 pub struct Next {
     pub key: String,
     pub position: f64,
     pub gain: Option<f64>,
     pub remote: Option<(Arc<Track>, f64)>,
+    pub draining: bool,
 }
 
 struct Standby {
     source: Source,
     seek: f64,
     created: std::time::Instant,
+    promote: Option<tokio::sync::oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<Result<Prepared>>,
 }
 
@@ -401,11 +403,20 @@ impl Data {
         {
             return;
         }
+        let (promote, start) = tokio::sync::oneshot::channel();
+        let wait_for_copy = source.local.is_none() && !next.draining;
         self.decoder = Some(Standby {
             source: source.clone(),
             created: std::time::Instant::now(),
             seek,
-            task: tokio::spawn(async move { source.prepare(seek).await }),
+            promote: Some(promote),
+            task: tokio::spawn(async move {
+                if wait_for_copy {
+                    // A click during the grace period claims the decoder immediately.
+                    let _ = timeout(Duration::from_millis(45), start).await;
+                }
+                source.prepare(seek).await
+            }),
         });
     }
 }
@@ -500,10 +511,11 @@ impl Cache {
                 None
             }
         };
-        if let Some(mut pending) = pending
-            && let Ok(Ok(ready)) = (&mut pending.task).await
-        {
-            return Ok(ready);
+        if let Some(mut pending) = pending {
+            drop(pending.promote.take());
+            if let Ok(Ok(ready)) = (&mut pending.task).await {
+                return Ok(ready);
+            }
         }
         // A speculative failure is not a failed playback attempt.
         source.prepare(seek).await
@@ -888,6 +900,7 @@ mod tests {
             position: 1.,
             gain,
             remote: None,
+            draining: false,
         };
         cache.prime(Some(next(None)));
         {

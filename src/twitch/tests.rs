@@ -135,6 +135,55 @@ async fn mock_server(router: Router) -> Result<String> {
     Ok(base)
 }
 
+#[tokio::test]
+async fn points_ineligible_waits_for_explicit_retry_and_preserves_login() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let tw = crate::App::new(dir.path()).0.twitch;
+    let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let base = mock_server(Router::new()
+        .route(REWARDS, get(move || async move {
+            tx.send(()).unwrap();
+            (StatusCode::FORBIDDEN, Json(json!({"message":"The broadcaster must have partner or affiliate status."})))
+        }))
+        .route("/other", get(|| async {
+            (StatusCode::FORBIDDEN, Json(json!({"message":"Missing scope"})))
+        }))).await?;
+    write_json(&tw.path(), &json!({"access_token":"test"}))?;
+    let api = Arc::new(Api::mock(tw.path(), base)?);
+    let unrelated = api
+        .request(Method::GET, "/other", &[], Value::Null)
+        .await
+        .unwrap_err();
+    assert!(!unrelated.is::<api::PointsUnavailable>());
+    tw.state.lock().api = Some(api.clone());
+    let listener = tw.listen(&api);
+    tokio::pin!(listener);
+    let check = async {
+        for attempt in 0..2 {
+            calls.recv().await.unwrap();
+            while tw.presence()["points_unavailable"] != true {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(tw.state()["points_unavailable"], true);
+            assert!(tw.state.lock().api.is_some());
+            assert_eq!(tw.engine.lock().snapshot()["notices"], json!([]));
+            if attempt == 0 {
+                assert!(
+                    timeout(Duration::from_millis(1150), calls.recv())
+                        .await
+                        .is_err()
+                );
+                tw.command(&json!({"cmd":"tw_retry_points"})).await?;
+            }
+        }
+        Ok(())
+    };
+    tokio::select! {
+        _ = &mut listener => panic!("listener ended and would revoke the login"),
+        result = timeout(Duration::from_secs(5), check) => result?,
+    }
+}
+
 #[test]
 fn reward_options() -> Result<()> {
     let body = reward_body(&json!({"title":"а".repeat(60), "cost":0, "cooldown":30, "prompt":""}))?;

@@ -228,6 +228,7 @@ ul.list{list-style:none;padding:0;margin:0}
 .dot,.identity .avatar i{background:var(--bad)}
 .identity .col{text-overflow:ellipsis;overflow:hidden}
 .identity strong,.identity small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.online.limited .dot,.identity.limited .avatar i{background:var(--dim)}
 .online .dot{background:var(--bad)}.online.on .dot,.identity.on .avatar i{background:var(--ok)}
 #content{position:relative}
 #content:has(#t-now.hidden) .mobileHead{position:relative}
@@ -552,9 +553,17 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       <div class="url"><span class="mono" id="tw-uri"></span><button class="mini" data-copy="tw-uri" title="Скопировать ссылку"><svg class="i"><use href="#i-copy"/></svg></button></div>
       <button class="pbtn" id="tw-open"><svg class="i"><use href="#i-link"/></svg>Открыть страницу входа</button></div>
     <div class="field"><button class="pbtn" id="tw-login">Войти через Twitch</button>
+      <button class="gbtn hidden" id="tw-recheck">Проверить снова</button>
       <button class="gbtn hidden" id="tw-logout">Выйти</button></div>
   </div>
-  <div class="h">Награды «заказ музыки» <span class="count" id="tw-count">0</span></div>
+  <div class="card form hidden" id="tw-test">
+    <div class="rowh"><b>Тестовый заказ</b></div>
+    <div class="hint">Плеер проверит трек и добавит его в очередь. Зрители увидят уведомление в OBS. Баллы и чат не нужны.</div>
+    <div class="field"><input class="inp" id="tw-test-query" autocomplete="off" maxlength="500" placeholder="Трек или ссылка" aria-label="Тестовый заказ">
+      <button class="pbtn" id="tw-test-send">Заказать</button></div>
+    <div class="save-note" id="tw-test-status" role="status"></div>
+  </div>
+  <div class="h" id="tw-heading">Награды «заказ музыки» <span class="count" id="tw-count">0</span></div>
   <div class="note hidden" id="tw-unsaved" role="alert">
     <span>Изменения уже в Twitch. Не удалось записать привязку наград на компьютере.</span>
     <button class="gbtn" id="tw-retry">Повторить</button>
@@ -727,7 +736,7 @@ async function post(path, data, keepalive = false) {
 async function cmd(c, extra) {
   const result = await post("/api/cmd", {cmd: c, ...extra});
   // При поиске и добавлении ошибка выводится рядом с полем ввода.
-  if (!result.ok && c !== "pl_search" && c !== "pl_add" && c !== "q_add") toast(result.error);
+  if (!result.ok && c !== "pl_search" && c !== "pl_add" && c !== "q_add" && c !== "test_order") toast(result.error);
   // Смена трека и очереди уже будит поток состояния. Ползунок двигается локально.
   if (!result.ok || (c !== "volume" && !(liveUpdates() && playbackCommands.has(c)))) tick();
   return result;
@@ -819,11 +828,13 @@ $("devices").onclick = () => go("set");
 $("looks").onclick = $("preview").onclick = () => {
   go("set"); $("look-heading").scrollIntoView({block:"start"});
 };
-function connectLabel(label, status, online) {
+function connectLabel(label, status, online, limited = false) {
   text("user-name", label);
   text("dj", status);
-  $("account").classList.toggle("on",online);
-  $("mobile-tw").classList.toggle("on",online);
+  for (const id of ["account","mobile-tw"]) {
+    $(id).classList.toggle("on",online);
+    $(id).classList.toggle("limited",limited);
+  }
   $("mobile-tw").title = label + " · " + status;
 }
 /* --- состояние --- */
@@ -918,8 +929,8 @@ function applyState(s) {
   $("history-warning").classList.toggle("hidden", !warning);
   if (s.twitch) {
     const tw = s.twitch;
-    connectLabel(tw.login || "Twitch", tw.login ? (tw.online ? "Twitch подключён" : "Нет связи")
-      : tw.busy ? "Twitch подключается…" : tw.client_id ? "Войдите в Twitch" : "Нет Client ID", !!tw.online);
+    connectLabel(tw.login || "Twitch", tw.login ? (tw.points_unavailable ? "Без баллов канала" : tw.online ? "Twitch подключён" : "Нет связи")
+      : tw.busy ? "Twitch подключается…" : tw.client_id ? "Войдите в Twitch" : "Нет Client ID", !!tw.online, !!tw.points_unavailable);
   }
   if (tab === "tw" && !pendingReads.has("/api/twitch")) loadTwitch();
   if (tab === "hist" && (s.hist !== histRev || s.rev !== histLibraryRev) && !pendingReads.has("/api/history")) loadHistory();
@@ -1028,7 +1039,7 @@ function renderNow(s) {
   $("content").classList.toggle("stopped", !n?.playing);
   $("mini").classList.toggle("show",tab !== "now" && !!n);
   const fromList = n?.kind === "playlist";
-  const info = n?.kind === "manual" ? "Добавлено вручную" : n?.kind === "replay" ? "Повтор"
+  const info = n?.kind === "test" ? "Тестовый заказ" : n?.kind === "manual" ? "Добавлено вручную" : n?.kind === "replay" ? "Повтор"
     : fromList ? n.playlist : n?.user ? (n.refundable === false ? "Без возврата · " : "Заказал ") + n.user : "";
   for (const id of ["np-chip","np-origin"]) {
     const chip = $(id);
@@ -1175,11 +1186,11 @@ function art(src, large = false) {
   return image;
 }
 function newTrackRow(t, pid, instance, current=false) {
-  const q = pid == null, manual = t.kind === "manual";
+  const q = pid == null, manual = t.kind === "manual" || t.kind === "test";
   const identity = q ? {eid:t.eid,instance} : {id:pid,url:t.url,instance};
   const key = q ? {"data-eid":t.eid} : {"data-pid":pid,"data-url":t.url};
   const play = () => cmd(q ? "play_now" : "pl_play",identity);
-  const user = manual ? "Вручную" : t.user;
+  const user = t.kind === "test" ? "Тестовый заказ" : manual ? "Вручную" : t.user;
   const flag = q && !manual && t.refundable === false ? "Без возврата баллов" : "";
   const line = h("li",{class:"item song"+(q?" request":""),"data-lane":q?"queue":"list","data-instance":instance,...key});
   const actions = () => {
@@ -1550,6 +1561,7 @@ $("next-list").onclick = () => openPlaylist(S?.active);
 $("np-chip").onclick = $("np-origin").onclick = () => {
   const song = S?.now;
   if (song?.kind === "playlist") openPlaylist(song.playlist_id || S.active);
+  else if (song?.kind === "test") go("tw");
   else if (song?.kind !== "manual") go("hist");
   else $("queue").scrollIntoView({block:"center"});
 };
@@ -1800,7 +1812,9 @@ async function loadTwitch() {
     $("tw-client-id").value = tw.client_id || "";
     twClientId = tw.client_id;
   }
-  $("tw-who").textContent = tw.login ? `Вошли как ${tw.login}. ` + (tw.online ? "Покупки приходят." : "Нет связи с Twitch, переподключаюсь…")
+  $("tw-who").textContent = tw.login ? `Вошли как ${tw.login}. ` + (tw.points_unavailable
+    ? "Баллы канала недоступны. Когда Twitch включит их, нажмите «Проверить снова»."
+    : tw.online ? "Покупки приходят." : "Нет связи с Twitch, переподключаюсь…")
     : tw.busy ? "Вход…"
     : tw.client_id ? "Войдите, чтобы создать награду и принимать заказы за баллы канала."
     : "Укажите Client ID вашего приложения Twitch, затем нажмите «Войти через Twitch».";
@@ -1809,12 +1823,17 @@ async function loadTwitch() {
   $("tw-login").classList.toggle("hidden", !!tw.login);
   $("tw-login").disabled = tw.busy;
   $("tw-logout").classList.toggle("hidden", !tw.login);
-  $("tw-form").classList.toggle("hidden", !tw.login);
+  const noPoints = !!tw.points_unavailable;
+  $("tw-recheck").classList.toggle("hidden", !noPoints);
+  $("tw-test").classList.toggle("hidden", !noPoints);
+  $("tw-heading").classList.toggle("hidden", noPoints);
+  $("tw-list").classList.toggle("hidden", noPoints);
+  $("tw-form").classList.toggle("hidden", !tw.login || noPoints);
   $("tw-count").textContent = tw.rewards.length;
   $("tw-unsaved").classList.toggle("hidden", !tw.unsaved);
   $("tw-save").disabled = savingReward || !!tw.unsaved;
   const unlinked = tw.unlinked || [];
-  $("tw-discovered").classList.toggle("hidden", !unlinked.length);
+  $("tw-discovered").classList.toggle("hidden", noPoints || !unlinked.length);
   const key = JSON.stringify([tw.rewards, unlinked, tw.unsaved, confirmRw.rid, tw.login]);
   if (key === twKey) return;
   twKey = key;
@@ -1868,6 +1887,19 @@ $("tw-login").onclick = async () => {
   if (!edits.has("client_id")) return cmd("tw_login", {client_id: $("tw-client-id").value.trim()});
 };
 $("tw-logout").onclick = () => cmd("tw_logout");
+$("tw-recheck").onclick = () => cmd("tw_retry_points", {instance:S.instance});
+$("tw-test-send").onclick = async () => {
+  const button = $("tw-test-send"), input = $("tw-test-query"), query = input.value.trim();
+  if (button.disabled || !S) return;
+  if (!query) { input.focus(); return; }
+  button.disabled = true;
+  text("tw-test-status","Проверяю трек…");
+  const result = await cmd("test_order", {instance:S.instance, text:query});
+  button.disabled = false;
+  text("tw-test-status", result.ok ? "Тестовый заказ принят" : result.error);
+  if (result.ok && input.value.trim() === query) input.value = "";
+};
+$("tw-test-query").onkeydown = e => { if (e.key === "Enter") $("tw-test-send").click(); };
 $("tw-open").onclick = () => cmd("tw_open");  // браузер открывает Плеер: док OBS ссылки в новом окне не открывает
 $("tw-cancel").onclick = async () => {
   const rid = editRid;

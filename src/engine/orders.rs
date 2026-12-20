@@ -166,7 +166,17 @@ impl Engine {
                 return;
             }
         };
-        let mut item = self.checking.remove(&oid).unwrap();
+        let item = self.checking.remove(&oid).unwrap();
+        self.queue_validated(item, &text, meta, track);
+    }
+
+    fn queue_validated(
+        &mut self,
+        mut item: Entry,
+        text: &str,
+        meta: Value,
+        track: Option<Arc<Track>>,
+    ) {
         item.meta = meta;
         if let Some(t) = track
             && t.proxy == string(&self.s, "music_proxy")
@@ -175,7 +185,7 @@ impl Engine {
                 && music::fallback::youtube(item.url())
                 && item.meta["from_youtube"] != true
             {
-                item.search = music::query(&text, &self.s)
+                item.search = music::query(text, &self.s)
                     .ok()
                     .filter(|q| q.starts_with("ytsearch1:"));
             }
@@ -271,20 +281,57 @@ impl Engine {
     }
 }
 
+// A local rehearsal uses the same checks, widget events and queue priority,
+// but never owns a redemption ID, a history decision or a Twitch reply.
+pub async fn test_order(inner: Shared, text: String) -> Result<()> {
+    let item = {
+        let mut e = inner.lock();
+        anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
+        let item = e.entry(Origin::Test, Value::Null, "Тест".into());
+        e.event(&item, "received");
+        item
+    };
+    let result = check_request(inner.clone(), None, &text).await;
+    let mut e = inner.lock();
+    let result = result.and_then(|(meta, track)| {
+        anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
+        music::recheck(&text, &meta, &e.s)?;
+        Ok((meta, track))
+    });
+    match result {
+        Ok((meta, track)) => e.queue_validated(item, &text, meta, track),
+        Err(err) => {
+            e.event(&item, "rejected");
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
 pub async fn validate(inner: Shared, oid: String, text: String) -> Validation {
+    check_request(inner, Some(&oid), &text).await
+}
+
+async fn check_request(inner: Shared, oid: Option<&str>, text: &str) -> Validation {
     let (check, trace) = {
         let mut e = inner.lock();
-        let trace = e.checking.get(&oid).context("Заказ отменён")?.trace();
+        let trace = match oid {
+            Some(id) => e.checking.get(id).context("Заказ отменён")?.trace(),
+            None => None,
+        };
         timing(trace, "validation_start");
-        let query = music::query(&text, &e.s)?;
-        if let Some(repeat) = e.repeat(&query, &text) {
+        let query = music::query(text, &e.s)?;
+        if let Some(reason) = store::banned(&e.s, &json!({"url":query})) {
+            anyhow::bail!(reason);
+        }
+        if let Some(repeat) = e.repeat(&query, text) {
             timing(trace, "repeat_hit");
             timing(trace, "validation_end");
             return Ok(repeat);
         }
         (e.check_for(query), trace)
     };
-    let lookup = music::URGENT.scope(trace, check.lookup(&text));
+    let lookup = music::URGENT.scope(trace, check.lookup(text));
     let result = tokio::time::timeout(VALIDATION_BUDGET, lookup).await;
     timing(trace, "validation_end");
     result.context("Время проверки заказа истекло (25 с)")?

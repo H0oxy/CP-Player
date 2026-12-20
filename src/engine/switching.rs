@@ -275,3 +275,100 @@ async fn simultaneous_orders_share_one_probe_and_keep_separate_answers() {
     assert_eq!(answers.try_recv().unwrap(), ("one".into(), true));
     assert!(answers.try_recv().is_err());
 }
+
+// A complete file is not necessarily ready after the first few hundred milliseconds.
+// Keep the HTTP delay out of the interval between consecutive device callbacks.
+#[tokio::test]
+#[ignore = "Slow loopback source and muted Windows output"]
+async fn manual_handoff_latency() {
+    let count = std::env::var("CP_PLAYER_SWITCH_SAMPLES")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 12);
+    for (mode, delay) in [
+        ("skip", 480),
+        ("skip", 80),
+        ("play_now", 80),
+        ("pl_play", 80),
+    ] {
+        let mut actions = Vec::new();
+        let mut gaps = Vec::new();
+        for _ in 0..count {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, _) = App::new(dir.path());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let a = format!("{base}/a.wav");
+            let b = format!("{base}/b.wav");
+            let requests = AtomicUsize::new(0);
+            let hits = Arc::new(requests);
+            let routes = Router::new().route("/a.wav", get(full)).route(
+                "/b.wav",
+                get(move |headers: axum::http::HeaderMap| {
+                    let first = hits.fetch_add(1, Ordering::SeqCst) == 0;
+                    async move {
+                        if headers.get("range").is_none_or(|h| h == "bytes=0-") {
+                            sleep(Duration::from_millis(if first { 4000 } else { 220 })).await;
+                        }
+                        full(headers).await
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+            let cmd = {
+                let mut e = app.inner.lock();
+                e.s["volume_self"] = json!(0.);
+                e.s["orders_first"] = json!(false);
+                e.s["normalize"] = json!(false);
+                let pid = e.lib.active.clone();
+                let song = regression::local(&mut e, Origin::Playlist(pid.clone()), a.clone());
+                let next = regression::local(&mut e, Origin::Manual, b.clone());
+                e.lib.add(&pid, vec![song.meta.clone()]);
+                e.select_entry(song, 0.);
+                let id = next.id;
+                if mode == "pl_play" {
+                    let mut next = next;
+                    next.origin = Origin::Playlist(pid.clone());
+                    e.lib.add(&pid, vec![next.meta.clone()]);
+                    e.upcoming.push(Preload {
+                        item: next.clone(),
+                        task: tokio::spawn(async {}),
+                        promoted: tokio::sync::watch::channel(false).0,
+                    });
+                    e.cache
+                        .fetch(next.key(), next.track().unwrap().clone(), 3., false);
+                } else {
+                    e.orders.push_back(next);
+                }
+                json!({"cmd":mode,"id":pid,"url":b,"eid": if mode=="skip" {e.current.as_ref().unwrap().id} else {id}})
+            };
+            let worker = tokio::spawn(run(app.inner.clone()));
+            let before = live(&app.inner, &a).await;
+            sleep(Duration::from_millis(delay)).await;
+            let position = before.played();
+            let start = Instant::now();
+            assert_eq!(app.inner.lock().command(&cmd), Some(json!({})));
+            let after = live(&app.inner, &b).await;
+            let first = after.callback_times(false).0;
+            if first.duration_since(start) > Duration::from_millis(150) {
+                assert!(
+                    before.played() > position + 0.05,
+                    "old output stopped while waiting for {mode}"
+                );
+            }
+            actions.push(first.duration_since(start).as_secs_f64() * 1000.);
+            gaps.push(
+                first
+                    .duration_since(before.callback_times(false).1)
+                    .as_secs_f64()
+                    * 1000.,
+            );
+            worker.abort();
+            server.abort();
+            let _ = worker.await;
+        }
+        latency::report(&format!("{mode}-{delay} action"), &mut actions);
+        latency::report(&format!("{mode}-{delay} interval"), &mut gaps);
+    }
+}

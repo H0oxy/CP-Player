@@ -38,6 +38,7 @@ struct State {
     session: Option<JoinHandle<()>>,
     busy: bool,
     online: bool,
+    points_retry: Option<Arc<Notify>>,
     code: Value,
     rewards: Vec<Value>,
     unlinked: Vec<Value>,
@@ -129,7 +130,7 @@ impl Twitch {
             "login":login, "online":s.online, "busy":s.busy, "code":s.code, "client_id":client_id,
             "rewards":s.rewards.iter().map(reward_view).collect::<Vec<_>>(),
             "unlinked":s.unlinked.iter().map(reward_view).collect::<Vec<_>>(),
-            "unsaved":s.unsaved
+            "points_unavailable":s.points_retry.is_some(), "unsaved":s.unsaved
         })
     }
 
@@ -140,7 +141,8 @@ impl Twitch {
         let s = self.state.lock();
         json!({
             "login": s.api.as_ref().map_or("", |api| api.login.as_str()),
-            "online": s.online, "busy":s.busy, "client_id": configured
+            "online": s.online, "busy":s.busy, "client_id": configured,
+            "points_unavailable":s.points_retry.is_some()
         })
     }
 
@@ -418,6 +420,11 @@ impl Twitch {
                 }
             }
             "tw_logout" => self.logout().await?,
+            "tw_retry_points" => {
+                if let Some(retry) = self.state.lock().points_retry.take() {
+                    retry.notify_one();
+                }
+            }
             cmd => self.reward_command(cmd, d).await?,
         }
         Ok(json!({}))

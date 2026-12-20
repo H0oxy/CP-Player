@@ -167,6 +167,16 @@ impl Twitch {
                     }
                     state.online = false;
                 }
+                if e.is::<super::api::PointsUnavailable>() {
+                    // Returning from listen would revoke the whole login. Park only
+                    // the rewards listener until an explicit retry or logout.
+                    let retry = std::sync::Arc::new(tokio::sync::Notify::new());
+                    self.state.lock().points_retry = Some(retry.clone());
+                    self.engine.lock().events.state_changed();
+                    retry.notified().await;
+                    delay = 1;
+                    continue;
+                }
                 self.notice(format!("EventSub: {e}"));
                 sleep(Duration::from_secs(delay)).await;
                 delay = (delay * 2).min(30);

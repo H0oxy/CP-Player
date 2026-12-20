@@ -1,5 +1,6 @@
 //! Queue ownership, player controls and order accounting.
 //! All state transitions hold the same short lock. No lock spans a network or audio wait.
+mod handoff;
 mod history;
 mod orders;
 mod playback;
@@ -11,9 +12,10 @@ use crate::{
     store::{self, Library, url_key},
 };
 use anyhow::{Context, Result};
+use handoff::{Mode, Selection};
 #[cfg(test)]
 use orders::order;
-pub use orders::validate;
+pub use orders::{test_order, validate};
 use playback::{Start, play_current, prepare_head};
 use serde_json::{Value, json};
 use std::{
@@ -61,6 +63,7 @@ enum Origin {
     Playlist(String),
     Order(String),
     Manual,
+    Test,
     Replay,
 }
 
@@ -94,16 +97,20 @@ impl Entry {
     fn duration(&self) -> f64 {
         self.meta["duration"].as_f64().unwrap_or_default()
     }
+    fn is_request(&self) -> bool {
+        matches!(self.origin, Origin::Order(_) | Origin::Test)
+    }
     fn kind(&self) -> &str {
         match self.origin {
             Origin::Order(_) => "order",
             Origin::Manual => "manual",
+            Origin::Test => "test",
             Origin::Playlist(_) => "playlist",
             Origin::Replay => "replay",
         }
     }
     fn view(&self) -> Value {
-        json!({"eid":self.id,"kind":self.kind(),"refundable":!self.fulfilled && !matches!(self.origin, Origin::Manual),
+        json!({"eid":self.id,"kind":self.kind(),"refundable":!self.fulfilled && !matches!(self.origin, Origin::Manual | Origin::Test),
           "title":string(&self.meta,"title"),"artist":string(&self.meta,"artist"),
           "duration":self.duration(),"thumbnail":string(&self.meta,"thumbnail"),"user":self.user})
     }
@@ -131,8 +138,7 @@ impl Entry {
                     && music::fallback::youtube(page)
                     && music::fallback::enabled(settings);
                 let proxy = string(settings, "music_proxy");
-                if (!matches!(self.origin, Origin::Order(_))
-                    || self.meta["direct_format"].is_string())
+                if (!self.is_request() || self.meta["direct_format"].is_string())
                     && mode != Lookup::Recover
                     && let Some(track) = music::direct::playlist(page, settings).await
                 {
@@ -158,12 +164,8 @@ impl Entry {
                 match result {
                     Ok(track) => Ok(Ok(Arc::new(track))),
                     Err(err) if can_switch => {
-                        let other = music::fallback::find(
-                            &self.meta,
-                            settings,
-                            matches!(self.origin, Origin::Order(_)),
-                        )
-                        .await;
+                        let other =
+                            music::fallback::find(&self.meta, settings, self.is_request()).await;
                         match other {
                             Ok(track) => Ok(Ok(Arc::new(track))),
                             // A temporary outage during prefetch can be over by
@@ -232,6 +234,7 @@ pub struct Engine {
     playback: Playback,
     draining: bool,
     prepared: Option<Start>,
+    selection: Option<Selection>,
     reconnecting: bool,
     paused: bool,
     fails: u8,
@@ -273,6 +276,7 @@ impl Engine {
             playback: Playback::new(),
             draining: false,
             prepared: None,
+            selection: None,
             reconnecting: false,
             paused: false,
             fails: 0,
@@ -355,6 +359,7 @@ impl Engine {
             item.heard += self.playback.heard();
         }
         self.prepared = None;
+        self.selection = None;
         self.reconnecting = false;
         self.draining = false;
         self.generation += 1;
@@ -555,16 +560,18 @@ impl Engine {
         self.current = Some(e);
     }
 
-    pub fn enqueue_manual(&mut self, meta: Value) -> Value {
+    fn manual_full(&self) -> bool {
         // The dock queue shares playback order, never the Twitch admission limit.
-        if self
-            .orders
+        self.orders
             .iter()
             .chain(&self.current)
-            .filter(|e| matches!(e.origin, Origin::Manual))
+            .filter(|e| matches!(e.origin, Origin::Manual | Origin::Test))
             .count()
             >= MAX_MANUAL
-        {
+    }
+
+    pub fn enqueue_manual(&mut self, meta: Value) -> Value {
+        if self.manual_full() {
             return json!({"error":format!("В очереди уже {MAX_MANUAL} треков, добавленных вручную")});
         }
         if let Some(reason) = store::banned(&self.s, &meta) {
@@ -659,9 +666,7 @@ impl Engine {
         if !self.can_interrupt() {
             return None;
         }
-        self.orders
-            .iter()
-            .find(|e| matches!(e.origin, Origin::Order(_)))
+        self.orders.iter().find(|e| e.is_request())
     }
 
     fn refresh_route(&mut self) {
@@ -670,6 +675,7 @@ impl Engine {
             return;
         }
         self.proxy = proxy.to_owned();
+        self.selection = None;
         self.cache.prime(None);
         for job in self.upcoming.drain(..) {
             job.task.abort();
@@ -688,6 +694,25 @@ impl Engine {
 
     fn prefetch_next(&mut self) {
         self.refresh_route();
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| !self.valid_choice(s))
+        {
+            self.selection = None;
+        }
+        if let Some(choice) = &self.selection {
+            // Preserve a matching standby decoder until prepare() claims it.
+            self.cache.prioritize(choice.item.audio_key());
+            if let Some(job) = self
+                .upcoming
+                .iter()
+                .find(|job| job.item.id == choice.item.id)
+            {
+                job.promoted.send_replace(true);
+            }
+            return;
+        }
         let immediate = self.immediate().map(|e| e.id);
         let mut wanted = HashSet::new();
         if let Some(current) = &self.current {
@@ -719,7 +744,10 @@ impl Engine {
                     .or_else(|| (self.s["normalize"] != true).then_some(0.));
                 let remote = item
                     .track()
-                    .filter(|t| self.draining && t.proxy == self.proxy)
+                    .filter(|t| {
+                        t.proxy == self.proxy
+                            && (self.draining || !wanted.contains(&item.audio_key()))
+                    })
                     .map(|t| {
                         let duration = t.meta["duration"]
                             .as_f64()
@@ -732,6 +760,7 @@ impl Engine {
                     position: at,
                     gain,
                     remote,
+                    draining: self.draining,
                 }
             }));
         }
@@ -808,6 +837,13 @@ impl Engine {
     }
 
     fn finish(&mut self, completed: bool) {
+        if completed
+            && let Some(s) = self.selection.take()
+            && self.valid_choice(&s)
+        {
+            self.activate(s, true);
+            return;
+        }
         self.keep_priority();
         self.finish_current(completed);
     }
@@ -881,7 +917,7 @@ impl Engine {
         if let Some(mut e) = self.current.take() {
             e.heard += self.playback.heard();
             match &e.origin {
-                Origin::Order(_) | Origin::Manual => {
+                Origin::Order(_) | Origin::Manual | Origin::Test => {
                     e.resume_at = self.position + self.playback.resume_position();
                     self.orders.push_front(e)
                 }
@@ -929,14 +965,27 @@ impl Engine {
     }
     fn back(&mut self) {
         if self.current.is_some() && (self.elapsed() > 3. || self.previous.is_empty()) {
-            self.interrupt(0.);
-        } else if let Some(mut item) = self.previous.pop_back() {
-            self.requeue(0.);
+            if self.playback.live()
+                && let Some(mut item) = self.current.clone()
+            {
+                item.resume_at = 0.;
+                self.arm(Mode::Restart, item);
+            } else {
+                self.interrupt(0.);
+            }
+        } else if let Some(mut item) = self.previous.back().cloned() {
             item.origin = Origin::Replay;
             item.received = None;
             item.gain = None;
             item.live_gain = None;
             item.id = self.id();
+            item.resume_at = 0.;
+            if self.playback.live() {
+                self.arm(Mode::Previous, item);
+                return;
+            }
+            self.previous.pop_back();
+            self.requeue(0.);
             self.paused = false;
             self.select_entry(item, 0.);
         }
@@ -945,10 +994,20 @@ impl Engine {
         let Some(next) = self.playlist_entry(pid, index) else {
             return;
         };
+        if self.playback.live() {
+            self.arm(Mode::Playlist, next);
+        } else {
+            self.play_playlist_entry(next);
+        }
+    }
+    fn play_playlist_entry(&mut self, next: Entry) {
+        let Origin::Playlist(pid) = &next.origin else {
+            unreachable!()
+        };
         self.lib.select(pid);
         if matches!(
             self.current.as_ref().map(|e| &e.origin),
-            Some(Origin::Order(_) | Origin::Manual)
+            Some(Origin::Order(_) | Origin::Manual | Origin::Test)
         ) {
             self.requeue(0.);
         } else {
@@ -1036,13 +1095,20 @@ impl Engine {
                     }
                     self.notice(format!("«{title}» в чёрном списке"));
                 }
+                if cmd == "skip" && self.playback.live() && self.skip_live() {
+                    return Some(result);
+                }
                 self.finish(false);
                 self.paused = false;
                 self.wake();
             }
             "back" => self.back(),
             "play_now" => {
-                if !self.play_now(id) {
+                if self.playback.live()
+                    && let Some(item) = self.orders.iter().find(|o| o.id == id).cloned()
+                {
+                    self.arm(Mode::Queue, item);
+                } else if !self.play_now(id) {
                     return Some(json!({"error":"Трека уже нет в очереди"}));
                 }
             }
@@ -1158,6 +1224,9 @@ impl Engine {
             view["clip"] = json!(track.is_some_and(|t| t.video.is_some()));
             view["session"] = json!(self.session);
             if !panel {
+                if matches!(e.origin, Origin::Test) {
+                    view["kind"] = json!("order");
+                }
                 return view;
             }
             if let Origin::Playlist(pid) = &e.origin {
@@ -1327,6 +1396,7 @@ impl Engine {
                 e.ready = Ready::default();
             }
             self.paused = true;
+            self.selection = None;
             self.notice(format!("Не удалось продолжить с {pos:.1} с. Нажмите ▶ для повтора или пропустите трек. {error}"));
         } else {
             self.failed(&error.to_string());
@@ -1367,7 +1437,7 @@ pub async fn run(inner: Shared) {
                 if e.generation != generation {
                     break;
                 }
-                e.immediate().map(|o| (o.id, e.proxy.clone()))
+                e.target().map(|id| (id, e.proxy.clone()))
             };
             if target != candidate {
                 preparing = target
