@@ -95,6 +95,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
         "music_sites": ["youtube.com", "youtu.be", "rutube.ru", "vk.com", "vkvideo.ru", "soundcloud.com"],
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
         "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": false,
+        "obs_canvas": false, "obs_port": 4455,
         "cover_transition": true, "music_glow": false, "prefetch_count": 5,
         "blacklist": [], "rewards": []
     });
@@ -107,7 +108,8 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
             )?;
             for (key, mut value) in saved {
                 let valid = match key.as_str() {
-                    "port" => value.as_u64().is_some_and(|n| (1..=65535).contains(&n)),
+                    "obs_password" => false,
+                    "port" | "obs_port" => value.as_u64().is_some_and(|n| (1..=65535).contains(&n)),
                     "volume_self" | "volume_stream" => {
                         value.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n))
                     }

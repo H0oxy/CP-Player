@@ -214,16 +214,18 @@ dependencies = [
 
 [[package]]
 name = "cp-player"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "cpal",
  "futures-util",
  "parking_lot",
  "rand",
  "regex",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",

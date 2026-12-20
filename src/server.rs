@@ -471,6 +471,8 @@ async fn get_settings(State(server): State<Server>) -> Json<Value> {
         "normalize",
         "cover_transition",
         "music_glow",
+        "obs_canvas",
+        "obs_port",
         "widget_theme",
         "prefetch_count",
     ] {
@@ -530,6 +532,39 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
         return Ok(error(RESTARTED));
     }
     let mut changes = serde_json::Map::new();
+    if let Some(password) = d.get("obs_password") {
+        let password = password
+            .as_str()
+            .filter(|s| s.len() <= 512)
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        let (key, signal) = {
+            let e = server.app.inner.lock();
+            (crate::obs::credential(&e), e.obs.changed.clone())
+        };
+        let password = password.to_owned();
+        let result = tokio::task::spawn_blocking(move || {
+            if password.is_empty() {
+                crate::vault::delete(&key)
+            } else {
+                crate::vault::write(&key, &json!(password))
+            }
+        })
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            return Ok(error(
+                "Не удалось обновить пароль OBS в диспетчере учётных данных Windows",
+            ));
+        }
+        signal.notify_one();
+        return Ok(response(json!({})));
+    }
+    if let Some(port) = d.get("obs_port") {
+        let port = port
+            .as_u64()
+            .filter(|n| (1..=65535).contains(n))
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        changes.insert("obs_port".into(), json!(port));
+    }
     for (k, top) in [
         ("music_min_views", 2_000_000_000),
         ("music_min_likes", 2_000_000_000),
@@ -578,6 +613,7 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
         "orders_first",
         "cover_transition",
         "music_glow",
+        "obs_canvas",
     ] {
         if let Some(v) = d.get(k) {
             changes.insert(k.into(), json!(v.as_bool().ok_or(StatusCode::BAD_REQUEST)?));
@@ -600,9 +636,15 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
     if changes.is_empty() {
         return Ok(response(json!({})));
     }
-    Ok(update_settings(&mut server.app.inner.lock(), |s| {
-        s.as_object_mut().unwrap().extend(changes)
-    }))
+    let mut e = server.app.inner.lock();
+    let reconnect = changes.contains_key("obs_canvas") || changes.contains_key("obs_port");
+    let result = update_settings(&mut e, |s| s.as_object_mut().unwrap().extend(changes));
+    if reconnect && result.0["ok"] == true {
+        e.obs.views = Value::Null;
+        e.obs.status = "";
+        e.obs.changed.notify_one();
+    }
+    Ok(result)
 }
 
 async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
@@ -1697,6 +1739,10 @@ mod tests {
             json!({"prefetch_count":2}),
             json!({"prefetch_count":6}),
             json!({"music_glow":"false"}),
+            json!({"obs_canvas":1}),
+            json!({"obs_port":0}),
+            json!({"obs_port":65536}),
+            json!({"obs_password":true}),
             json!({"widget_theme":"unknown"}),
             json!({"widget_theme":null}),
         ] {
@@ -1727,6 +1773,48 @@ mod tests {
             assert_eq!(state["widget_theme"], "ticket");
             assert_eq!(state["widget"], "auto");
         }
+    }
+
+    #[tokio::test]
+    async fn obs_credentials_are_private_and_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        assert_eq!(app.inner.lock().s["obs_canvas"], false);
+        for patch in [
+            json!({"obs_canvas":true,"obs_port":4557}),
+            json!({"obs_password":"test-secret-obs"}),
+        ] {
+            assert_eq!(
+                json_response(&router, post_request("/api/settings", patch)).await["ok"],
+                true
+            );
+        }
+        let key = crate::obs::credential(&app.inner.lock());
+        assert_eq!(
+            crate::vault::read(&key).unwrap(),
+            Some(json!("test-secret-obs"))
+        );
+        let saved = store::settings(dir.path());
+        assert_eq!(saved["obs_port"], 4557);
+        assert_eq!(saved["obs_canvas"], true);
+        for output in [
+            saved,
+            json_response(&router, get_request("/api/settings")).await,
+            json_response(&router, get_request("/api/state")).await,
+            app.inner.lock().widget_snapshot(),
+        ] {
+            assert!(!output.to_string().contains("test-secret-obs"));
+        }
+        app.inner.lock().obs.views = json!({"1":{"x":[0,1,1]}});
+        for patch in [json!({"obs_password":""}), json!({"obs_canvas":false})] {
+            assert_eq!(
+                json_response(&router, post_request("/api/settings", patch)).await["ok"],
+                true
+            );
+        }
+        assert!(crate::vault::read(&key).unwrap().is_none());
+        assert!(app.inner.lock().widget_snapshot()["canvas"].is_null());
     }
 
     #[tokio::test]

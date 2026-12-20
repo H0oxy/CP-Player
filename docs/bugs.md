@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[OBS canvas placement](bugs-obs-canvas.md)
+
 [Widget transitions and seeking](bugs-widgets-082.md)
 
 [0.8.12 automatic clip selection](bugs-0.8.12.md)

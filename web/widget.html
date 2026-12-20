@@ -10,15 +10,19 @@
   html,body{height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
     -webkit-font-smoothing:antialiased;color:#fff}
   body.hidpi{position:relative;zoom:2;height:50vh}
-  #stage{display:flex;justify-content:center;padding-top:10px}
+  #viewport{position:absolute;inset:0;transform-origin:top left;--ax:50%;--ay:0%}
+  #stage{position:absolute;inset:10px}
+  #island{position:absolute;left:var(--ax);top:var(--ay);
+    translate:calc(-1 * var(--ax)) calc(-1 * var(--ay));transform-origin:var(--ax) var(--ay)}
   #themes{position:absolute;inset:0}
 
   /* --- сам островок: чёрная капсула, форма меняется пружиной --- */
-  #island{position:relative;background:#000;box-sizing:border-box;
+  #island{background:#000;box-sizing:border-box;
     width:120px;height:36px;border-radius:18px;opacity:0;transform:scale(.6);filter:blur(4px);
     box-shadow:0 0 0 1px rgba(255,255,255,.07),0 2px 7px rgba(0,0,0,.45);
     transition:width .62s var(--spring),height .62s var(--spring),border-radius .62s var(--spring),
-               opacity .35s var(--ease),transform .55s var(--spring),filter .35s var(--ease)}
+               opacity .35s var(--ease),transform .55s var(--spring),filter .35s var(--ease),
+               left .32s var(--ease),top .32s var(--ease),translate .32s var(--ease)}
   #island[data-state="pill"]{opacity:1;transform:none;filter:none}
   #island[data-state="compact"]{width:340px;height:52px;border-radius:26px;opacity:1;transform:none;filter:none}
   #island[data-state="notice"]{width:430px;height:80px;border-radius:40px;opacity:1;transform:none;filter:none}
@@ -194,6 +198,7 @@
     .surface::before,.cover-motion .art::before,.cover-motion .art::after,.cover-motion .glow::after{transition:none}
   }
 </style></head><body>
+<div id="viewport">
 <div id="themes" hidden></div>
 <div id="stage">
   <div id="island" data-state="hidden">
@@ -234,13 +239,39 @@
     </div>
   </div>
 </div>
+</div>
 <script src="/widget-themes.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 const I = $("island"), V = $("video");
-if (location.search && new URLSearchParams(location.search).get("scale") === "2")
-  document.body.classList.add("hidpi");
+const density = location.search && new URLSearchParams(location.search).get("scale") === "2" ? 2 : 1;
+if (density===2) document.body.classList.add("hidpi");
+
+// OBS sends only the part of this source that survives cropping and canvas edges.
+let placement = null, lastLayout = "";
+function placeWidget() {
+  const box = $("viewport");
+  if (!placement) {
+    if (lastLayout) box.removeAttribute("style");
+    lastLayout = "";
+    return;
+  }
+  const {x:[left,w,ax],y:[top,h,ay]} = placement;
+  const width = innerWidth/density, height = innerHeight/density;
+  const minHeight = !themed && (state==="clip" || (state==="notice" && want==="clip")) ? 440 : 170;
+  const scale = Math.min(1, width*w/500, height*h/minHeight);
+  if (!(scale>0)) return;
+  const key = [left,top,w,h,ax,ay,width,height,scale].join();
+  if (key===lastLayout) return;
+  lastLayout = key;
+  Object.assign(box.style,{left:left*width+"px",top:top*height+"px",
+    width:width*w/scale+"px",height:height*h/scale+"px",transform:"scale("+scale+")"});
+  box.style.setProperty("--ax",ax*100+"%");
+  box.style.setProperty("--ay",ay*100+"%");
+  box.style.setProperty("--raise",ay===1 ? "0" : "1");
+}
+addEventListener("resize",placeWidget);
 let themes, themed = false, posterCards = [];
 function renderTheme() {
   if (!themed) return;
@@ -296,6 +327,7 @@ function render() {  // want — что нужно по треку; новый �
     islandEffect("turn");
     mqSoon(1500);
   }
+  placeWidget();
   renderTheme();
 }
 /* --- бегущая строка ------------------------------------------------------------------------------- */
@@ -815,6 +847,8 @@ async function tick() {
 }
 function applyState(s, pushed) {
   missed = 0;
+  placement = s.canvas?.[density] || null;
+  placeWidget();
   if (s.widget !== "off" && typeof Artwork !== "undefined") Artwork.warm(s);
   if (s.instance !== instance) {
     resetPlayer(); instance = s.instance; failedClip = null;

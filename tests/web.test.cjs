@@ -1376,6 +1376,53 @@ test("loud peaks brighten the accented bar and decay before the next beat",async
   assert.ok(bars.every(group=>group.every(bar=>bar.style.getPropertyValue("--shine")==="")));
 });
 
+test("canvas setup saves only the changed preference and clears a pasted OBS password",async()=>{
+  const state={instance:7,widget:"mini",queue:[],notices:[],obs_canvas:false};
+  const prefs={ok:true,instance:7,devices:[],music_sites:[],obs_port:4455};
+  const {get,posts,run}=await page("panel",{"/api/state":state,"/api/settings":prefs});
+  await run("loadSettings()");
+  const box=get("s-obs-canvas"), port=get("s-obs-port"), secret=get("s-obs-password");
+  assert.ok(get("obs-link").classList.contains("hidden"));
+  assert.equal(port.value,"4455");
+  box.checked=true;
+  await box.onchange();
+  assert.ok(get("obs-setup").open);
+  assert.deepEqual(posts.at(-1),{instance:7,obs_canvas:true});
+  port.value="65536";
+  await port.onchange();
+  assert.equal(posts.length,1);
+  port.value="4456";
+  await port.onchange();
+  assert.deepEqual(posts.at(-1),{instance:7,obs_port:4456});
+  secret.value="test-key";
+  secret.oninput({inputType:"insertFromPaste"});
+  await run("drainEdits()");
+  assert.equal(secret.value,"");
+  assert.deepEqual(posts.at(-1),{instance:7,obs_password:"test-key"});
+  run("obsStatus('ready')");
+  assert.equal(get("obs-setup").open,false);
+  await get("obs-forget").onclick();
+  assert.deepEqual(posts.at(-1),{instance:7,obs_password:""});
+});
+
+test("widget applies canvas anchor to the visible area and resets when OBS disconnects", async()=>{
+  const state={instance:1,widget:"mini",now:{eid:3,playing:true,title:"Song",duration:95},
+    canvas:{1:{x:[0,1,0],y:[0,1,1]},2:{x:[0,1,1],y:[0,1,0]}}};
+  for (const scale of [1,2]) {
+    const {get,tick}=await page("widget",{"/api/state":state},{innerWidth:500*scale,innerHeight:440*scale,
+      location:{search:"?scale="+scale},URLSearchParams});
+    const v=get("viewport");
+    assert.equal(v.style["--ax"],scale===1?"0%":"100%");
+    assert.equal(v.style["--ay"],scale===1?"100%":"0%");
+    assert.equal(v.style.width,"500px");
+    const canvas=state.canvas;
+    state.canvas=null;
+    await tick();
+    assert.equal(v.style,undefined);
+    state.canvas=canvas;
+  }
+});
+
 test("the dock gallery previews the same six designs without saving on hover or changing mode", async () => {
   const state = {instance:17,rev:0,queue:[],notices:[],widget:"off",widget_theme:"island"};
   const data = {"/api/state":state,"/api/settings":{ok:true}};

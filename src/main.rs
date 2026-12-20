@@ -4,11 +4,13 @@ mod audio;
 mod engine;
 mod media;
 mod music;
+mod obs;
 mod server;
 mod store;
 #[cfg(windows)]
 mod tray;
 mod twitch;
+mod vault;
 
 use anyhow::Result;
 use parking_lot::Mutex;
@@ -123,6 +125,7 @@ async fn start(dir: &Path) -> Result<()> {
     };
     let router = server::router(app.clone());
     let http = tokio::spawn(async move { axum::serve(listener, router).await });
+    let canvas = tokio::spawn(obs::run(app.inner.clone()));
     let worker = tokio::spawn(engine::run(app.inner.clone()));
     let first = !app.twitch.saved_login();
     app.twitch.start();
@@ -152,6 +155,7 @@ async fn start(dir: &Path) -> Result<()> {
             Some((oid,ok))=answers.recv()=>app.twitch.answer(&oid,ok),
         }
     };
+    canvas.abort();
     http.abort();
     worker.abort();
     let _ = worker.await;

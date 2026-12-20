@@ -11,7 +11,11 @@
 [hidden] {display:none!important}
 img {display:block;object-fit:cover}
 svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.frame {position:absolute;left:50%;top:10px;translate:-50% 0;transform-origin:top center}
+.frame {position:absolute;--x:var(--ax,50%);--y:var(--ay,0%);
+  left:clamp(var(--side,10px),var(--x),100% - var(--side,10px));
+  top:clamp(10px,var(--y),100% - 10px);
+  translate:calc(-1 * var(--x)) calc(-1 * var(--y));transform-origin:var(--x) var(--y)}
+:host(:not([data-preview]):not([data-calm])) .frame{transition:left .32s ease,top .32s ease,translate .32s ease}
 :host([data-preview]) .frame {top:50%;translate:-50% -50%;transform-origin:center}
 :host([data-calm]) * {transition:none!important}
 :host(:not([data-calm])) :is(.texture,.movie),:host(:not([data-calm])) .shade::before,

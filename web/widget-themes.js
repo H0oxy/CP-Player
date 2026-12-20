@@ -160,8 +160,8 @@ const WidgetThemes = (() => {
       const scale = Math.min(1, (host.clientWidth-margin)/(root.offsetWidth+(poster?40:0)),
         (host.clientHeight-margin)/(root.offsetHeight+(poster?39:k===2?28:0)));
       frame.style.transform = "scale("+Math.max(.05,scale)+")";
-      if (poster) frame.style.marginTop = Math.round(14*scale)+"px";
-      else frame.style.marginTop = "";
+      frame.style.setProperty("--side", (10+(poster ? 20*scale : 0))+"px");
+      frame.style.marginTop = poster ? "calc("+Math.round(14*scale)+"px * var(--raise,1))" : "";
     }
     new ResizeObserver(resize).observe(host);
     link.onload = () => {

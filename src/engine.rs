@@ -210,6 +210,7 @@ fn move_to(from: usize, target: usize, after: bool) -> usize {
 pub struct Engine {
     pub(crate) instance: u32,
     pub(crate) events: crate::server::OrderEvents,
+    pub(crate) obs: crate::obs::Canvas,
     checking: HashMap<String, Entry>,
     checks: Vec<std::sync::Weak<orders::Check>>,
     traces: VecDeque<(u64, Instant)>,
@@ -255,6 +256,7 @@ impl Engine {
         let mut engine = Self {
             instance: rand::random(),
             events: Default::default(),
+            obs: Default::default(),
             checking: HashMap::new(),
             checks: Vec::new(),
             traces: VecDeque::new(),
@@ -1408,6 +1410,9 @@ impl Engine {
         let mut state = json!({"cover_preload":self.cover_preload(),"instance":self.instance,"now":self.now(false),"paused":self.paused,
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "widget":self.s["widget_mode"],"widget_theme":self.s["widget_theme"],"expand":self.s["widget_expand"]});
+        if !self.obs.views.is_null() {
+            state["canvas"] = self.obs.views.clone();
+        }
         if self.s["widget_theme"] == "poster" {
             state["poster_cards"] = json!(self.poster_cards());
         }
@@ -1442,6 +1447,7 @@ impl Engine {
             "pending":self.pending_view(),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
+            "canvas":self.obs.views,"obs_status":self.obs.status,"obs_canvas":self.s["obs_canvas"],
             "stream_device":!string(&self.s,"device_stream").is_empty(),"widget_theme":self.s["widget_theme"],
             "widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})
     }

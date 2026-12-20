@@ -432,6 +432,14 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .pref-box details>summary{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:24px;color:var(--lilac);font-weight:500}
 .pref-box summary svg{width:16px;height:16px;transition:rotate .2s}
 .pref-box details[open] summary svg{rotate:90deg}
+#obs-setup summary{font-size:13px}
+#obs-setup ol{padding-left:19px;margin:9px 0}
+#obs-setup li+li{margin-top:5px}
+#obs-link .hint{margin:0 0 8px}
+#obs-state.ready{color:#69d99e}
+#obs-password-row{gap:8px;margin:10px 0}
+#obs-password-row input{min-width:0;flex:1}
+#obs-password-row button{color:var(--lilac);font-weight:550;font-size:13px}
 .pref-box details[open]>:not(summary){animation:open .22s}
 .pref-box .url{background:transparent;border:0;padding:0;margin-top:4px;border-radius:0}
 .pref-box .url button{background:#c4abff15;color:var(--lilac)}
@@ -784,6 +792,25 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
             <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Анимации обложек и переходов</span></label>
             <label class="check"><input type="checkbox" id="s-music-glow"><span>Свечение в такт музыке
               <small>Цвет берётся с обложки. Каждая сторона реагирует на свой канал.</small></span></label>
+            <label class="check"><input type="checkbox" id="s-obs-canvas" aria-controls="obs-link"><span>Учитывать положение на холсте
+              <small>Внизу виджет раскрывается вверх, у края — к центру. Направление меняется при перемещении в OBS.</small></span></label>
+            <div id="obs-link" class="hidden">
+              <p class="hint" id="obs-state" role="status"></p>
+              <details id="obs-setup"><summary>Как подключить OBS<svg><use href="#i-right"/></svg></summary>
+                <div id="obs-password-row" class="flex">
+                  <input class="inp" id="s-obs-password" type="password" placeholder="Пароль сервера OBS" aria-label="Пароль сервера OBS" autocomplete="new-password" maxlength="128">
+                  <button id="obs-forget" type="button" class="hidden">Забыть</button>
+                </div>
+                <ol class="hint">
+                  <li>В OBS 28 или новее откройте «Инструменты» → «Настройки сервера WebSocket» и включите сервер. Оставьте вход по паролю включённым.</li>
+                  <li>Нажмите «Показать сведения о подключении». Если порт отличается, сначала измените его ниже.</li>
+                  <li>Скопируйте пароль сервера и вставьте в поле выше. При ручном вводе нажмите Enter.</li>
+                  <li>Добавьте виджет как источник «Браузер» прямо в активную сцену. Оставьте всю рамку 500 × 440 внутри холста.</li>
+                </ol>
+                <label class="pref-number">Порт OBS<input id="s-obs-port" class="inp" type="number" min="1" max="65535" value="4455"></label>
+                <div class="hint">Плеер подключается к OBS на этом компьютере и не меняет сцену. Пароль хранится в диспетчере учётных данных Windows.</div>
+              </details>
+            </div>
           </div>
         </div>
       </section>
@@ -1294,6 +1321,10 @@ function applyState(s) {
   S = s;
   if (tab==="set" && settingsInstance===s.instance && s.widget_theme && !edits.has("widget_theme"))
     $("s-widget-theme").value=s.widget_theme;
+  if (tab==="set" && settingsInstance===s.instance) {
+    if (!edits.has("obs_canvas") && typeof s.obs_canvas==="boolean") $("s-obs-canvas").checked=s.obs_canvas;
+    obsStatus(s.obs_status);
+  }
   renderLibraryWarning(s);
   const warning = s.history_blocked ? "Не удалось прочитать историю заказов. Восстановление Twitch приостановлено. Проверьте history.json и history.pending.json."
     : s.history_dirty ? "История заказов не сохранена в history.json. Плеер повторит запись автоматически. Не закрывайте его до сохранения." : "";
@@ -2371,6 +2402,10 @@ async function loadSettings() {
   $("s-widget-theme").value = pendingTheme || s.widget_theme || "island";
   $("s-cover-transition").checked = s.cover_transition !== false;
   $("s-music-glow").checked = s.music_glow === true;
+  $("s-obs-canvas").checked = s.obs_canvas === true;
+  $("s-obs-port").value = String(s.obs_port || 4455);
+  $("s-obs-password").value = "";
+  obsStatus(S?.obs_status);
   $("u-panel").textContent = s.panel_url; $("u-widget").textContent = s.widget_url;
   $("u-widget-hd").textContent = s.widget_url ? s.widget_url + "?scale=2" : "";
   settingsInstance = s.instance ?? S?.instance;
@@ -2503,6 +2538,52 @@ for (const [id,key] of Object.entries({
     field.onchange = () => { if (edits.has(key)) return change(0); };
   } else field.onchange = () => change(0);
 }
+function obsStatus(status) {
+  $("obs-link").classList.toggle("hidden",!$("s-obs-canvas").checked);
+  const label={
+    offline:"Нет связи с OBS. Проверьте сервер и порт. Повторим автоматически.",
+    password:"OBS запрашивает пароль сервера. Вставьте его ниже.",
+    rejected:"OBS отклонил пароль. Проверьте данные подключения.",
+    missing:"OBS подключён. Не вижу виджет в активной сцене. Проверьте адрес и вынесите источник из группы.",
+    multiple:"В сцене несколько копий виджета. Оставьте одну видимую копию каждого размера.",
+    unsupported:"Не могу определить границы. Уберите поворот, отражение и ограничивающую рамку в OBS.",
+    ready:"OBS подключён · направление выбирается автоматически"
+  }[status] || "Подключаюсь к OBS…";
+  text("obs-state",label);
+  $("obs-state").classList.toggle("ready",status==="ready");
+  const setup=$("obs-setup");
+  if (status && status!==setup.dataset.status) {
+    if (status==="ready") setup.open=false;
+    if (status==="password" || status==="rejected") setup.open=true;
+  }
+  setup.dataset.status=status || "";
+  $("obs-forget").classList.toggle("hidden",status==="password" || !status);
+}
+$("s-obs-canvas").onchange = () => {
+  const box=$("s-obs-canvas");
+  if (box.checked) $("obs-setup").open = true;
+  else $("s-obs-password").value="";
+  obsStatus("");
+  return queueEdit(box,"obs_canvas",box.checked,0);
+};
+$("s-obs-port").onchange = () => {
+  const field=$("s-obs-port"), port=Number(field.value);
+  const valid=Number.isInteger(port) && port>0 && port<=65535;
+  return queueEdit(field,"obs_port",port,0,valid ? "" : "Порт OBS должен быть от 1 до 65535");
+};
+const obsPassword=$("s-obs-password");
+function updateObsPassword(forget=false) {
+  const value=obsPassword.value;
+  if (!forget && !value) return;
+  if (edits.get("obs_port")?.error) return obsPassword.focus();
+  obsPassword.value="";
+  obsStatus("");
+  return queueEdit(obsPassword,"obs_password",forget ? "" : value,0);
+}
+obsPassword.onchange = () => updateObsPassword();
+obsPassword.onkeydown = e => { if (e.key==="Enter") { e.preventDefault(); updateObsPassword(); } };
+obsPassword.oninput = e => { if (e.inputType==="insertFromPaste") updateObsPassword(); };
+$("obs-forget").onclick = () => updateObsPassword(true);
 for (const prefix of ["s","tw"]) {
   const field = $(prefix+"-client-id"), reveal = $(prefix+"-reveal");
   const mask = () => { field.type = "password"; reveal.setAttribute("aria-pressed","false"); };
