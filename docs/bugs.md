@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[0.8.5 widget fixes](bugs-0.8.5.md) cover transitions, late confirmations and long titles.
+
 [0.8.4 dock fixes](bugs-0.8.4.md) cover queue identity, playlist wraparound, manual entries and narrow layouts.
 
 [0.8.3 fixes](bugs-0.8.3.md) cover settings, playlist edits, playback, Twitch reconciliation, catalogue reuse and concurrent notifications.

@@ -1,0 +1,405 @@
+// Both the dock preview and the browser source mount only the selected design.
+// All template strings are static. Titles and requester names enter via textContent.
+const WidgetThemes = (() => {
+  const names = ["vinyl", "poster", "orbit", "spectrum", "cassette"];
+  const expanded = [
+    `<div class="w vinyl compact">
+     <div class="vbase"><div class="texture"></div></div>
+     <div class="album">
+      <div class="record"><div class="grooves"></div><div class="vlabel"><img data-cover alt=""></div></div>
+      <div class="sleeve"><img data-cover alt=""></div>
+     </div>
+     <div class="vbody">
+      <div class="topline"><div class="eq" data-bars="6"></div><div class="clock" data-counter>0:00</div></div>
+      <div class="title"></div><div class="artist"></div>
+      <div class="track"><i></i></div>
+     </div>
+     <div class="notice"></div>
+   </div>`,
+    `<div class="w poster">
+    <img class="stack far" data-cover alt=""><img class="stack near" data-cover alt="">
+    <div class="vcover">
+      <img class="artwork" data-cover alt="">
+      <div class="shade"></div>
+      <div class="sticker" data-counter>0:00</div>
+      <div class="caption"><div class="title"></div><div class="artist"></div><div class="eq" data-bars="34"></div></div>
+    </div>
+    <div class="notice"></div>
+   </div>`,
+    `<div class="w orbit">
+    <div class="sphere">
+     <div class="aura"></div><div class="radial" data-bars="54"></div>
+     <div class="orbArt"><img data-cover alt=""></div>
+     <svg class="arc" viewBox="0 0 140 140"><circle cx="70" cy="70" r="66"/><circle class="progress" cx="70" cy="70" r="66" pathLength="1"/></svg>
+     <div class="planet"></div>
+    </div>
+    <div class="orbitText"><div class="title"></div><div class="artist"></div></div>
+    <div class="notice"></div>
+   </div>`,
+    `<div class="w spectrum">
+    <div class="liquid">
+     <canvas class="ribbon" width="960" height="250" aria-hidden="true"></canvas>
+     <div class="specBody">
+       <div class="specArt"><img data-cover alt=""></div>
+       <div class="specText"><div class="title"></div><div class="artist"></div></div>
+       <span class="stamp" data-counter>0:00</span>
+     </div>
+     <div class="notice"></div>
+    </div>
+   </div>`,
+    `<div class="w cassette">
+    <div class="case">
+     <i class="screw"></i><i class="screw"></i><i class="screw"></i><i class="screw"></i>
+     <div class="label">
+      <div class="paper">
+       <img data-cover alt="">
+       <div class="ink"><div class="title"></div><div class="artist"></div></div>
+       <span class="side">A</span>
+      </div>
+      <div class="notice"></div>
+      <div class="window">
+        <div class="reel left"><i></i></div><div class="reel right"><i></i></div>
+        <div class="counter" data-counter>0:00</div>
+      </div>
+     </div>
+     <div class="bridge"><i></i><i></i></div>
+    </div>
+   </div>`
+  ];
+  const movie = '<div class="movie"></div>';
+  const cover='<img class="pCover" data-cover alt="">'
+  const titles='<div class="pText"><div class="title"></div><div class="artist"></div></div>'
+  const bars='<div class="eq" data-bars="6"></div>'
+  const time='<span class="pTime" data-counter></span>'
+  const seek='<div class="track"><i></i></div>'
+  const ring='<svg class="arc" viewBox="0 0 140 140"><circle cx="70" cy="70" r="66"/><circle class="progress" cx="70" cy="70" r="66" pathLength="1"/></svg>'
+  const bolts='<i class="screw"></i>'.repeat(4)
+  const faces = [
+   '<div class="lpScreen">'+movie+time+'</div><div class="lpBar"><div class="lpDisk"><div class="lpCircles"></div>'+cover+'</div>'+titles+bars+seek+'</div>',
+   '<div class="photoPile"><img data-cover alt=""><img data-cover alt=""></div>'+
+   '<div class="photoFace">'+movie+'<div class="photoBottom">'+cover+titles+time+'<div class="eq" data-bars="32"></div></div></div>',
+   '<div class="halo"><div class="aura"></div><div class="radial" data-bars="54"></div>'+
+   '<div class="planetMovie">'+cover+movie+'</div>'+ring+'<div class="planet"></div>'+time+'</div>'+titles,
+   '<div class="prism">'+movie+'<div class="mist"></div><div class="prismText">'+cover+titles+time+'</div>'+
+   '<canvas class="lightWave" width="960" height="250" aria-hidden="true"></canvas></div>',
+   '<div class="tapeBody">'+bolts+'<div class="oldScreen">'+movie+'</div><div class="tapeLabel">'+cover+titles+bars+
+   '<div class="tapeStripe"><div class="tapeDeck"><i></i>'+time+'<i></i></div></div></div><div class="bridge"><i></i><i></i></div></div>'
+  ];
+
+
+  const fallback = "/icon.png";
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  function meter(el) {
+    const n = Number(el.dataset.bars), radial = n === 54;
+    const bars = Array.from({length:n}, (_, i) => {
+      const bar = document.createElement("i");
+      if (radial) {
+        bar.style.bottom = "50%";
+        bar.style.rotate = i * 360 / n + "deg";
+        bar.style.background = "color-mix(in srgb,var(--tone) " +
+          (54 + 42 * Math.cos(i/n * Math.PI*2)) + "%, var(--cool))";
+      }
+      el.append(bar);
+      return bar;
+    });
+    return {bars, radial};
+  }
+
+  // Interpolate the six values already smoothed by the audio analyzer.
+  function drawMeter(group, levels, radius) {
+    if (!group) return;
+    const {bars, radial} = group;
+    bars.forEach((bar, i) => {
+      const x = radial ? Math.abs(2*i/bars.length - 1) : i/(bars.length-1);
+      const p = x * (levels.length-1), a = Math.floor(p);
+      const v = levels[a] + ((levels[a+1] ?? levels[a]) - levels[a]) * (p-a);
+      bar.style.transform = (radial ? "translateY(-"+radius+"px) " : "") + "scaleY(" + (.1 + .875*v).toFixed(3) + ")";
+    });
+  }
+
+  function ribbon(canvas, levels, t, tone) {
+    const ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
+    ctx.clearRect(0,0,w,h);
+    const gradient = ctx.createLinearGradient(0,0,w,0);
+    gradient.addColorStop(0,"#52d4ff");
+    gradient.addColorStop(.28,"#81f1ff");
+    gradient.addColorStop(.72,tone);
+    gradient.addColorStop(1,"#ff778b");
+    ctx.strokeStyle = gradient;
+    ctx.lineWidth = 1.65;
+    ctx.globalCompositeOperation = "lighter";
+    for (let j=0; j<16; j++) {
+      const a=j/15, f=a*1.7;
+      ctx.beginPath();
+      for (let px=0; px<=w; px+=5) {
+        const x=px/w, k=x*5, i=Math.floor(k);
+        const amplitude=levels[i]+((levels[i+1] ?? levels[i])-levels[i])*(k-i);
+        const wave=.6*Math.sin(x*14+t*2.7+f)+.37*Math.cos(x*28-t*2.4-f*1.3)+.21*Math.sin(x*6+t*3.1+f*2);
+        const y=h*.61+Math.sin(Math.PI*x)*amplitude*(wave*108+(a-.5)*Math.cos(t*2-x*11)*96);
+        ctx.lineTo(px,y);
+      }
+      ctx.globalAlpha = j===6 || j===13 ? .93 : .36;
+      ctx.stroke();
+    }
+  }
+
+  function mount(host, video) {
+    const shadow = host.attachShadow({mode:"open"});
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "/widget-themes.css";
+    const frame = document.createElement("div");
+    frame.className = "frame";
+    frame.hidden = true;
+    frame.style.visibility = "hidden";
+    shadow.append(link,frame);
+    let k = -1, root, full, card, notice, parent, artwork, fullMeter, cardMeter;
+    let mode = "hidden", playing = false, current, orderId, status, fx = true;
+    let hideTimer, scrollAt = 0, lastTime = 0, lastDuration = 0;
+    let tone = "#d2a4ff";
+    const silence = [0,0,0,0,0,0];
+    let levels = silence, nextFrame = 0, previous = 0, spin = 0, left = 0, right = 0;
+    const set = (key,value) => frame.style.setProperty(key,value);
+    const mini = () => root === card && card.classList.contains("miniCard");
+
+    function resize() {
+      if (!root || frame.hidden || !host.clientWidth) return;
+      const poster = k === 1 && (root === full || mode !== "notice");
+      const margin = video ? 20 : 10;
+      const scale = Math.min(1, (host.clientWidth-margin)/(root.offsetWidth+(poster?40:0)),
+        (host.clientHeight-margin)/(root.offsetHeight+(poster?39:k===2?28:0)));
+      frame.style.transform = "scale("+Math.max(.05,scale)+")";
+      if (poster) frame.style.marginTop = Math.round(14*scale)+"px";
+      else frame.style.marginTop = "";
+    }
+    new ResizeObserver(resize).observe(host);
+    link.onload = () => {
+      resize();
+      frame.style.visibility = "";
+    };
+
+    function select(name) {
+      const key = names.indexOf(name);
+      if (key === k) return k !== -1;
+      clearTimeout(hideTimer);
+      cancelAnimationFrame(nextFrame);
+      nextFrame = 0;
+      if (root) WidgetMotion.clear(root);
+      if (video && k >= 0) {
+        video.classList.remove("movie");
+        document.getElementById("clipbox").append(video);
+      }
+      k = key;
+      lastTime = lastDuration = 0;
+      current = root = orderId = artwork = null;
+      full = card = notice = parent = fullMeter = cardMeter = null;
+      mode = "hidden";
+      playing = false;
+      frame.classList.remove("has-request");
+      frame.hidden = true;
+      frame.replaceChildren();
+      host.hidden = k < 0;
+      if (k >= 0) {
+        frame.innerHTML = expanded[k] + '<div class="w player" data-theme="'+(k+1)+'">'+faces[k]+'</div>';
+        full = frame.firstElementChild;
+        card = frame.lastElementChild;
+        full.hidden = card.hidden = true;
+        notice = full.querySelector(".notice");
+        parent = notice.parentNode;
+        if (k !== 3) {
+          const large = full.querySelector("[data-bars]");
+          if (large) fullMeter = meter(large);
+          cardMeter = meter(card.querySelector("[data-bars]"));
+        }
+        if (video) {
+          video.classList.add("movie");
+          card.querySelector(".movie").replaceWith(video);
+        }
+        frame.style.filter = "";
+        levels = silence;
+      }
+      // Moving the existing muted element may suspend playback in Chromium.
+      if (video?.getAttribute("src")) video.play().catch(()=>{});
+      return k >= 0;
+    }
+
+    function art(src) {
+      if (k < 0 || artwork === src) return;
+      artwork = src;
+      const url = src || fallback;
+      for (const img of frame.querySelectorAll("[data-cover]")) {
+        img.onerror = () => { img.onerror = null; img.src = fallback; };
+        img.src = url;
+      }
+      set("--art", "url("+JSON.stringify(url)+")");
+    }
+
+    function updateText(n) {
+      for (const layer of [full,card]) {
+        const title = layer.querySelector(".title"), artist = layer.querySelector(".artist");
+        const subtitle = [n.artist,n.kind==="order" && n.user ? "заказал "+n.user : n.playlist].filter(Boolean).join(" · ");
+        title.toggleAttribute("data-long",n.title?.length > 17);
+        artist.toggleAttribute("data-long",subtitle.length > 22);
+        WidgetMotion.line(title,n.title || "Без названия");
+        if (subtitle) WidgetMotion.line(artist,subtitle);
+        else artist.replaceChildren();
+      }
+      scrollAt = performance.now()+1500;
+    }
+
+    function progress(seconds,duration) {
+      lastTime = seconds;
+      lastDuration = duration;
+      if (!root || frame.hidden || mode === "notice") return;
+      const f = duration > 0 ? Math.min(1,seconds/duration) : 0;
+      set("--fraction", f);
+      set("--progress", 100*f+"%");
+      set("--angle", 360*f+"deg");
+      for (const el of root.querySelectorAll("[data-counter]")) {
+        el.textContent = Math.floor(seconds/60)+":"+String(Math.floor(seconds%60)).padStart(2,"0");
+      }
+      if (k===4) {
+        full.querySelectorAll(".reel").forEach((el,i) => el.style.setProperty("--radius",Math.sqrt(.255+.735*(i?f:1-f))));
+      }
+      if (k===1) {
+        const {bars}=root===card ? cardMeter : fullMeter;
+        bars.forEach((bar,i) => bar.classList.toggle("faded",i+1>Math.round(f*bars.length)));
+      }
+      if (fx && playing && performance.now() >= scrollAt) {
+        scrollAt = performance.now() + WidgetMotion.marquee(root) + Math.max(15000,(duration || 0)*100);
+      }
+    }
+
+    function tint(color) { tone = color; }
+    function sound(values=silence, glow=0) {
+      levels = values;
+      if (!root || frame.hidden) return;
+      frame.style.filter = glow > 0 ? "drop-shadow(0 0 "+(glow*9).toFixed(1)+"px rgba(var(--light-rgb,181,156,255),.58))" : "";
+      if (mode === "notice") return;
+      drawMeter(root===card ? cardMeter : fullMeter,levels,root===full ? 73 : mini() ? 32 : 144);
+      if (k===3) {
+        const canvas = root.querySelector("canvas");
+        ribbon(canvas,levels,performance.now()/1000,tone);
+      }
+    }
+
+    function rotate(now) {
+      nextFrame = 0;
+      if (!fx || !playing || frame.hidden || mode==="notice" || (k!==0 && k!==4)) return;
+      const dt = Math.min(.08,(now-previous)/1000);
+      previous = now;
+      if (k===0) {
+        spin = (spin+dt*74)%360;
+        set("--spin",spin+"deg");
+      } else {
+        const f = lastDuration>0 ? Math.min(1,lastTime/lastDuration) : 0;
+        left = (left+dt*72/Math.sqrt(1-.735*f))%360;
+        right = (right+dt*72/Math.sqrt(.255+.735*f))%360;
+        set("--hubA",left+"deg");
+        set("--hubB",right+"deg");
+      }
+      nextFrame = requestAnimationFrame(rotate);
+    }
+
+
+    function order(data) {
+      const same = orderId === data.id;
+      const key = [data.status, data.label, data.title, data.image].join("\n");
+      if (same && status === key) return;
+      status = key;
+      orderId = data.id;
+      const old = notice.lastElementChild;
+      while (notice.childElementCount > 1) notice.firstElementChild.remove();
+      const box = same && old ? old : document.createElement("div");
+      box.className = "toastCard";
+      if (box !== old) {
+        box.innerHTML = '<img alt=""><span><small></small><strong></strong></span><svg viewBox="0 0 24 24"><path/></svg>';
+        notice.append(box);
+      }
+      const denied = data.status === "rejected", waiting = data.status === "received";
+      box.dataset.state = waiting ? "checking" : data.status;
+      box.querySelector("small").textContent = data.label;
+      box.querySelector("strong").textContent = data.title;
+      const img = box.querySelector("img");
+      img.onerror = () => { img.onerror = null; img.src = fallback; };
+      img.src = data.image || fallback;
+      box.querySelector("path").setAttribute("d",denied?"M5 5l14 14M19 5 5 19":waiting?"M4 12h16M12 4v16":"m4 12 5 5 11-11");
+      if (fx && same) WidgetMotion.result(box,k,denied);
+      else if (fx) WidgetMotion.order(box,k,old);
+      else if (!same) old?.remove();
+    }
+
+    function leaveNotice() {
+      if (fx && mode==="notice" && notice?.lastElementChild) WidgetMotion.leave(notice.lastElementChild,k);
+    }
+
+    function render(state, n, running, data, animate) {
+      if (k < 0) return;
+      const changed = fx !== (animate && !calm.matches);
+      fx = animate && !calm.matches;
+      if (changed) {
+        host.toggleAttribute("data-calm",!fx);
+        if (!fx) WidgetMotion.clear(frame);
+      }
+      if (state==="hidden" || state==="pill") {
+        if (mode==="hidden") return;
+        mode = "hidden";
+        playing = false;
+        lastTime = lastDuration = 0;
+        orderId = current = null;
+        if (fx && root) {
+          WidgetMotion.shape(root,k,false);
+          hideTimer = setTimeout(()=>frame.hidden=true,285);
+        } else frame.hidden = true;
+        return;
+      }
+      clearTimeout(hideTimer);
+      const reshape = state!==mode;
+      const wasPlaying = playing;
+      playing = running;
+      if (reshape) {
+        WidgetMotion.clear(frame);
+        frame.hidden = false;
+        const showFull = state==="expanded" || (state==="notice" && mode==="expanded" && !!n);
+        full.hidden = !showFull;
+        card.hidden = !!showFull;
+        root = showFull ? full : card;
+        frame.classList.toggle("has-request",state==="notice");
+        card.classList.toggle("miniCard", state==="compact");
+        card.classList.toggle("clipCard", state==="clip");
+        (showFull ? parent : card).append(notice);
+        if (state!=="notice" || mode==="hidden") {
+          orderId = null;
+          notice.replaceChildren();
+        }
+        mode = state;
+        scrollAt = performance.now()+1500;
+        resize();
+        if (fx) WidgetMotion.shape(root,k);
+      }
+      if (state==="notice") {
+        frame.style.filter = "";
+        if (data) order(data);
+        return;
+      }
+
+      const newTrack = n && current && n.eid !== current.eid;
+      if (n && (!current || newTrack || n.title !== current.title || n.artist !== current.artist ||
+          n.kind !== current.kind || n.user !== current.user || n.playlist !== current.playlist)) {
+        if (fx && newTrack && !reshape) WidgetMotion.before(root,k);
+        updateText(n);
+        if (fx && newTrack) WidgetMotion.track(root,k);
+        current = n;
+      }
+      if (fx && playing !== wasPlaying && !newTrack) WidgetMotion.transport(root,k,playing);
+      if (reshape || newTrack || playing !== wasPlaying || changed) {
+        if (newTrack || !lastDuration) progress(n?.elapsed || 0,n?.duration || 0);
+        else progress(lastTime,lastDuration);
+        sound(playing ? levels : silence);
+        if (!nextFrame) rotate(performance.now());
+      }
+    }
+    return {select,render,art,progress,sound,tint,leaveNotice};
+  }
+  return {mount};
+})();

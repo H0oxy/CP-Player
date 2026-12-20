@@ -8,7 +8,7 @@ const vm = require("node:vm");
 function element() {
   const classes = new Set();
   return {
-    children: [], dataset: {}, value: "", style: { setProperty(k, v) { this[k] = v; } },
+    children: [], dataset: {}, value: "", style: { setProperty(k, v) { this[k] = v; }, getPropertyValue(k) { return this[k] ?? ""; } },
     get firstChild() { return this.children[0] ?? this; },
     get lastChild() { return this.children.at(-1) ?? this; },
     set className(v) { v.split(" ").forEach(c => classes.add(c)); },
@@ -406,6 +406,60 @@ test("glow follows the live bands in both layouts without changing any wave heig
   }
 });
 
+test("a late decision cancels the pending theme card's exit", () => {
+  const source = readFileSync(join(__dirname,"../web/widget-motion.js"),"utf8");
+  const motion = vm.runInNewContext(source + "\nWidgetMotion", {document:{createElement:element}});
+  for (let theme=0; theme<5; theme++) {
+    let leaving = false;
+    const box = {
+      ...element(),
+      querySelector() { return null; },
+      animate() {
+        leaving = true;
+        return {effect:{updateTiming() {}}, cancel() { leaving = false; }};
+      }
+    };
+    for (const rejected of [false,true]) {
+      motion.leave(box,theme);
+      assert.equal(leaving,true);
+      motion.result(box,theme,rejected);
+      assert.equal(leaving,false);
+    }
+  }
+});
+
+test("widget themes follow live state, accepted metadata and the existing audio meter", async () => {
+  const state = {instance:1, widget:"mini", widget_theme:"orbit", expand:8,
+    now:{eid:7, title:"Song", artist:"Singer", playing:true, duration:100, elapsed:0}};
+  const renders = [], samples = [], choices = [];
+  const WidgetThemes = {mount(host,video) {
+    assert.equal(host.id,"themes");
+    assert.equal(video.id,"video");
+    return {
+      select(name) { choices.push(name); return name !== "island"; },
+      render(...args) { renders.push(args); }, sound(...args) { samples.push(args); },
+      progress() {}, art() {}, tint() {}, leaveNotice() {}
+    };
+  }};
+  const {get,run,tick} = await page("widget", {"/api/state":state}, {WidgetThemes});
+  assert.equal(choices.at(-1),"orbit");
+  assert.equal(renders.at(-1)[0],"compact");
+  assert.equal(get("island").hidden,true);
+  run("drawLevels([-20,-30,-24,-40,-50])");
+  assert.equal(samples.at(-1)[0].length,6);
+  assert.ok(samples.at(-1)[0].some(v=>v>0));
+  run('receive({seq:1,id:2,user:"alex",status:"received",title:"secret",thumbnail:"secret.jpg"})');
+  assert.equal(renders.at(-1)[0],"notice");
+  assert.ok(!JSON.stringify(renders.at(-1)[3]).includes("secret"));
+  run('receive({seq:2,id:2,user:"alex",status:"accepted",title:"Accepted",thumbnail:"ok.jpg"})');
+  assert.equal(renders.at(-1)[3].title,"Accepted");
+  state.widget_theme = "island";
+  await tick();
+  assert.equal(get("island").hidden,false);
+  run("clearNotices();render()");
+  assert.equal(get("island").dataset.state,"compact");
+});
+
 test("settings save independent OBS effects and numeric prefetch depth, and reconnects are visible", async () => {
   const state = {instance: 3, rev:0, queue:[], notices:[],
     now:{eid:7, title:"A", artist:"Singer", duration:100, elapsed:0, reconnecting:true}};
@@ -421,11 +475,14 @@ test("settings save independent OBS effects and numeric prefetch depth, and reco
   const transition = get("s-cover-transition"), glow = get("s-music-glow"), depth = get("s-prefetch");
   assert.ok(transition.checked && glow.checked);
   assert.equal(depth.value, "5");
+  assert.equal(get("s-widget-theme").value,"island");
+  get("s-widget-theme").value = "vinyl";
   for (const n of [3, 4, 5]) {
     depth.value = String(n); transition.checked = n === 3; glow.checked = n === 4;
     await get("s-save").onclick();
     const saved = posts.at(-1);
     assert.equal(saved.prefetch_count, n);
+    assert.equal(saved.widget_theme, "vinyl");
     assert.equal(saved.cover_transition, n === 3);
     assert.equal(saved.music_glow, n === 4);
     Object.assign(settings, saved);

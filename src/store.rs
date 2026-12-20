@@ -65,7 +65,14 @@ fn load_config<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
 }
 
 pub fn widget_mode(value: &Value) -> bool {
-    matches!(value.as_str(), Some("cover" | "clip" | "off"))
+    matches!(value.as_str(), Some("cover" | "mini" | "clip" | "off"))
+}
+
+pub fn widget_theme(value: &Value) -> bool {
+    matches!(
+        value.as_str(),
+        Some("island" | "vinyl" | "poster" | "orbit" | "spectrum" | "cassette")
+    )
 }
 
 pub fn normalize_client_id(cid: &str) -> String {
@@ -84,7 +91,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
         "music_max_minutes": 10, "music_proxy": "",
         "music_sites": ["youtube.com", "youtu.be", "rutube.ru", "vk.com", "vkvideo.ru", "soundcloud.com"],
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
-        "widget_mode": "cover", "widget_expand": 8, "normalize": true, "orders_first": false,
+        "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": false,
         "cover_transition": true, "music_glow": true, "prefetch_count": 5,
         "blacklist": [], "rewards": []
     });
@@ -108,6 +115,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
                     "widget_expand" => value.as_u64().is_some_and(|n| n <= 60),
                     "prefetch_count" => value.as_u64().is_some_and(|n| (3..=5).contains(&n)),
                     "widget_mode" => widget_mode(&value),
+                    "widget_theme" => widget_theme(&value),
                     "music_sites" | "blacklist" | "rewards" => {
                         let Some(list) = value.as_array_mut() else {
                             continue;
@@ -914,16 +922,18 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("player.json");
         assert_eq!(settings(dir.path())["widget_mode"], "cover");
+        assert_eq!(settings(dir.path())["widget_theme"], "island");
         assert!(path.exists());
         write_json(
             &path,
-            &json!({"client_id":"  app  ","widget_mode":"title","custom":17}),
+            &json!({"client_id":"  app  ","widget_mode":"title","custom":17,"widget_theme":"bad"}),
         )
         .unwrap();
         let s = settings(dir.path());
         assert_eq!(s["client_id"], "app");
         assert_eq!(s["custom"], 17);
         assert_eq!(s["widget_mode"], "cover");
+        assert_eq!(s["widget_theme"], "island");
         assert_eq!(s["music_max_minutes"], 10);
         let long = format!("  {}  ", "ф".repeat(120));
         assert_eq!(normalize_client_id(&long), "ф".repeat(100));

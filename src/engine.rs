@@ -1179,7 +1179,7 @@ impl Engine {
     pub fn widget_snapshot(&self) -> Value {
         json!({"instance":self.instance,"now":self.now(false),"paused":self.paused,
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
-            "widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})
+            "widget":self.s["widget_mode"],"widget_theme":self.s["widget_theme"],"expand":self.s["widget_expand"]})
     }
 
     pub fn snapshot(&self) -> Value {
@@ -1208,7 +1208,8 @@ impl Engine {
             "upcoming":upcoming, "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
-            "stream_device":!string(&self.s,"device_stream").is_empty(),"widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})
+            "stream_device":!string(&self.s,"device_stream").is_empty(),"widget_theme":self.s["widget_theme"],
+            "widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})
     }
 }
 

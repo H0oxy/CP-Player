@@ -1,0 +1,241 @@
+// Shared by the OBS themes and the local interactive preview.
+// The caller owns playback, timers and the decision to animate.
+const WidgetMotion = (() => {
+  const smooth = "cubic-bezier(.18,.72,.24,1)";
+  const spring = "cubic-bezier(.2,1.18,.32,1)";
+  const slide = "cubic-bezier(.48,0,.2,1)";
+  const effects = new WeakMap();
+
+  // A fast second skip replaces only the previous effect on this part.
+  function play(el, frames, duration, easing = smooth, delay = 0) {
+    if (!el?.animate) return;
+    effects.get(el)?.cancel();
+    const a = el.animate(frames, {duration, easing, delay, fill:"backwards"});
+    effects.set(el, a);
+    return a;
+  }
+
+  function discard(el, animation) {
+    if (!animation) return el.remove();
+    animation.onfinish = animation.oncancel = () => el.remove();
+  }
+
+  function clear(root) {
+    for (const el of root.querySelectorAll(".leaving,.sweep,.retired")) el.remove();
+    for (const a of root.getAnimations({subtree:true})) {
+      if (effects.get(a.effect.target) === a) a.cancel();
+    }
+  }
+
+  function sweep(el, reverse = false) {
+    const stripe = document.createElement("i");
+    stripe.className = "sweep";
+    el.append(stripe);
+    discard(stripe, play(stripe, [
+      {translate:reverse ? "320% 0" : "-120% 0", opacity:0},
+      {opacity:.85, offset:.32},
+      {translate:reverse ? "-120% 0" : "320% 0", opacity:0}
+    ], 530, slide));
+  }
+
+  const faces = [".sleeve,.lpDisk", ".vcover,.photoFace", ".orbArt,.planetMovie",
+                 ".specBody,.prismText", ".paper,.tapeLabel"];
+  function before(root, k, dir = 1) {
+    clear(root);
+    const part = root.querySelector(faces[k]);
+    if (!part?.offsetWidth) return;
+    // Keep a still frame, never a second video player or a second media request.
+    const inert = document.createElement("template").content.ownerDocument;
+    const old = inert.importNode(part, true);
+    old.classList.add("leaving");
+    old.setAttribute("aria-hidden", "true");
+    for (const el of old.querySelectorAll("[data-cover],[data-upcoming],[data-counter]")) {
+      for (const name of ["cover","upcoming","counter"]) delete el.dataset[name];
+    }
+    const movie = part.querySelector(".movie");
+    if (movie?.offsetWidth) {
+      const shot = document.createElement("canvas");
+      shot.className = "movie";
+      shot.width = movie.clientWidth * 2;
+      shot.height = movie.clientHeight * 2;
+      const w = movie.videoWidth || movie.width, h = movie.videoHeight || movie.height;
+      if (w && h && (movie.readyState === undefined || movie.readyState >= 2)) {
+        const s = Math.max(shot.width / w, shot.height / h);
+        shot.getContext("2d").drawImage(movie, (shot.width-w*s)/2, (shot.height-h*s)/2, w*s, h*s);
+      }
+      old.querySelector(".movie").replaceWith(shot);
+    }
+    for (const v of old.querySelectorAll("video")) v.remove();
+    old.style.setProperty("--art", getComputedStyle(part).getPropertyValue("--art"));
+    old.style.setProperty("--tone", getComputedStyle(part).getPropertyValue("--tone"));
+    part.after(old);
+    const exit = [
+      {translate:-dir * 16 + "% 0", scale:".91"},
+      {translate:-dir * 42 + "% -9%", rotate:-dir * 14 + "deg", scale:".94"},
+      {clipPath:"circle(0% at center)", rotate:dir * 40 + "deg"},
+      {clipPath:dir > 0 ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)"},
+      {translate:"0 -102%"}
+    ][k];
+    const start = k === 2 ? {clipPath:"circle(51% at center)"} : k === 3 ? {clipPath:"inset(0)"} : {};
+    const frames = [{...start,opacity:1}, {...exit,opacity:k === 3 ? 1 : 0}];
+    discard(old, play(old, frames, [270,340,270,420,245][k], slide));
+    if (k === 0) play(old.querySelector(".lpCircles"), [{translate:"0"},{translate:"-44%"}], 165);
+  }
+
+  function track(root, k, dir = 1) {
+    const part = root.querySelector(faces[k]);
+    const q = sel => root.querySelector(sel);
+    if (k === 0) {
+      play(q(".record,.lpCircles"), [
+        {translate:"0"},{translate:"-45%",offset:.25},{translate:"5%",offset:.76},{translate:"0"}
+      ], 610, smooth);
+      play(part, [{translate:dir*17+"% 0",scale:".87",opacity:0},{translate:"0",scale:"1",opacity:1}], 370, spring, 95);
+      play(q(".vbody,.pText"), [{translate:"14px 0",opacity:.18},{translate:"0",opacity:1}], 330);
+      play(q(".lpScreen"), [{clipPath:"inset(0 0 0 29% round 26px)",opacity:.4},{clipPath:"inset(0 round 26px)",opacity:1}], 460);
+    } else if (k === 1) {
+      play(part, [{rotate:dir*7+"deg",scale:".91",translate:"0 -5%"},{rotate:"0deg",scale:"1",translate:"0"}], 495, spring);
+      play(q(".near,.photoPile"), [{rotate:-dir*6+"deg"},{rotate:"0deg"}], 580, spring);
+      play(q(".caption,.photoBottom"), [{translate:"0 10%",opacity:.4},{translate:"0",opacity:1}], 320, smooth, 100);
+    } else if (k === 2) {
+      play(part, [{clipPath:"circle(0% at center)",rotate:-dir*48+"deg"},{clipPath:"circle(52% at center)",rotate:"0deg"}], 370, smooth, 160);
+      play(q(".radial"), [{scale:"1",rotate:"0deg"},{scale:".66",rotate:dir*23+"deg",offset:.32},{scale:"1.065",rotate:dir*53+"deg",offset:.78},{scale:"1",rotate:dir*60+"deg"}], 585, smooth);
+      for (const [i, node] of Array.from(q(".orbitText,.pText").children).entries()) {
+        play(node, [{translate:(i ? "-16px" : "16px")+" 0",opacity:0},{translate:"0",opacity:1}], 350, spring, 55+i*48);
+      }
+    } else if (k === 3) {
+      const reveal = [{clipPath:dir > 0 ? "inset(0 100% 0 0)" : "inset(0 0 0 100%)"},{clipPath:"inset(0)"}];
+      play(part, reveal, 420, slide);
+      play(q(".movie"), [{opacity:.18,scale:"1.08"},{opacity:1,scale:"1"}], 460);
+      play(q(".ribbon,.lightWave"), [{scale:"1 1"},{scale:"1 1.55"},{scale:"1 1"}], 490);
+      sweep(q(".liquid,.prism"), dir < 0);
+    } else {
+      play(q(".case,.tapeBody"), [
+        {transform:"none"},{transform:"perspective(750px) rotateX(10deg) translateY(-6%)",offset:.32},
+        {transform:"translateY(1.7%)",offset:.72},{transform:"none"}
+      ], 445, slide);
+      play(part, [{translate:"0 88%",opacity:0},{translate:"0",opacity:1}], 290, smooth, 80);
+      play(q(".oldScreen"), [{clipPath:"inset(49% 0)"},{clipPath:"inset(0)"}], 310, smooth, 110);
+      for (const hub of root.querySelectorAll(".reel i,.tapeDeck i")) {
+        play(hub, [{rotate:"0deg"},{rotate:dir*360+"deg"}], 740, slide);
+      }
+    }
+  }
+
+  // The same shape language is used for automatic expansion, closing and reopening.
+  const folded = [
+    {translate:"-12% 0",scale:".82 1"},
+    {translate:"3% 9%",rotate:"7deg",scale:".82"},
+    {rotate:"-22deg",scale:".44"},
+    {scale:"1 .26",filter:"blur(6px)"},
+    {transform:"perspective(780px) rotateX(29deg) translateY(-10%)",scale:".91"}
+  ];
+  function shape(root,k,opening = true) {
+    const frames = [{opacity:0,...folded[k]}, {opacity:1,scale:"1.016",offset:.76}, {opacity:1,scale:"1"}];
+    if (!opening) return play(root,[frames[2],frames[0]],280,slide);
+    return play(root,frames,460);
+  }
+
+  function transport(root,k,playing) {
+    const parts = [".record,.lpCircles", ".vcover,.photoFace", ".radial", ".ribbon,.lightWave", ".case,.tapeBody"];
+    const rest = [
+      {translate:"-22% 0",rotate:"-14deg"},
+      {rotate:"-3deg",scale:".95",translate:"0 2%"},
+      {scale:".83",rotate:"-18deg"},
+      {scale:"1 .18",translate:"0 8%"},
+      {transform:"perspective(800px) rotateX(-6deg) translateY(3%)"}
+    ][k];
+    const frames = playing ? [rest, {}] : [{}, {...rest,offset:.55}, {}];
+    play(root.querySelector(parts[k]), frames, playing ? 490 : 460, playing ? spring : smooth);
+    if (k === 4) {
+      for (const hub of root.querySelectorAll(".reel i,.tapeDeck i")) {
+        play(hub, [{rotate:"0deg"},{rotate:playing ? "120deg" : "-60deg"}], playing ? 440 : 300);
+      }
+    }
+  }
+
+  const incoming = [
+    {translate:"24% 0",scale:".94"},
+    {translate:"-4% -22%",rotate:"-6deg"},
+    {scale:".64",translate:"0 7%"},
+    {clipPath:"inset(0 100% 0 0)"},
+    {transform:"perspective(680px) rotateX(-45deg) translateY(28%)"}
+  ];
+  function order(box,k,old) {
+    if (!old) {
+      play(box, [{opacity:0,...incoming[k]},{opacity:1,...(k===3 ? {clipPath:"inset(0)"} : {})}], 350, spring);
+    } else {
+      old.classList.add("retired");
+      const [axis,duration,curve] = [
+        ["X",365,smooth],["Y",405,slide],["Y",315,smooth],["X",450,slide],["Y",245,slide]
+      ][k];
+      const shift = amount => ({transform:"translate"+axis+"("+amount+"%)"});
+      discard(old,play(old,[shift(0),shift(-100)],duration,curve));
+      play(box,[shift(100),shift(0)],duration,curve);
+      const exit = [
+        {rotate:"-95deg",scale:".66"},{rotate:"-10deg",translate:"-6px 0"},
+        {scale:".08",rotate:"48deg"},{scale:".45 1",opacity:0},{rotate:"x -85deg"}
+      ][k];
+      play(old.querySelector("img"),[{},exit],duration);
+    }
+    const spinIn = [
+      {rotate:"-110deg",scale:".8"},{rotate:"12deg",translate:"4px -9px"},
+      {scale:".14",rotate:"-55deg"},{scale:".6 1",opacity:0},{rotate:"x 85deg"}
+    ][k];
+    play(box.querySelector("img"),[spinIn,{}],440,spring,old?45:0);
+    if (k===3) sweep(box);
+  }
+
+  function result(box,k,rejected) {
+    // A reply can arrive in the last frame of the pending card's exit.
+    effects.get(box)?.cancel();
+    const success = [
+      {rotate:"-80deg",translate:"-15% 0"},
+      {rotate:"-12deg",translate:"0 -20%"},
+      {scale:".22",rotate:"-42deg"},
+      {scale:".5 1",filter:"brightness(2)"},
+      {rotate:"x 80deg",translate:"0 12%"}
+    ];
+    const deny = [
+      {rotate:"28deg",translate:"-18% 0"},{rotate:"8deg",translate:"0 12%"},
+      {scale:"1.18",rotate:"35deg"},{scale:"1 .35",filter:"saturate(0)"},
+      {translate:"0 -22%",rotate:"x -45deg"}
+    ];
+    const pose = rejected ? deny[k] : success[k];
+    play(box.querySelector("img"),[pose,{}],410,spring);
+    play(box.querySelector("span"),[{...incoming[k],opacity:.22},{opacity:1,...(k===3 ? {clipPath:"inset(0)"} : {})}],310,smooth);
+    play(box.querySelector("svg"), [{scale:".1",rotate:(rejected ? 30 : -35)+"deg"},{scale:"1",rotate:"0deg"}],330,spring,75);
+    if (k===3) sweep(box,rejected);
+  }
+
+  function leave(box,k) {
+    const out = play(box,[{opacity:1,...(k===3 ? {clipPath:"inset(0)"} : {})},{...incoming[k],opacity:0}],205,slide);
+    out?.effect.updateTiming({fill:"both"});
+  }
+
+  // Measure only the currently visible text, after the layout has settled.
+  function marquee(root) {
+    let longest = 0;
+    for (const line of root.querySelectorAll(".line")) {
+      if (!line.offsetWidth || line.closest(".leaving")) continue;
+      const distance = line.scrollWidth - line.clientWidth;
+      if (distance <= 1) continue;
+      const time = Math.max(5000, distance/45*2000+2500);
+      const end = "translateX(-"+distance+"px)";
+      play(line.firstElementChild, [
+        {transform:"none"},{transform:"none",offset:.08},{transform:end,offset:.52},
+        {transform:end,offset:.69},{transform:"none"}
+      ],time,"ease-in-out");
+      longest = Math.max(longest,time);
+    }
+    return longest;
+  }
+  function line(el,text) {
+    const mask = document.createElement("span");
+    mask.className = "line";
+    const content = document.createElement("span");
+    content.textContent = text;
+    mask.append(content);
+    el.replaceChildren(mask);
+  }
+  return {before,track,shape,transport,order,result,leave,clear,line,marquee};
+})();

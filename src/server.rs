@@ -184,6 +184,28 @@ pub fn router(app: App) -> Router {
             "/widget",
             get(async || Html(include_str!("../web/widget.html"))),
         )
+        .route(
+            "/widget-themes.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    concat!(
+                        include_str!("../web/widget-motion.js"),
+                        "\n",
+                        include_str!("../web/widget-themes.js")
+                    ),
+                )
+            }),
+        )
+        .route(
+            "/widget-themes.css",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/widget-themes.css"),
+                )
+            }),
+        )
         .route("/api/identity", get(async || "CP Player"))
         .route("/api/state", get(state))
         .route("/api/updates", get(updates))
@@ -430,6 +452,7 @@ async fn get_settings(State(server): State<Server>) -> Json<Value> {
         "normalize",
         "cover_transition",
         "music_glow",
+        "widget_theme",
         "prefetch_count",
     ] {
         out[k] = e.s[k].clone();
@@ -517,6 +540,12 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
             return Ok(error("Прокси — только http://хост:порт"));
         }
         changes.insert("music_proxy".into(), json!(proxy));
+    }
+    if let Some(v) = d.get("widget_theme") {
+        if !store::widget_theme(v) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        changes.insert("widget_theme".into(), v.clone());
     }
     if let Some(v) = d.get("prefetch_count") {
         let count = v
@@ -1351,6 +1380,10 @@ mod tests {
         for (path, html) in [
             ("/panel", &include_bytes!("../web/panel.html")[..]),
             ("/widget", &include_bytes!("../web/widget.html")[..]),
+            (
+                "/widget-themes.css",
+                &include_bytes!("../web/widget-themes.css")[..],
+            ),
         ] {
             let res = router.clone().oneshot(get_request(path)).await.unwrap();
             assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
@@ -1609,10 +1642,15 @@ mod tests {
         let (app, _) = App::new(dir.path());
         let router = router(app.clone());
         assert_eq!(app.inner.lock().s["prefetch_count"], 5);
+        let mini = post_request("/api/cmd", json!({"cmd":"widget","mode":"mini"}));
+        assert_eq!(json_response(&router, mini).await["ok"], true);
+        assert_eq!(store::settings(dir.path())["widget_mode"], "mini");
         for invalid in [
             json!({"prefetch_count":2}),
             json!({"prefetch_count":6}),
             json!({"music_glow":"false"}),
+            json!({"widget_theme":"unknown"}),
+            json!({"widget_theme":null}),
         ] {
             let response = router
                 .clone()
@@ -1621,7 +1659,7 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
-        let prefs = json!({"cover_transition":false,"music_glow":true,"prefetch_count":4});
+        let prefs = json!({"cover_transition":false,"music_glow":true,"prefetch_count":4,"widget_theme":"spectrum"});
         assert_eq!(
             json_response(&router, post_request("/api/settings", prefs.clone())).await["ok"],
             true
@@ -1638,6 +1676,7 @@ mod tests {
         for state in [e.snapshot(), e.widget_snapshot()] {
             assert_eq!(state["cover_transition"], false);
             assert_eq!(state["music_glow"], true);
+            assert_eq!(state["widget_theme"], "spectrum");
         }
     }
 

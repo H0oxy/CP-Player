@@ -315,6 +315,9 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 }
 @media(max-width:400px){.list.tw .item{flex-wrap:wrap}.list.tw .acts{margin-left:auto}.grid3{grid-template-columns:repeat(auto-fit,minmax(80px,1fr))}}
 @media(max-width:319px){.song .icon{width:23px}.hush{font-size:12px}.sliderbox label{font-size:11px}}
+#theme-preview{position:absolute;inset:0}
+#wmode button{padding-inline:3px;min-width:0}
+@media(max-width:350px){#wmode button{font-size:12px;padding-inline:1px}}
 </style></head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -447,11 +450,12 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <section class="studio">
       <div class="barHead between"><h2>Виджет OBS</h2><button id="looks" class="icon discrete" title="Настройки виджета" aria-label="Настройки виджета"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg></button></div>
       <button id="preview" class="preview" title="Параметры виджета">
+        <span id="theme-preview" data-preview hidden></span>
         <span class="island" id="island"><img id="widget-art" alt=""><strong class="cut" id="widget-title"></strong><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></span>
         <span class="hidden" id="widget-off">Виджет скрыт</span>
       </button>
       <div class="segment" id="wmode">
-        <button data-mode="cover">Обложка</button>
+        <button data-mode="cover">Обложка</button><button data-mode="mini">Мини</button>
         <button data-mode="clip">Клип</button><button data-mode="off">Скрыт</button>
       </div>
       <label class="flex expand" for="w-expand"><span>Раскрывать на</span>
@@ -595,8 +599,13 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   </div>
   <div class="card form">
     <div class="rowh" id="look-heading"><b>Виджет OBS</b></div>
-    <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Плавная смена обложек</span></label>
-    <label class="check"><input type="checkbox" id="s-music-glow" checked><span>Свечение островка в такт музыке
+    <label><span class="lbl">Оформление</span><select id="s-widget-theme">
+      <option value="island">Островок</option><option value="vinyl">Винил</option>
+      <option value="poster">Постер</option><option value="orbit">Орбита</option>
+      <option value="spectrum">Спектр</option><option value="cassette">Кассета</option>
+    </select></label>
+    <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Анимации обложек и переходов</span></label>
+    <label class="check"><input type="checkbox" id="s-music-glow" checked><span>Свечение виджета в такт музыке
       <small>Цвет зависит от обложки, яркость меняется вместе с музыкой.</small></span></label>
   </div>
   <div class="card form">
@@ -624,7 +633,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <div class="rowh"><b>Ссылки для OBS</b></div>
     <div><span class="lbl">Эта панель — «Док-панели» → «Пользовательские док-панели браузера»</span>
       <div class="url"><span class="mono" id="u-panel"></span><button class="mini" data-copy="u-panel" title="Скопировать"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
-    <div><span class="lbl">Виджет — источник «Браузер», 500×170 (с клипом 500×440)</span>
+    <div><span class="lbl">Виджет OBS — 500×440 для всех тем и клипов, 500×170 для мини-режима</span>
       <div class="url"><span class="mono" id="u-widget"></span><button class="mini" data-copy="u-widget" title="Скопировать"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
   </div>
   </fieldset>
@@ -657,6 +666,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <div class="status" id="q-status" role="status"></div><ul id="q-found" class="list found"></ul>
   </div>
 </dialog>
+<script src="/widget-themes.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -907,7 +917,7 @@ function applyState(s) {
   else if (tab === "lists") markCurrent();
 }
 
-let coverSrc = null, lastTrack, lastMode, lastPaused;
+let coverSrc = null, lastTrack, lastMode, lastPaused, themePreview;
 function renderNow(s) {
   const n = s.now, title = n?.title || (n ? "Без названия" : "Тишина");
   const changed = lastTrack !== n?.eid;
@@ -985,11 +995,21 @@ function renderNow(s) {
   $("b-like").setAttribute("aria-pressed",String(!!n?.liked));
   for (const b of ["b-like","b-ban","b-more","b-skip"]) $(b).disabled = !n;
   sk.classList.toggle("off", !dur);
+  if (s.widget_theme && s.widget_theme !== "island" && typeof WidgetThemes !== "undefined") {
+    themePreview ??= WidgetThemes.mount($("theme-preview"));
+  }
+  const themed = themePreview?.select(s.widget === "off" ? "island" : s.widget_theme);
+  if (themed) {
+    themePreview.render("compact", n || {title:"CP Плеер"}, !!n?.playing, null, s.cover_transition !== false);
+    themePreview.art(coverSrc);
+    themePreview.progress(n?.elapsed || 0, n?.duration || 0);
+  }
+  $("island").classList.toggle("hidden", s.widget === "off" || !!themed);
   if (s.widget !== lastMode) {
     const off = s.widget === "off";
     $("preview").classList.toggle("off",off);
     $("preview").classList.toggle("clip",s.widget === "clip");
-    $("island").classList.toggle("hidden",off);
+    $("w-expand").disabled = off || s.widget === "mini";
     $("widget-off").classList.toggle("hidden",!off);
     document.querySelectorAll("#wmode button").forEach(b => {
       const selected = b.dataset.mode === s.widget;
@@ -1813,6 +1833,7 @@ async function loadSettings() {
   $("s-sites").value = s.music_sites.join("\n"); $("s-proxy").value = s.music_proxy;
   $("s-first").checked = s.orders_first; $("s-norm").checked = s.normalize;
   $("s-prefetch").value = String(s.prefetch_count ?? 5);
+  $("s-widget-theme").value = s.widget_theme || "island";
   $("s-cover-transition").checked = s.cover_transition !== false;
   $("s-music-glow").checked = s.music_glow !== false;
   $("u-panel").textContent = s.panel_url; $("u-widget").textContent = s.widget_url;
@@ -1833,7 +1854,7 @@ $("s-save").onclick = async () => {
     music_max_minutes: +$("s-max").value || 0,
     orders_first: $("s-first").checked, normalize: $("s-norm").checked,
     prefetch_count: +$("s-prefetch").value, cover_transition: $("s-cover-transition").checked,
-    music_glow: $("s-music-glow").checked,
+    music_glow: $("s-music-glow").checked, widget_theme: $("s-widget-theme").value,
     music_sites: $("s-sites").value.split("\n").map(x => x.trim()).filter(Boolean),
     music_proxy: $("s-proxy").value.trim()
   });

@@ -10,6 +10,7 @@
   html,body{height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
     -webkit-font-smoothing:antialiased;color:#fff}
   #stage{display:flex;justify-content:center;padding-top:10px}
+  #themes{position:absolute;inset:0}
 
   /* --- сам островок: чёрная капсула, форма меняется пружиной --- */
   #island{position:relative;background:#000;box-sizing:border-box;
@@ -140,6 +141,7 @@
     .cover-motion .art::before,.cover-motion .art::after,.cover-motion .glow::after{transition:none}
   }
 </style></head><body>
+<div id="themes" hidden></div>
 <div id="stage">
   <div id="island" data-state="hidden">
     <div class="light" id="halo"></div>
@@ -178,10 +180,24 @@
     </div>
   </div>
 </div>
+<script src="/widget-themes.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 const I = $("island"), V = $("video");
+let themes, themed = false;
+function renderTheme() {
+  if (!themed) return;
+  const a = shownNotice;
+  const data = a && {
+    id: a.group || a.id, status: a.group ? "group" : a.status,
+    title: $("n-title").textContent,
+    label: a.group ? $("n-sub").textContent : $("n-label").textContent + " · " + a.user,
+    image: $("n-cover").getAttribute("src")
+  };
+  themes.render(state, trackText, moving, data, I.classList.contains("cover-motion"));
+  themes.art(artwork);
+}
 const fmt = s => (s = Math.max(0, Math.floor(s)), `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
 const PAUSE_HIDE_MS = 15000; // пауза дольше — островок прячется, чтобы не мешал
 const NOTICE_MS = 1800;      // «добавлен трек» — столько островок показывает новый заказ
@@ -193,7 +209,7 @@ let hideTimer = 0, pauseTimer = 0, base = 0, at = 0, dur = 0, moving = false;
 function setState(s) {
   clearTimeout(hideTimer); hideTimer = 0;
   if (s === state) return;
-  if (state === "hidden" && s !== "pill" && s !== "notice") {  // карточка заказа появляется сразу
+  if (!themed && state === "hidden" && s !== "pill" && s !== "notice") {  // карточка заказа появляется сразу
     state = "pill"; I.dataset.state = "pill";
     requestAnimationFrame(() => requestAnimationFrame(render));
     return;
@@ -208,8 +224,9 @@ function hide() {
   hideTimer = setTimeout(() => { state = "hidden"; I.dataset.state = "hidden"; }, 380);
 }
 function render() {  // want — что нужно по треку; новый заказ ненадолго перекрывает всё
-  if (shownNotice && mode !== "off") return setState("notice");
-  if (want === "hide") hide(); else setState(want);
+  if (shownNotice && mode !== "off") setState("notice");
+  else if (want === "hide") hide(); else setState(want);
+  renderTheme();
 }
 /* --- бегущая строка ------------------------------------------------------------------------------- */
 // Длинное название проезжает один раз до конца и обратно: через 1,5 с после смены формы островка, потом раз в 15 с
@@ -250,6 +267,7 @@ function setTint(rgb, top, artLevel = .75) {
   document.documentElement.style.setProperty("--light-rgb", rgb.map(c => Math.round(c * scale)).join(","));
   document.documentElement.style.setProperty("--rgb", v);
   document.documentElement.style.setProperty("--tint", `rgb(${v})`);
+  themes?.tint(`rgb(${v})`);
   document.documentElement.style.setProperty("--wave-top", `rgb(${top.map(Math.round).join(",")})`);
 }
 function tint(src, keepPrevious = false) {  // цвет волны — самый «живой» цвет обложки, как у iOS
@@ -305,6 +323,7 @@ function showArtwork(src) {
   $("clipbox").style.backgroundImage = image;
   tint(src, !!artwork);
   artwork = src;
+  if (themed) themes.art(src);
 }
 function cancelArtwork() {
   clearTimeout(artTimer);
@@ -351,11 +370,12 @@ function fill(n) {
 /* --- события заказов ----------------------------------------------------------------------------- */
 const notices = [];
 const NEXT_NOTICE_MS = 900;
-let shownNotice = null, noticeTimer = 0, cursor = 0, events = null, recovering = false;
+let shownNotice = null, noticeTimer = 0, leaveTimer = 0, cursor = 0, events = null, recovering = false;
 let leaving = null;
 
 function clearNotices() {
   clearTimeout(noticeTimer);
+  clearTimeout(leaveTimer);
   leaving?.remove(); leaving = null;
   notices.length = 0; shownNotice = null; noticeUntil = 0;
 }
@@ -423,6 +443,12 @@ function showGroup(group) {
 
 function scheduleNotice(ms) {
   clearTimeout(noticeTimer);
+  clearTimeout(leaveTimer);
+  if (themed && ms > 205) {
+    leaveTimer = setTimeout(() => {
+      if (themed && !notices.length) themes.leaveNotice();
+    }, ms - 205);
+  }
   noticeUntil = performance.now() + ms;
   noticeTimer = setTimeout(() => {
     if (notices.length) return notice(notices.shift());
@@ -432,7 +458,7 @@ function scheduleNotice(ms) {
 }
 
 function notice(a) {
-  if (shownNotice && shownNotice.id !== a.id && state === "notice") rollNotice();
+  if (!themed && shownNotice && shownNotice.id !== a.id && state === "notice") rollNotice();
   shownNotice = a;
   if (a.group) showGroup(a.group);
   else {
@@ -472,7 +498,8 @@ function receive(a) {
   if (!shownNotice || shownNotice.id === a.id) return notice(a);
   if (shownNotice.group?.has(a.id)) {
     shownNotice.group.set(a.id, a);
-    return showGroup(shownNotice.group);
+    showGroup(shownNotice.group);
+    return renderTheme();
   }
   const i = notices.findIndex(n => n.id === a.id);
   if (i !== -1) { notices[i] = a; preloadNotice(a); return; }
@@ -577,6 +604,14 @@ function applyState(s, pushed) {
     connectOrders(s.orders_seq || 0);
   }
   I.classList.toggle("cover-motion", s.cover_transition !== false);
+  if (s.widget_theme && s.widget_theme !== "island" && typeof WidgetThemes !== "undefined") {
+    if (!themes) {
+      themes = WidgetThemes.mount($("themes"), V);
+      themes.tint(document.documentElement.style.getPropertyValue("--tint") || "#b59cff");
+    }
+  }
+  themed = themes?.select(s.widget_theme) ?? false;
+  I.hidden = themed;
   I.classList.toggle("music-glow", s.music_glow !== false);
   if (s.music_glow === false) dimLights();
   if (s.widget !== mode) { mode = s.widget; stopClip(); if (mode === "off") clearNotices(); }
@@ -621,13 +656,14 @@ function applyState(s, pushed) {
   const wantClip = mode === "clip" && n.clip && failedClip !== key;
   if (!wantClip) { if (clipKey) stopClip(); }
   else if (key !== clipKey) { stopClip(); clipKey = key; V.src = `/clip?eid=${n.eid}&t=${n.elapsed.toFixed(1)}`; }
-  want = wantClip ? "clip" : performance.now() < expandUntil ? "expanded" : "compact";
+  want = wantClip ? "clip" : mode !== "mini" && performance.now() < expandUntil ? "expanded" : "compact";
   booted = true;
   render();
 }
 
 function progress() {  // 4 раза в секунду, а не каждый кадр: полоса едет CSS-переходом
   if (moving && want === "expanded" && performance.now() >= expandUntil) { want = "compact"; render(); }
+  if (themed && eid !== null) themes.progress(Math.min(dur || Infinity, audioNow()), dur);
   if (eid === null || (state !== "expanded" && state !== "clip")) return;
   const el = Math.min(dur || Infinity, audioNow());
   $("fill").style.width = dur > 0 ? el / dur * 100 + "%" : "0";
@@ -656,6 +692,7 @@ const barsVisible = () => moving && state !== "hidden" && state !== "pill" && st
 let meterKey = null, meterTime = null, midFocus = 0;
 function resetBars(key = null) {
   dimLights();
+  if (themed) themes.sound();
   meterKey = key;
   meterTime = null;
   midFocus = 0;
@@ -741,7 +778,9 @@ function drawLevels(lv, now = performance.now()) {
     return m.value;
   });
   pulseLights(values, loudest);
-  waveShape(values, dt).forEach((value, i) => {
+  const wave = waveShape(values, dt);
+  if (themed) return themes.sound(wave, I.classList.contains("music-glow") ? +halo.style.opacity : 0);
+  wave.forEach((value, i) => {
     const height = (10 + 87.5 * value).toFixed(1) + "%";
     for (const group of bars) group[i].style.height = height;
   });
