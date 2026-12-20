@@ -52,7 +52,11 @@
   /* подложка — размытая обложка: цвета обложки растекаются по всему островку */
   .glow{position:absolute;inset:-40px;background-size:cover;background-position:center;pointer-events:none;
     filter:blur(30px) saturate(1.6) brightness(.78);opacity:0;transition:opacity .7s var(--ease) .1s}  /* светлая обложка не должна съесть белый текст */
-  #island[data-state="compact"] .glow{opacity:calc(.16 * var(--art-level,.75))}
+  /* Тёмная середина обложки не должна обесцвечивать всю капсулу. Оттенок остаётся и без пульсации. */
+  .surface::before{content:"";position:absolute;inset:0;opacity:0;transition:opacity .4s var(--ease);
+    background:linear-gradient(110deg,rgba(var(--flare),.17),rgba(var(--flare),.06) 80%)}
+  #island[data-state="compact"]:not(.nothumb) .surface::before{opacity:1}
+  #island[data-state="compact"] .glow{opacity:calc(.48 * var(--art-level,.75))}
   #island[data-state="notice"] .glow{opacity:calc(.38 * var(--art-level,.75))}
   #island[data-state="expanded"] .glow,#island[data-state="clip"] .glow{opacity:calc(.45 * var(--art-level,.75))}
 
@@ -143,7 +147,7 @@
   @media (prefers-reduced-motion:reduce){
     *{animation:none!important}
     .light{display:none}
-    .cover-motion .art::before,.cover-motion .art::after,.cover-motion .glow::after{transition:none}
+    .surface::before,.cover-motion .art::before,.cover-motion .art::after,.cover-motion .glow::after{transition:none}
   }
 </style></head><body>
 <div id="themes" hidden></div>

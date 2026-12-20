@@ -135,7 +135,7 @@ body.grabbing,body.grabbing *{cursor:grabbing!important;user-select:none!importa
 input[type=range]:active{--thick:7px}.segment{position:relative;isolation:isolate}.segment button{position:relative}.segment button.on{transition:background .22s}
 .wash::before,.page{animation:none}
 @media (prefers-reduced-motion:no-preference){
-  #t-now.cover-motion :is(.wash,.preview)::before{transition:background-image .78s ease-in-out}
+  #t-now.cover-motion :is(.wash,.preview,.island)::before{transition:background-image .78s ease-in-out}
 }
 .following .song{padding-right:8px}.toast{font-size:13px}
 @media(max-width:680px){.song[data-lane] .grip{margin:0 -5px 0 -7px;width:26px;height:39px}.song .grip svg{width:18px!important}.toast{bottom:86px}.song[data-lane] .tracktxt small{gap:4px}}
@@ -387,6 +387,11 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
  #widget-gallery{gap:7px}.design-label{padding:5px 8px 8px;font-size:12px}
  .design{--lift:1.49;border-radius:13px}
 }
+/* В корне --left задаёт ширину меню в пикселях. В превью это доля света левого канала. */
+.island{--left:0}
+.island,.design-island{position:relative;overflow:hidden;isolation:isolate}
+.island::before,.design-island::before{content:"";position:absolute;inset:-40px;z-index:-1;
+  background:var(--cover,none) center/cover;filter:blur(24px) saturate(1.6);opacity:.32}
 .design-island{background:#040405;width:94%;padding:3.6cqw 4cqw 3.6cqw 3.6cqw;border-radius:9cqw;
   display:grid;grid-template-columns:14cqw minmax(0,1fr) auto;align-items:center;gap:2.6cqw;color:white;
   text-align:left;font-size:3.9cqw;box-shadow:0 2px 6px #0004}
