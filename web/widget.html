@@ -607,16 +607,74 @@ async function recoverOrders() {
 
 /* --- клип ---------------------------------------------------------------------------------------- */
 const audioNow = () => base + (moving ? (performance.now() - at) / 1000 : 0);
-function stopClip() {  // закрыть соединение: Плеер сразу гасит ffmpeg
+// Сравниваем миниатюры уже декодированных кадров. Отдельного запроса за видео нет.
+let probe = null, autoStart = 0;
+function frameChanged(a, b) {
+  // Убираем общий сдвиг яркости. Небольшой логотип и шум сжатия не считаем движением.
+  let shift = 0;
+  for (let i=0; i<a.length; i++) shift += a[i]-b[i];
+  shift /= a.length;
+  let changed = 0;
+  for (let i=0; i<a.length; i++) {
+    const delta = a[i] - b[i];
+    if (Math.abs(delta) > 12 && Math.abs(delta-shift) > 16) changed++;
+  }
+  return changed >= a.length * .09;
+}
+function sampleClip(now) {
+  const p = probe;
+  if (!p || now < p.next) return;
+  p.next = now + 500;
+  if (V.readyState < 2 || V.currentTime === p.time) {
+    if (now - p.advanced >= 8000) failClip();
+    return;
+  }
+  p.time = V.currentTime;
+  p.advanced = now;
+  const w = 32, h = 18;
+  try {
+    if (!p.ctx) {
+      const canvas = document.createElement("canvas");
+      canvas.width = w; canvas.height = h;
+      p.ctx = canvas.getContext("2d", {willReadFrequently:true});
+    }
+    p.ctx.drawImage(V,0,0,w,h);
+    const pixels = p.ctx.getImageData(0,0,w,h).data;
+    const frame = new Uint8Array(w*h);
+    for (let i=0; i<frame.length; i++) {
+      const j = i*4;
+      frame[i] = (pixels[j] + pixels[j+1]*2 + pixels[j+2]) >> 2;
+    }
+    if (!p.prev) { p.lastMotion = p.time; p.prev = frame; return; }
+    p.votes.push(frameChanged(frame,p.prev));
+    p.prev = frame;
+    if (p.votes.length > 5) p.votes.shift();
+    if (p.votes.filter(Boolean).length >= 3) {
+      p.lastMotion = p.time;
+      p.active = true;
+    }
+  } catch { return failClip(); }
+  // Одиночная смена заставки не раскрывает видео. У статичной обложки закрываем поток.
+  if (p.time - p.lastMotion >= 8) failClip();
+}
+function stopClip() {
+  probe = null;
   clipKey = null;
   if (V.getAttribute("src")) { V.removeAttribute("src"); V.load(); }
 }
-V.addEventListener("error", () => {
+function layout() {
+  if (clipKey && (mode === "clip" || probe?.active)) return "clip";
+  if (mode === "mini" || (mode === "auto" && performance.now() >= expandUntil)) return "compact";
+  return "expanded";
+}
+function failClip() {
   if (!clipKey) return;
   failedClip = clipKey; stopClip();
-  want = performance.now() < expandUntil ? "expanded" : "compact";
+  want = layout();
   render();
-});
+}
+V.addEventListener("error", failClip);
+V.addEventListener("ended", failClip);
 
 /* --- состояние Плеера ------------------------------------------------------------------------------- */
 let instance, poll = null, missed = 0, lastPush = -Infinity, lastLevels = -Infinity;
@@ -669,7 +727,13 @@ function applyState(s, pushed) {
   I.hidden = themed;
   I.classList.toggle("music-glow", s.music_glow === true);
   if (s.music_glow !== true) dimLights();
-  if (s.widget !== mode) { mode = s.widget; stopClip(); if (mode === "off") clearNotices(); }
+  const modeChanged = s.widget !== mode;
+  if (modeChanged) {
+    mode = s.widget;
+    failedClip = null;
+    stopClip();
+    if (mode === "off") clearNotices();
+  }
   if (!pushed && s.orders_seq > cursor) recoverOrders();
   const n = s.now;
   if (!n || mode === "off") {
@@ -689,18 +753,15 @@ function applyState(s, pushed) {
     if (s.paused) {
       if (!pauseTimer) pauseTimer = setTimeout(() => { want = "hide"; render(); }, PAUSE_HIDE_MS);
       if (want !== "hide") want = "compact";
-    } else if (n.eid !== eid && want !== "hide") {
+    } else if ((n.eid !== eid || want === "clip") && want !== "hide") {
       want = "compact";
     }
     return render();
   }
   clearTimeout(pauseTimer); pauseTimer = 0;
-  if (n.eid !== eid) {  // новый трек — вместе с первым звуком: название и раскрытие одновременно
+  const newTrack = n.eid !== eid;
+  if (newTrack) {  // новый трек — вместе с первым звуком: название и раскрытие одновременно
     eid = n.eid; fill(n);
-    // смена трека — раскрыть на всё время, даже если трек продолжается с середины (после заказа). Только что
-    // открытый виджет (OBS перезагрузил источник посреди трека) считает время от начала трека — сразу капсула.
-    // Заказ, который заиграл сразу, сначала показан как «добавлен трек» — раскрытие считается после этого
-    expandUntil = Math.max(performance.now(), noticeUntil) + (booted ? s.expand : s.expand - n.elapsed) * 1000;
   } else if (["title","artist","playlist","user","kind"].some(k => trackText[k] !== n[k])) {
     fill(n);
   } else if ((n.thumbnail || "") !== requestedArt) loadArtwork(n.thumbnail);
@@ -708,16 +769,34 @@ function applyState(s, pushed) {
   I.classList.remove("still");
   const key = n.eid + ":" + n.session;  // перемотка или пауза — клип заново с нового места
   if (key !== meterKey) resetBars(key);
-  const wantClip = mode === "clip" && n.clip && failedClip !== key;
+  // При перезагрузке OBS посреди трека учитываем уже прошедшее время.
+  if (mode === "auto") {
+    if (newTrack || modeChanged) autoStart = Math.max(at, noticeUntil) - (booted ? 0 : n.elapsed * 1000);
+    expandUntil = autoStart + s.expand * 1000;
+  }
+  const wantClip = (mode === "clip" || mode === "auto") && n.clip && failedClip !== key;
   if (!wantClip) { if (clipKey) stopClip(); }
-  else if (key !== clipKey) { stopClip(); clipKey = key; V.src = `/clip?eid=${n.eid}&t=${n.elapsed.toFixed(1)}`; }
-  want = wantClip ? "clip" : mode !== "mini" && performance.now() < expandUntil ? "expanded" : "compact";
+  else if (key !== clipKey) {
+    stopClip();
+    clipKey = key;
+    V.src = `/clip?eid=${n.eid}&t=${n.elapsed.toFixed(1)}`;
+    if (mode === "auto") {
+      probe = {next:0,advanced:performance.now(),votes:[],active:false};
+      // Пока видна обложка, браузер может отложить autoplay скрытого видео.
+      V.play?.().catch(() => {});  // Ошибку или зависание обработает общий контроль потока.
+    }
+  }
+  want = layout();
   booted = true;
   render();
 }
 
 function progress() {  // 4 раза в секунду, а не каждый кадр: полоса едет CSS-переходом
-  if (moving && want === "expanded" && performance.now() >= expandUntil) { want = "compact"; render(); }
+  if (moving && mode === "auto") {
+    sampleClip(performance.now());
+    const next = layout();
+    if (want !== next) { want = next; render(); }
+  }
   if (themed && eid !== null) themes.progress(Math.min(dur || Infinity, audioNow()), dur);
   if (eid === null || (state !== "expanded" && state !== "clip")) return;
   const el = Math.min(dur || Infinity, audioNow());

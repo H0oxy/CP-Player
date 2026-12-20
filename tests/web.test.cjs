@@ -378,7 +378,7 @@ test("artwork waits for the next image and ignores stale loads, missing covers a
 
 test("glow follows the live bands in both layouts without changing any wave height", async () => {
   for (const expand of [0, 8]) {
-    const state = {music_glow:true,instance: 1, widget: "cover", expand,
+    const state = {music_glow:true,instance: 1, widget: "auto", expand,
       now: {eid: 1, session: 1, playing: true, elapsed: 0, title: "Test"}};
     const {get, tick, run} = await page("widget", {"/api/state":state});
     const unlit = await page("widget", {"/api/state":{...state, music_glow:false}});
@@ -676,7 +676,7 @@ test("overlapping orders share the hold time and late decisions keep the group c
 });
 
 test("in-place metadata changes preserve the playback session and expansion deadline",async()=>{
-  const state={instance:4,widget:"cover",expand:8,now:{eid:3,session:1,playing:true,elapsed:1,duration:20,
+  const state={instance:4,widget:"auto",expand:8,now:{eid:3,session:1,playing:true,elapsed:1,duration:20,
     title:"Title",artist:"Artist",kind:"playlist",playlist:"Before"}};
   const {tick,run,get}=await page("widget",{"/api/state":state});
   const until=run("expandUntil");
@@ -1435,4 +1435,102 @@ test("a failed design change keeps the active choice and retries only the theme"
   assert.equal(get("s-widget-theme").value,"island");
   assert.equal(run("edits.size"),0);
   assert.deepEqual(posts,Array(2).fill({instance:11,widget_theme:"island"}));
+});
+
+test("fixed modes ignore the auto timer and only Clip plays a still video", async () => {
+  const state = {instance:1,widget:"cover",expand:0,
+    now:{eid:3,session:11,clip:true,playing:true,elapsed:90,title:"A"}};
+  const {get,run,tick} = await page("widget", {"/api/state":state});
+  for (const [mode,layout] of [["cover","expanded"],["mini","compact"],["clip","clip"]]) {
+    state.widget = mode;
+    await tick();
+    run("progress()");
+    assert.equal(get("island").dataset.state,layout);
+    assert.equal(!!get("video").src,mode==="clip");
+    assert.equal(run("probe"),null);
+  }
+  state.now.clip = false;
+  await tick();
+  assert.equal(get("island").dataset.state,"expanded");
+  assert.ok(!get("video").src);
+});
+
+test("Auto ignores noise, a logo, a flash and an isolated cut, then closes the still stream", async () => {
+  let ms = 0;
+  const state = {instance:1,widget:"auto",expand:3,
+    now:{eid:3,session:11,clip:true,playing:true,elapsed:0,title:"A"}};
+  const {get,run,tick} = await page("widget", {"/api/state":state}, {performance:{now:()=>ms}});
+  const video=get("video");
+  video.readyState=2;
+  run("document.createElement = () => ({getContext:()=>({drawImage(){},getImageData(){return {data:V.pixels}}})})");
+  const sample = (i,value,logo=0) => {
+    video.pixels = new Uint8Array(32*18*4).fill(value);
+    video.pixels.fill(255,0,logo*4);
+    video.currentTime = i*.5;
+    ms = i*500;
+    run("progress()");
+    return get("island").dataset.state;
+  };
+  for (let i=0;i<=16;i++) {
+    assert.equal(sample(i,i===3 ? 230 : 40+i%5,(i>=10 ? 200 : 0)+(i%2 ? 18 : 0)), i<6 ? "expanded" : "compact");
+  }
+  assert.ok(!video.src);
+  await tick();
+  assert.ok(!video.src);
+  state.widget="clip";
+  await tick();
+  assert.ok(video.src);
+  assert.equal(get("island").dataset.state,"clip");
+});
+
+test("Auto shows confirmed motion, rechecks on seek and handles stalls, orders and missing video", async () => {
+  let ms=0;
+  const state={instance:1,widget:"auto",expand:1,
+    now:{eid:1,session:1,clip:true,playing:true,elapsed:0,title:"A"}};
+  const {get,run,tick}=await page("widget",{"/api/state":state},{performance:{now:()=>ms}});
+  const video=get("video"),form=()=>get("island").dataset.state;
+  video.readyState=2;
+  run("document.createElement=()=>({getContext:()=>({drawImage(){},getImageData(){return {data:V.pixels}}})})");
+  const src=video.src;
+  for(let i=0;i<5;i++){
+    ms=i*500;
+    video.currentTime=i*.5;
+    video.pixels=new Uint8Array(32*18*4).fill(210,0,(i%2 ? 220 : 330)*4);
+    run("progress()");
+    assert.equal(form(),i<2?"expanded":i<3?"compact":"clip");
+    assert.equal(video.src,src);
+  }
+  run('receive({seq:1,id:2,user:"alex",status:"received",title:"A"})');
+  assert.equal(form(),"notice");
+  run("clearNotices();render()");
+  assert.equal(form(),"clip");
+  state.now.playing=false;
+  await tick();
+  assert.equal(form(),"compact");
+  assert.ok(!video.src);
+  state.now.playing=true;
+  state.now.session++;
+  state.now.elapsed=42;
+  await tick();
+  assert.match(video.src,/t=42/);
+  assert.equal(form(),"compact");
+  video.readyState=0;
+  ms+=8100;
+  run("progress()");
+  await tick();
+  assert.ok(!video.src);
+  state.now.eid++;
+  state.now.clip=false;
+  await tick();
+  assert.equal(form(),"expanded");
+  state.expand=0;
+  await tick();
+  assert.equal(form(),"compact");
+  state.expand=1;
+  await tick();
+  assert.equal(form(),"expanded");
+  ms+=1200;
+  run("progress()");
+  assert.equal(form(),"compact");
+  assert.ok(!video.src);
 });

@@ -65,7 +65,10 @@ fn load_config<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
 }
 
 pub fn widget_mode(value: &Value) -> bool {
-    matches!(value.as_str(), Some("cover" | "mini" | "clip" | "off"))
+    matches!(
+        value.as_str(),
+        Some("auto" | "cover" | "mini" | "clip" | "off")
+    )
 }
 
 pub fn widget_theme(value: &Value) -> bool {

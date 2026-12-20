@@ -1296,7 +1296,7 @@ impl Engine {
         if self.paused || cur.id != eid || !seek.is_finite() {
             return None;
         }
-        clip(cur.track()?, seek)
+        clip(cur.track()?, seek, self.s["widget_mode"] == "auto")
     }
 
     fn now(&self, panel: bool) -> Option<Value> {

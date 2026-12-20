@@ -1688,9 +1688,11 @@ mod tests {
         let router = router(app.clone());
         assert_eq!(app.inner.lock().s["prefetch_count"], 5);
         assert_eq!(app.inner.lock().s["music_glow"], false);
-        let mini = post_request("/api/cmd", json!({"cmd":"widget","mode":"mini"}));
-        assert_eq!(json_response(&router, mini).await["ok"], true);
-        assert_eq!(store::settings(dir.path())["widget_mode"], "mini");
+        for mode in ["mini", "auto"] {
+            let cmd = post_request("/api/cmd", json!({"cmd":"widget","mode":mode}));
+            assert_eq!(json_response(&router, cmd).await["ok"], true);
+            assert_eq!(store::settings(dir.path())["widget_mode"], mode);
+        }
         for invalid in [
             json!({"prefetch_count":2}),
             json!({"prefetch_count":6}),
@@ -1723,6 +1725,7 @@ mod tests {
             assert_eq!(state["cover_transition"], false);
             assert_eq!(state["music_glow"], true);
             assert_eq!(state["widget_theme"], "spectrum");
+            assert_eq!(state["widget"], "auto");
         }
     }
 

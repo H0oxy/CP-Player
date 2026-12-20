@@ -53,9 +53,24 @@ fn remote(cmd: &mut Command, stream: &Stream, proxy: &str, seek: f64) {
     cmd.args(["-i", &stream.url]);
 }
 
-pub fn clip(track: &Track, seek: f64) -> Option<Child> {
+pub fn clip(track: &Track, seek: f64, auto: bool) -> Option<Child> {
     let mut cmd = ffmpeg();
+    if auto {
+        // Limit read-ahead while the viewer checks for motion in the same stream.
+        cmd.args([
+            "-readrate",
+            "1",
+            "-readrate_initial_burst",
+            "4",
+            "-readrate_catchup",
+            "1.5",
+        ]);
+    }
     remote(&mut cmd, track.video.as_ref()?, &track.proxy, seek);
+    if auto {
+        // Deliver the first frames without waiting for the next keyframe.
+        cmd.args(["-frag_duration", "1000000"]);
+    }
     cmd.args([
         "-an",
         "-sn",

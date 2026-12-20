@@ -457,8 +457,15 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
  .pref-pick,.pref-box .check{gap:8px}
 }
 
-#wmode button{padding-inline:3px;min-width:0}
-@media(max-width:350px){#wmode button{font-size:12px;padding-inline:1px}}
+#wmode button{padding-inline:3px;min-width:max-content}
+#wmode [data-mode=cover]{flex:1.35}
+#mode-tip{position:absolute;inset:auto 0 calc(100% + 9px);pointer-events:none;opacity:0;
+  background:#29292ff7;box-shadow:0 4px 18px #0006,inset 0 0 0 1px #ffffff19;
+  font-size:13px;line-height:1.38;color:var(--text);border-radius:13px;padding:10px 13px;
+  transform:translateY(4px);transition:opacity .12s,transform .15s}
+#mode-tip.show{opacity:1;transform:none;transition-delay:.24s}
+@container (max-width:320px){#wmode button{font-size:12px;padding-inline:1px}}
+@container (max-width:235px){#wmode{flex-wrap:wrap}#wmode button{flex-basis:28%}}
 </style></head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -603,11 +610,15 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
             <span class="island" id="island"><img id="widget-art" alt=""><strong class="cut" id="widget-title"></strong><span class="wave" id="preview-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
             <span class="hidden" id="widget-off">Виджет скрыт</span>
           </button>
-          <div class="segment" id="wmode">
-            <button data-mode="cover">Обложка</button><button data-mode="mini">Мини</button>
-            <button data-mode="clip">Клип</button><button data-mode="off">Скрыт</button>
+          <div class="segment" id="wmode" role="group" aria-label="Режим виджета">
+            <button data-mode="auto" aria-description="Сначала обложка. Если в видео есть движение, включится клип. Иначе карточка свернётся по таймеру.">Авто</button>
+            <button data-mode="cover" aria-description="Большая обложка, название и прогресс остаются на экране весь трек.">Обложка</button>
+            <button data-mode="mini" aria-description="Компактная карточка весь трек. Уведомления о заказах остаются.">Мини</button>
+            <button data-mode="clip" aria-description="Всегда показывать видео, даже если в нём статичная картинка. Если видео недоступно, останется обложка.">Клип</button>
+            <button data-mode="off" aria-description="Скрыть виджет и уведомления о заказах. Музыка продолжит играть.">Скрыт</button>
+            <span id="mode-tip" aria-hidden="true"></span>
           </div>
-          <label class="flex expand" for="w-expand"><span>Раскрывать на</span>
+          <label id="auto-time" class="flex expand hidden" for="w-expand" title="Через сколько секунд свернуть обложку в «Мини», если клип не найден"><span>До «Мини»</span>
             <input type="range" id="w-expand" min="0" max="60" step="1"><span id="w-expand-val"></span>
           </label>
         </div>
@@ -1445,7 +1456,8 @@ function renderNow(s) {
     const off = s.widget === "off";
     $("preview").classList.toggle("off",off);
     $("preview").classList.toggle("clip",s.widget === "clip");
-    $("w-expand").disabled = off || s.widget === "mini";
+    $("auto-time").classList.toggle("hidden",s.widget !== "auto");
+    $("w-expand").disabled = s.widget !== "auto";
     $("widget-off").classList.toggle("hidden",!off);
     document.querySelectorAll("#wmode button").forEach(b => {
       const selected = b.dataset.mode === s.widget;
@@ -1878,7 +1890,19 @@ $("q-submit").onclick = async () => {
   if (result.ok && $("q-url").value.trim() === input) $("q-url").value = "";
 };
 $("q-url").onkeydown = e => { if (e.key === "Enter") $("q-submit").click(); };
-document.querySelectorAll("#wmode button").forEach(b => b.onclick = () => cmd("widget", {mode: b.dataset.mode}));
+const modeTip = $("mode-tip");
+function hideModeTip() { modeTip.classList.remove("show"); }
+for (const b of document.querySelectorAll("#wmode button")) {
+  const hint = () => {
+    modeTip.textContent = b.getAttribute("aria-description");
+    modeTip.classList.add("show");
+  };
+  b.onpointerenter = e => { if (e.pointerType !== "touch") hint(); };
+  b.onfocus = () => { if (b.matches(":focus-visible")) hint(); };
+  b.onpointerleave = b.onblur = hideModeTip;
+  b.onkeydown = e => { if (e.key === "Escape") hideModeTip(); };
+  b.onclick = () => { hideModeTip(); cmd("widget", {mode:b.dataset.mode}); };
+}
 $("w-expand").addEventListener("input", e => { dragging = "expand"; paintRange(e.target, " с"); });
 $("w-expand").addEventListener("change", e => { cmd("widget_expand", {value: +e.target.value}); setTimeout(() => dragging = null, 800); });
 
