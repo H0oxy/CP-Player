@@ -87,12 +87,39 @@ pub fn settings(dir: &Path) -> Value {
     try_settings(dir).unwrap()
 }
 
+const MUSIC_SITES: [&str; 3] = ["youtube.com", "youtu.be", "soundcloud.com"];
+
+// Accept older domain lists, keeping opted-out services disabled. Both
+// YouTube hostnames belong to the same switch, including short links.
+pub fn music_sites(sites: &[Value]) -> Value {
+    let mut youtube = false;
+    let mut cloud = false;
+    for site in sites.iter().filter_map(Value::as_str) {
+        let site = site.trim().to_ascii_lowercase();
+        match site.strip_prefix("www.").unwrap_or(&site) {
+            "youtube.com" | "youtu.be" | "music.youtube.com" | "m.youtube.com" => youtube = true,
+            "soundcloud.com" | "on.soundcloud.com" | "m.soundcloud.com" => cloud = true,
+            _ => {}
+        }
+    }
+    json!(
+        MUSIC_SITES
+            .into_iter()
+            .filter(|s| if *s == "soundcloud.com" {
+                cloud
+            } else {
+                youtube
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
 pub fn try_settings(dir: &Path) -> Result<Value> {
     let path = dir.join("player.json");
     let mut s = json!({
         "port": 8735, "client_id": "", "music_min_views": 0, "music_min_likes": 0,
         "music_max_minutes": 10, "music_proxy": "",
-        "music_sites": ["youtube.com", "youtu.be", "rutube.ru", "vk.com", "vkvideo.ru", "soundcloud.com"],
+        "music_sites": MUSIC_SITES,
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
         "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": false,
         "obs_bridge": false, "obs_canvas": false, "obs_port": 4455,
@@ -125,7 +152,14 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
                         true
                     }
                     "widget_theme" => widget_theme(&value),
-                    "music_sites" | "blacklist" | "rewards" => {
+                    "music_sites" => {
+                        let Some(list) = value.as_array() else {
+                            continue;
+                        };
+                        value = music_sites(list);
+                        true
+                    }
+                    "blacklist" | "rewards" => {
                         let Some(list) = value.as_array_mut() else {
                             continue;
                         };
@@ -924,6 +958,40 @@ mod tests {
         let s = settings(dir.path());
         assert_eq!(s["blacklist"], json!(["ok"]));
         assert_eq!(s["music_sites"], json!([]));
+    }
+
+    #[test]
+    fn only_selected_music_services_survive_legacy_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        assert_eq!(settings(dir.path())["music_sites"], json!(MUSIC_SITES));
+        for (old, expected) in [
+            (
+                json!([
+                    "youtu.be",
+                    "rutube.ru",
+                    "vk.com",
+                    "youtube.com",
+                    "soundcloud.com"
+                ]),
+                json!(MUSIC_SITES),
+            ),
+            (
+                json!([" WWW.YouTube.com ", "evil.youtube.com.fake"]),
+                json!(["youtube.com", "youtu.be"]),
+            ),
+            (
+                json!(["on.soundcloud.com", null, "vkvideo.ru"]),
+                json!(["soundcloud.com"]),
+            ),
+            (
+                json!(["127.0.0.1", "example.com", "youtube.com.evil"]),
+                json!([]),
+            ),
+        ] {
+            write_json(&path, &json!({"music_sites":old})).unwrap();
+            assert_eq!(settings(dir.path())["music_sites"], expected);
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ struct Sender {
     next: u64,
 }
 unsafe extern "C" fn name(_: P) -> S {
-    c"CP Player Virtual Cable".as_ptr()
+    c"CP Player · Музыка".as_ptr()
 }
 unsafe extern "C" fn create(_: P, source: P) -> P {
     Box::into_raw(Box::new(Sender { source, next: 0 })).cast()

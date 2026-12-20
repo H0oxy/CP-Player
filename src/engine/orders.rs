@@ -351,6 +351,9 @@ pub async fn queue_video(inner: &Shared, source: &str) -> Option<Value> {
         return None;
     }
     let mut e = inner.lock();
+    if let Err(err) = music::allow(source, &e.s) {
+        return Some(json!({"error":err.to_string()}));
+    }
     if let Some(reason) = store::banned(&e.s, &json!({"url":source})) {
         return Some(json!({"error":reason}));
     }

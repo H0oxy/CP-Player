@@ -10,7 +10,7 @@ Play your music between viewer requests, control the queue from OBS and show the
 
 1. **Portable** — [download the ZIP][zip] and extract the entire folder to a writable location. Run `CP_Player\CP_Player.exe`. **Installer** — [run the EXE][exe] for a per-user installation with a Start menu shortcut.
 2. Open the [control panel](http://127.0.0.1:8735/panel) from the tray icon. In **Плейлисты**, paste a link, search by title or import a playlist. Drag tracks into order.
-3. In **Настройки → Звук**, choose your output devices and how many tracks to prepare. The player prepares three to five tracks in parallel, prioritizing viewer requests. If the next song needs more time, the dock shows which song is loading while the current one keeps playing.
+3. In **Настройки → Звук**, choose your output devices. Use **Воспроизведение** to choose how many tracks to prepare. The player prepares three to five tracks in parallel, prioritizing viewer requests. If the next song needs more time, the dock shows which song is loading while the current one keeps playing.
 
 **Updating from 0.7.2?** Quit from the tray and back up your settings, playlists and history first. Replace the whole program including `tools\_internal`. Keep your local data and never share `player_token.json`. Choose **Авто** to have the cover fold away on a timer. **Обложка** now stays open.
 
@@ -44,7 +44,7 @@ Auto checks small samples of the same video stream. It stops loading a still vid
 <details>
 <summary><strong>Send separate mixes to headphones and OBS</strong></summary>
 
-The widget is silent. Install [VB-CABLE](https://vb-audio.com/Cable/) separately for two mixes. Select your headphones under **Себе** and **CABLE Input** under **На стрим**. In OBS, add **Audio Input Capture → CABLE Output**. Check the mixer for duplicate audio from Desktop Audio and keep monitoring off if you already hear the song.
+The widget is silent. In **Настройки → Звук**, select your headphones under **Себе**. Choose **Настроить** to install CP Player Bridge for OBS Studio 33 on Windows x64. After the broadcast, restart OBS, open the target scene and confirm setup in the player to add **CP Player · Музыка**. The stream output changes on the next song. Check that Desktop Audio does not capture the same music twice. You can also choose another Windows device under **На стрим**.
 
 </details>
 
@@ -53,15 +53,15 @@ The widget is silent. Install [VB-CABLE](https://vb-audio.com/Cable/) separately
 <p align="center"><img src="docs/images/request.gif" width="616" alt="Two viewer requests roll into view in sequence before the player returns to the current track"></p>
 
 1. Register a **Public** application in the [Twitch developer console](https://dev.twitch.tv/console/apps) with `http://localhost` as its redirect URL.
-2. Enter the Client ID on the Twitch tab and sign in with the channel owner's account. Create a Channel Points reward in the player. CP Player manages the rewards it creates.
-3. Set allowed sites, duration, views, likes and the stop list. Enable **Заказ играет сразу** to interrupt the playlist for requests and resume it afterwards. New requests wait for earlier requests.
+2. Enter the Client ID under **Настройки → Заказы зрителей → Награды Twitch** and sign in with the channel owner's account. Create a Channel Points reward in the player. CP Player manages the rewards it creates.
+3. Choose YouTube and SoundCloud under **Источники музыки**. Set duration, views, likes and the stop list under **Заказы зрителей**. Enable **Заказ играет сразу** to interrupt the playlist for requests and resume it afterwards. New requests wait for earlier requests.
 
 If the channel has no points, use **Тестовый заказ**. It plays a real track and shows an OBS notification without spending points or sending chat messages. For live rewards, the player requests refunds for rejected or removed orders and for manual skips before 30 seconds of rendered audio.
 
 <details>
 <summary><strong>Playback recovery and troubleshooting</strong></summary>
 
-- A YouTube recording that cannot start may be matched on SoundCloud by artist, title and available duration. Remove `soundcloud.com` from allowed sites to disable this search.
+- A YouTube recording that cannot start may be matched on SoundCloud by artist, title and available duration. Switch off SoundCloud under **Источники музыки** to disable this search.
 - During an interruption, the player attempts to continue the same recording. A prepared copy may take over. If a stream device disappears, reconnect it or choose another output.
 - Settings save automatically. If a write fails, keep the player open, correct the problem and retry. The [illustrated Russian guide][guide] is also bundled as `Гайд.html`.
 
@@ -79,7 +79,7 @@ If the channel has no points, use **Тестовый заказ**. It plays a re
 
 1. Распакуйте ZIP целиком и запустите `CP_Player\CP_Player.exe` или установите программу через EXE.
 2. Нажмите значок в трее, чтобы открыть [панель управления](http://127.0.0.1:8735/panel). В разделе «Плейлисты» найдите трек по названию, вставьте ссылку или импортируйте плейлист. Меняйте порядок перетаскиванием.
-3. В «Настройки → Звук» выберите устройства и глубину предзагрузки от трёх до пяти треков. При необходимости включите выравнивание громкости. Настройки сохраняются автоматически.
+3. В «Настройки → Звук» выберите устройства. В «Воспроизведение» задайте глубину предзагрузки от трёх до пяти треков. При необходимости включите выравнивание громкости. Настройки сохраняются автоматически.
 
 **При обновлении с 0.7.2** закройте плеер через трей и сохраните копию настроек, плейлистов и истории. Обновите программу вместе с папкой `tools`, включая `_internal`. Не передавайте никому `player_token.json`.
 
@@ -99,9 +99,9 @@ If the channel has no points, use **Тестовый заказ**. It plays a re
 <details>
 <summary><strong>Раздельная громкость и заказы Twitch</strong></summary>
 
-Сам виджет беззвучный. Для раздельной громкости установите [VB-CABLE](https://vb-audio.com/Cable/). В плеере выберите наушники для себя и **CABLE Input** для стрима. В OBS добавьте «Захват входного аудиопотока» и выберите **CABLE Output**. Проверьте, что музыка не дублируется через звук рабочего стола.
+Виджет работает без звука. В «Настройки → Звук» выберите наушники для себя и нажмите **«Настроить»**. После установки CP Player Bridge перезапустите OBS, откройте нужную сцену и подтвердите добавление источника **«CP Player · Музыка»** в плеере. Отдельная громкость заработает со следующей песни. Убедитесь, что музыка не дублируется через звук рабочего стола. В строке **«На стрим»** можно выбрать и другое устройство Windows.
 
-Для заказов зарегистрируйте публичное приложение в [консоли Twitch](https://dev.twitch.tv/console/apps) с адресом перенаправления `http://localhost`. Вставьте Client ID на вкладке Twitch, войдите от имени владельца канала и создайте награду. Если баллы недоступны, попробуйте «Тестовый заказ». Трек и уведомление попадут в эфир, баллы не спишутся.
+Для заказов зарегистрируйте публичное приложение в [консоли Twitch](https://dev.twitch.tv/console/apps) с адресом перенаправления `http://localhost`. Вставьте Client ID в «Настройки → Заказы зрителей → Награды Twitch», войдите от имени владельца канала и создайте награду. Если баллы недоступны, попробуйте «Тестовый заказ». Трек и уведомление попадут в эфир, баллы не спишутся.
 
 Включите «Заказ играет сразу», чтобы прерывать плейлист. Следующий заказ дождётся предыдущего. За отклонённый или удалённый заказ плеер запросит возврат баллов. При ручном пропуске возврат действует, пока прозвучало меньше 30 секунд.
 

@@ -96,7 +96,7 @@ impl Devices {
             // hardware mirror or count frames still waiting for the OBS mixer.
             let tx = crate::bridge::Sender::open();
             if tx.is_none() {
-                let msg = "Нет связи с виртуальным кабелем OBS";
+                let msg = "Нет связи с источником «CP Player · Музыка» в OBS";
                 if playback.buffers.lock().stream_required {
                     bail!(StreamUnavailable(msg.into()))
                 }

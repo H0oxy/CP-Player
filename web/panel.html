@@ -301,7 +301,7 @@ button:is(.tile,.plist,.brand):disabled{opacity:1}
 .secret{position:relative;width:100%;min-width:0}.secret .inp{padding-right:44px}
 .secret .icon{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:34px;height:34px}
 .secret .icon[aria-pressed=true]{color:var(--tint)}
-#t-set,#t-tw,#t-ban{max-width:920px}
+#t-set{max-width:920px}
 #t-set{scroll-padding-bottom:148px}
 .list .item:not(.song){display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
 .item .thumb{width:44px;height:44px;flex:none;border-radius:8px}
@@ -362,9 +362,52 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .design[data-design=glass] .design-art{background:linear-gradient(120deg,#1d3265,#6ac1ce 42%,#9d6899 68%,#533873)}
 .design.locked .design-art::after{content:"Bridge";position:absolute;z-index:2;right:4px;top:4px;
   color:#fff;background:#111429bd;border:1px solid #fff3;border-radius:20px;padding:2px 6px;font-size:10px}
-.bridge-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.bridge-row button{color:var(--lilac);font-weight:550;font-size:13px;flex:none}
-.bridge-row .ready{color:#69d99e}
+.setup-notice{display:grid;grid-template-columns:22px 1fr auto;align-items:center;gap:10px;padding:14px;margin-bottom:10px;
+ background:linear-gradient(112deg,#302745,#242131);box-shadow:inset 0 0 0 1px #cab3ff21;border-radius:17px}
+.setup-notice>svg{width:22px;height:22px;color:var(--lilac)}
+.setup-notice b{font-size:14px;font-weight:600;letter-spacing:-.01em}
+.setup-notice p{font-size:13px;line-height:1.35;color:#cdc6de;margin:3px 0 0}
+.setup-notice button{min-height:33px;padding:0 12px;font:600 13px var(--ui);border-radius:18px;background:var(--lilac);color:#211736}
+.setup-notice button:hover{background:#d6c5ff}
+.setup-notice.ready{padding-block:11px;background:#1a2b26;box-shadow:none}
+.setup-notice.ready>svg,.setup-notice.ready b{color:#7ee0b6}
+.setup-notice.ready p{color:#b6cec4}
+.pref-open,.service{display:flex;align-items:center;gap:10px;font-weight:510}
+.pref-open{width:100%;text-align:left;justify-content:flex-start;min-height:50px}
+.pref-open:hover{color:var(--lilac)}
+.pref-open svg,.service svg{width:21px;height:21px;flex:none}
+.service svg{stroke:none}
+.pref-open svg:first-child{color:#bb8cff}
+.pref-open[data-goto=ban] svg:first-child{color:#ff828c}
+.pref-open svg:last-child{width:16px;height:16px;color:var(--mute)}
+.pref-open small{margin-left:auto;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:36%;color:var(--mute)}
+.pref-box details>div,.obs-urls>div,#tw-account>div{margin-top:12px}
+#pref-sheet{background:#17171b;border-radius:24px;width:min(540px,calc(100vw - 24px));padding:0;max-height:92dvh;overflow:hidden}
+#pref-sheet[open]{display:flex;flex-direction:column}
+#pref-sheet header{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:6px;padding:9px 14px;border-bottom:1px solid var(--line)}
+#sheet-title{font:600 17px var(--display);letter-spacing:-.02em}
+#sheet-back{justify-self:start;min-height:38px;gap:3px;color:var(--lilac);font:500 14px var(--ui)}
+#pref-sheet header svg{width:17px;height:17px}
+#sheet-close{justify-self:end;width:31px;height:31px;background:#ffffff12}
+#sheet-scroll{padding:16px;overflow:auto;overscroll-behavior:contain;scroll-padding-block:16px}
+#pref-sheet #toasts{left:50%;bottom:16px}
+#tw-account>summary{font:600 16px var(--display)}
+#tw-account>details{margin-top:10px}
+#pref-sheet .card:last-child{margin-bottom:0}
+@media(max-width:680px){
+ #pref-sheet{width:100%;max-width:100%;margin:auto 0 0;border-radius:24px 24px 0 0;border-bottom:0}
+ #pref-sheet[open]{animation:sheet-up .26s cubic-bezier(.2,.8,.25,1)}
+ #sheet-scroll{padding:13px 13px 19px}
+}
+@keyframes sheet-up{from{transform:translateY(38px);opacity:.2}}
+@media(max-width:375px){
+ .setup-notice{grid-template-columns:1fr auto;padding:12px;gap:8px}
+ .setup-notice>svg{display:none}
+ .setup-notice button{padding-inline:10px}
+ .pref-open{gap:7px}
+ #pref-sheet header{padding-inline:10px}
+ #sheet-title{font-size:16px}
+}
 .bridge-note,.bridge-warning{font-size:14px;line-height:1.45;color:#d0ced8;margin:0 0 14px}
 .bridge-warning{padding:10px 12px;border-radius:12px;background:#ffc37312;color:#ffdaab}
 .bridge-warning+.pbtn{width:100%;min-height:42px;border-radius:14px}
@@ -694,25 +737,32 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <ul class="list" id="hist-list"></ul>
 </section>
 
-<!-- ============ Чёрный список ============ -->
-<section id="t-ban" class="hidden canvas page"><div class="phead"><h1>Стоп-лист</h1></div>
+<dialog id="pref-sheet" aria-labelledby="sheet-title">
+  <header>
+    <button id="sheet-back" type="button" autofocus><svg aria-hidden="true"><use href="#i-back"/></svg>Назад</button>
+    <h2 id="sheet-title"></h2>
+    <button id="sheet-close" class="icon" aria-label="Закрыть" title="Закрыть"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+  </header>
+  <div id="sheet-scroll">
+
+<!-- ============ Стоп-лист ============ -->
+<section id="t-ban" class="hidden">
   <div class="card" style="display:flex;flex-direction:column;gap:9px">
     <div class="field">
       <input class="inp" id="bl-entry" placeholder="Слово, слово* или ссылка на трек" maxlength="200" autocomplete="off">
       <button class="pbtn" id="bl-add" aria-label="Добавить в стоп-лист"><svg class="i"><use href="#i-plus"/></svg></button>
     </div>
-    <div class="hint">Слово ищется целиком, «слово*» — с любым окончанием. Проверяются название и исполнитель
-      при заказе, при добавлении в плейлист и перед игрой. Текст песни площадки не отдают — его не проверить.
-      Заказ из списка отклоняется, баллы возвращаются.</div>
+    <div class="hint">«Слово» блокирует точное совпадение, «слово*» — любое окончание. Ссылка блокирует один трек.</div>
+    <details><summary>Как работает проверка</summary><p class="hint">Проверяем название и исполнителя при заказе, добавлении в плейлист и перед воспроизведением. Текст песни не проверяем. Если заказ отклонён, плеер запрашивает возврат баллов.</p></details>
   </div>
   <div class="h">В списке <span class="count" id="bl-count">0</span></div>
   <ul class="list bl" id="bl-list"></ul>
 </section>
 
 <!-- ============ Twitch ============ -->
-<section id="t-tw" class="hidden canvas page"><div class="phead"><h1>Twitch</h1></div>
+<section id="t-tw" class="hidden">
   <div class="card form">
-    <div class="rowh"><b>Аккаунт Twitch</b></div>
+    <details id="tw-account" open><summary>Аккаунт Twitch</summary>
     <div><span class="lbl">Client ID приложения Twitch</span>
       <div class="field"><div class="secret"><input class="inp" id="tw-client-id" placeholder="Вставьте Client ID из dev.twitch.tv/console/apps" maxlength="100" type="password" autocomplete="off" spellcheck="false" aria-label="Client ID Twitch"><button type="button" class="icon" aria-label="Показать Client ID" title="Показать Client ID" aria-pressed="false" id="tw-reveal"><svg class="i"><use href="#i-eye"/></svg></button></div>
       </div><div class="save-note" id="tw-status" role="status"></div><button type="button" class="tint hidden" id="tw-status-retry">Повторить</button></div>
@@ -722,6 +772,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       <li>Укажите название, OAuth Redirect URL: <b>http://localhost</b>, категория: <b>Other</b>, тип: <b>Public</b>.</li>
       <li>Откройте созданное приложение, скопируйте <b>Client ID</b> и вставьте в поле выше.</li>
     </ol></details>
+    </details>
     <div id="tw-who" class="hint"></div>
     <div class="code hidden" id="tw-code"><span>Подтвердите вход на странице Twitch — она должна была открыться в браузере.
       Не открылась — кнопка ниже или скопируйте ссылку. Код:</span><b></b>
@@ -738,7 +789,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       <button class="pbtn" id="tw-test-send">Заказать</button></div>
     <div class="save-note" id="tw-test-status" role="status"></div>
   </div>
-  <div class="h" id="tw-heading">Награды «заказ музыки» <span class="count" id="tw-count">0</span></div>
+  <div class="h" id="tw-heading">Награды за баллы <span class="count" id="tw-count">0</span></div>
   <div class="note hidden" id="tw-unsaved" role="alert">
     <span>Изменения уже в Twitch. Не удалось записать привязку наград на компьютере.</span>
     <button class="gbtn" id="tw-retry">Повторить</button>
@@ -756,13 +807,16 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       <div><span class="lbl">Перезарядка, с</span><input class="inp" type="number" min="0" id="tw-cd" value="0"></div>
     </div>
     <div><span class="lbl">Подсказка зрителю</span><input class="inp" id="tw-prompt" maxlength="200"
-      value="Ссылка на YouTube, RuTube, VK… или название песни"></div>
+      value="Ссылка на YouTube или SoundCloud либо название песни"></div>
     <div class="field"><button class="pbtn" id="tw-save">Создать</button><button class="gbtn hidden" id="tw-cancel">Готово</button><span id="reward-status" class="save-note" role="status"></span><button type="button" class="tint hidden" id="reward-status-retry">Повторить</button></div>
     <div class="hint">Зритель пишет ссылку или название, трек встаёт в очередь «Сейчас». Для незавершённых заказов отказ,
       пропуск до 30 с воспроизведения или выход из Плеера запускают возврат баллов. Подтверждение — в «Истории».
       Если Twitch сразу отмечает награду выполненной, вернуть баллы нельзя. Нужен статус компаньона или партнёра.</div>
   </div>
 </section>
+
+  </div>
+</dialog>
 
 <!-- ============ Настройки ============ -->
 <section id="t-set" class="hidden canvas page">
@@ -777,28 +831,24 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <div class="pref-stack">
       <section>
         <h2 class="pref-head" style="--badge:#da435d"><svg aria-hidden="true"><use href="#i-phones"/></svg>Звук</h2>
+        <div class="setup-notice" id="audio-notice">
+          <svg aria-hidden="true"><use href="#i-live"/></svg>
+          <div><b id="audio-title">Автонастройка звука</b><p id="audio-state" role="status"></p></div>
+          <button type="button" id="bridge-audio">Настроить</button>
+        </div>
         <div class="pref-box">
           <label class="pref-pick">Себе<select id="s-dev-self"></select></label>
           <label class="pref-pick">На стрим<select id="s-dev-stream"></select></label>
-          <div class="bridge-row"><div>Виртуальный кабель<div class="hint" id="cable-state"></div></div>
-            <button type="button" id="bridge-cable">Настроить</button></div>
-          <label class="check"><input type="checkbox" id="s-norm"><span>Одинаковая громкость треков
-            <small>Сглаживает разницу между тихими и громкими песнями.</small></span></label>
-          <label class="pref-pick">Подготовить заранее<select id="s-prefetch">
-            <option value="3">3 трека</option><option value="4">4 трека</option><option value="5" selected>5 треков</option>
-          </select></label>
-          <details><summary>Отдельная дорожка в OBS<svg><use href="#i-right"/></svg></summary><ol>
-            <li>Установите VB-Cable с vb-audio.com/Cable и перезапустите плеер.</li>
-            <li>В строке «На стрим» выберите <b>CABLE Input</b>.</li>
-            <li>В OBS добавьте «Захват входного аудиопотока» и выберите <b>CABLE Output</b>.</li>
-            <li>Чтобы исключить музыку из записи, откройте «Расширенные свойства аудио» и снимите у источника флажок дорожки записи.</li>
-          </ol>
-          <div class="note"><svg><use href="#i-warn"/></svg>Если «Звук рабочего стола» захватывает ваши наушники, музыка попадёт в эфир дважды. Отключите этот захват или выберите другое устройство для себя.</div></details>
         </div>
-        <p class="pref-hint">Смена устройств и выравнивание громкости действуют со следующего трека.</p>
+        <p class="pref-hint">Новые выходы заработают со следующего трека.</p>
       </section>
       <section id="look-heading">
         <h2 class="pref-head"><svg aria-hidden="true"><use href="#i-island"/></svg>Виджет OBS<button id="s-designs" class="icon discrete" aria-controls="widget-gallery" aria-expanded="false" title="Выбрать дизайн виджета" aria-label="Выбрать дизайн виджета"><svg aria-hidden="true"><use href="#i-designs"/></svg></button></h2>
+        <div class="setup-notice" id="widget-notice">
+          <svg aria-hidden="true"><use href="#i-island"/></svg>
+          <div><b id="bridge-title">Автонастройка виджета</b><p id="bridge-state" role="status"></p></div>
+          <button type="button" id="bridge-install">Подключить</button>
+        </div>
         <div id="set-pages" class="design-pages">
           <div class="pref-box" id="set-controls">
             <label class="pref-pick">Оформление<select id="s-widget-theme">
@@ -810,8 +860,6 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
             <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Анимации обложек и переходов</span></label>
             <label class="check"><input type="checkbox" id="s-music-glow"><span>Свечение в такт музыке
               <small>Цвет берётся с обложки. Каждая сторона реагирует на свой канал.</small></span></label>
-            <div class="bridge-row"><div>CP Player Bridge<div class="hint" id="bridge-state" role="status"></div></div>
-              <button type="button" id="bridge-install">Подключить</button></div>
             <label class="check"><input type="checkbox" id="s-obs-canvas" aria-controls="obs-link"><span>Учитывать положение на холсте
               <small>Внизу виджет раскрывается вверх, у края — к центру. Направление меняется при перемещении в OBS.</small></span></label>
             <div id="obs-link" class="hidden">
@@ -831,29 +879,28 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
                 <div class="hint">Плеер подключается к OBS на этом компьютере и не меняет сцену. Пароль хранится в диспетчере учётных данных Windows.</div>
               </details>
             </div>
-          </div>
-        </div>
-      </section>
-      <section>
-        <h2 class="pref-head" style="--badge:#268975"><svg aria-hidden="true"><use href="#i-link"/></svg>Ссылки для OBS</h2>
-        <div class="pref-box">
-          <div>Панель управления
+          <details class="obs-urls"><summary>Ссылки для OBS<svg><use href="#i-right"/></svg></summary>
+          <div>Панель управления          <div>Панель управления
             <div class="hint">Добавьте как пользовательскую док-панель браузера.</div>
             <div class="url"><span class="mono" id="u-panel"></span><button class="mini" data-copy="u-panel" title="Скопировать адрес панели" aria-label="Скопировать адрес панели"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
           <div>Виджет для зрителей
             <div class="hint">Источник «Браузер» · 500 × 440, для мини — 500 × 170.</div>
             <div class="url"><span class="mono" id="u-widget"></span><button class="mini" data-copy="u-widget" title="Скопировать адрес виджета" aria-label="Скопировать адрес виджета"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
-          <details><summary>Крупный виджет · 2×<svg><use href="#i-right"/></svg></summary>
+          <div>Крупный виджет · 2×
             <p class="hint">Задайте размер 1000 × 880, для мини — 1000 × 340. Уменьшите виджет до нужного размера в сцене OBS.</p>
             <div class="url"><span class="mono" id="u-widget-hd"></span><button class="mini" data-copy="u-widget-hd" title="Скопировать адрес виджета 2×" aria-label="Скопировать адрес виджета 2×"><svg class="i"><use href="#i-copy"/></svg></button></div>
+          </div>
           </details>
+          </div>
         </div>
       </section>
     </div>
     <div class="pref-stack">
       <section>
-        <h2 class="pref-head" style="--badge:#327dda"><svg aria-hidden="true"><use href="#i-lists"/></svg>Заказы зрителей<button class="tint" data-goto="ban">Стоп-лист</button></h2>
+        <h2 class="pref-head" style="--badge:#327dda"><svg aria-hidden="true"><use href="#i-lists"/></svg>Заказы зрителей</h2>
         <div class="pref-box">
+          <button class="pref-open" data-goto="tw" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-twitch"/></svg>Награды Twitch<small id="s-twitch"></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+          <button class="pref-open" data-goto="ban" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-ban"/></svg>Стоп-лист<small id="s-banned"></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
           <label class="check"><input type="checkbox" id="s-first"><span>Заказ играет сразу
             <small>Плейлист продолжится после заказов. Заказы друг друга не прерывают.</small></span></label>
           <label class="pref-number">Минимум просмотров<input class="inp" type="number" inputmode="numeric" min="0" id="s-views" aria-describedby="error-music_min_views"></label><span class="field-error" id="error-music_min_views"></span>
@@ -863,20 +910,26 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
         <p class="pref-hint">0 отключает ограничение. Ограничения действуют только на заказы.</p>
       </section>
       <section>
-        <h2 class="pref-head" style="--badge:#8b42de"><svg aria-hidden="true"><use href="#i-twitch"/></svg>Twitch<button class="tint" data-goto="tw">Награды</button></h2>
-        <div class="pref-box"><div>
-          <label class="lbl" for="s-client-id">Client ID приложения Twitch</label>
-          <div class="secret"><input class="inp" id="s-client-id" placeholder="Вставьте Client ID" maxlength="100" type="password" autocomplete="off" spellcheck="false" aria-label="Client ID Twitch"><button type="button" class="icon" aria-label="Показать Client ID" title="Показать Client ID" aria-pressed="false" id="s-reveal"><svg class="i"><use href="#i-eye"/></svg></button></div>
-          <p class="hint">Нужен для входа и создания наград. После смены ID войдите в Twitch заново.</p>
-        </div></div>
+        <h2 class="pref-head" style="--badge:#e47036"><svg aria-hidden="true"><use href="#i-note"/></svg>Источники музыки</h2>
+        <div class="pref-box">
+          <label class="check"><input type="checkbox" id="s-youtube"><span class="service"><svg viewBox="0 0 24 24" aria-hidden="true"><rect fill="#ff3445" x="1" y="4" width="22" height="16" rx="5"/><path fill="white" d="M10 8v8l7-4z"/></svg>YouTube</span></label>
+          <label class="check"><input type="checkbox" id="s-soundcloud"><span class="service"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#ff853d" d="M11 18V7a6 6 0 0 1 9 4 3.5 3.5 0 1 1 0 7Z"/><path stroke="#ff853d" stroke-width="1.8" d="M2 13v3m3-6v7m3-9v9"/></svg>SoundCloud</span></label>
+          <span class="field-error" id="error-music_sites" role="alert"></span>
+          <details><summary>Прокси<svg><use href="#i-right"/></svg></summary>
+          <div><label class="lbl" for="s-proxy">Адрес сервера</label><input class="inp" id="s-proxy" aria-describedby="error-music_proxy" placeholder="http://127.0.0.1:2080" inputmode="url" spellcheck="false">
+            <span class="field-error" id="error-music_proxy"></span><p class="hint">Только HTTP. Для прямого подключения оставьте поле пустым.</p></div>
+          </details>
+        </div>
+        <p class="pref-hint" id="source-hint"></p>
       </section>
       <section>
-        <h2 class="pref-head" style="--badge:#576376"><svg aria-hidden="true"><use href="#i-cloud"/></svg>Источники музыки</h2>
+        <h2 class="pref-head" style="--badge:#228c80"><svg aria-hidden="true"><use href="#i-wave"/></svg>Воспроизведение</h2>
         <div class="pref-box">
-          <div><label class="lbl" for="s-sites">Разрешённые сайты</label><textarea id="s-sites" aria-describedby="error-music_sites" placeholder="Один сайт в строке" spellcheck="false"></textarea>
-            <span class="field-error" id="error-music_sites"></span><p class="hint">Поддомены разрешены автоматически. Поиск по названию работает через YouTube.</p></div>
-          <div><label class="lbl" for="s-proxy">Прокси</label><input class="inp" id="s-proxy" aria-describedby="error-music_proxy" placeholder="http://127.0.0.1:2080" inputmode="url" spellcheck="false">
-            <span class="field-error" id="error-music_proxy"></span><p class="hint">Только HTTP. Для прямого подключения оставьте поле пустым.</p></div>
+          <label class="check"><input type="checkbox" id="s-norm"><span>Одинаковая громкость треков
+            <small>Сглаживает разницу между тихими и громкими песнями со следующего трека.</small></span></label>
+          <label class="pref-pick">Подготовить заранее<select id="s-prefetch">
+            <option value="3">3 трека</option><option value="4">4 трека</option><option value="5" selected>5 треков</option>
+          </select></label>
         </div>
       </section>
     </div>
@@ -1000,11 +1053,35 @@ function confirmAction(title, label, action) {
   openMenu(title, [choice("check", label, action, true), choice("x", "Отмена", () => {})]);
 }
 $("dismiss").onclick = () => menu.close();
-menu.addEventListener("click", e => {
-  if (e.target !== menu) return;
-  const r = menu.getBoundingClientRect();
-  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) menu.close();
+const sheet = $("pref-sheet");
+for (const dialog of [menu, sheet]) dialog.addEventListener("click", e => {
+  if (e.target !== dialog) return;
+  const r = dialog.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
 });
+$("sheet-back").onclick = $("sheet-close").onclick = () => sheet.close();
+sheet.addEventListener("close", () => {
+  if (sheet.open) return;
+  if (location.hash === "#" + sheet.dataset.view) history.replaceState(null,"",location.pathname + location.search);
+  flushEdits();
+  document.body.append($("toasts"));
+});
+function openSheet(name) {
+  flushEdits();
+  clearBan();
+  const twitch = name === "tw";
+  sheet.dataset.view = name;
+  text("sheet-title", twitch ? "Награды Twitch" : "Стоп-лист");
+  $("t-tw").classList.toggle("hidden", !twitch);
+  $("t-ban").classList.toggle("hidden", twitch);
+  sheet.append($("toasts"));
+  if (!sheet.open) sheet.showModal();
+  $("sheet-scroll").scrollTop = 0;
+  if (twitch) {
+    $("tw-account").open = !S?.twitch?.login || !!edits.get("client_id")?.error;
+    loadTwitch();
+  } else if (S && (!lib || S.rev !== libRev)) loadLibrary();
+}
 let tab = "now", detail = false;
 function setDetail(open) {
   detail = open;
@@ -1016,6 +1093,8 @@ function setDetail(open) {
 function go(name, open = false) {
   if (sorting) cancelSort();
   if (menu.open) menu.close();
+  if (name === "tw" || name === "ban") return openSheet(name);
+  if (sheet.open) sheet.close();
   const changed = tab !== name;
   if (changed) {
     if (galleryButton) showGallery(null);
@@ -1029,11 +1108,10 @@ function go(name, open = false) {
     b.classList.toggle("on", on);
     if (on) b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current");
   });
-  for (const t of ["now","lists","hist","ban","tw","set"]) $("t-" + t).classList.toggle("hidden",t !== name);
+  for (const t of ["now","lists","hist","set"]) $("t-" + t).classList.toggle("hidden",t !== name);
   if (name === "hist") loadHistory();
   if (name === "set") loadSettings();
-  if (name === "tw") loadTwitch();
-  if (((name === "lists" && !open) || name === "ban") && S && S.rev !== libRev) loadLibrary();
+  if (((name === "lists" && !open) || name === "set") && S && S.rev !== libRev) loadLibrary();
   if (name === "lists" && lib) markCurrent();
   if (name === "now") scheduleFrame();
   $("mini").classList.toggle("show", name !== "now" && !!S?.now);
@@ -1208,7 +1286,7 @@ $("preview").onclick = () => {
   showGallery(designs);
 };
 document.addEventListener("keydown",event=>{
-  if (event.key==="Escape" && galleryButton && !menu.open) showGallery(null);
+  if (event.key==="Escape" && galleryButton && !menu.open && !sheet.open) showGallery(null);
 });
 function connectLabel(label, status, online, limited = false) {
   text("user-name", label);
@@ -1364,10 +1442,11 @@ function applyState(s) {
   $("history-warning").classList.toggle("hidden", !warning);
   if (s.twitch) {
     const tw = s.twitch;
+    text("s-twitch",tw.login || "Войти");
     connectLabel(tw.login || "Twitch", tw.login ? (tw.points_unavailable ? "Без баллов канала" : tw.online ? "Twitch подключён" : "Нет связи")
       : tw.busy ? "Twitch подключается…" : tw.client_id ? "Войдите в Twitch" : "Нет Client ID", !!tw.online, !!tw.points_unavailable);
   }
-  if (tab === "tw" && !pendingReads.has("/api/twitch")) loadTwitch();
+  if (sheet.open && sheet.dataset.view === "tw" && !pendingReads.has("/api/twitch")) loadTwitch();
   if (tab === "hist" && (s.hist !== histRev || s.rev !== histLibraryRev) && !pendingReads.has("/api/history")) loadHistory();
   renderNow(s);
   renderVol(s);
@@ -1378,7 +1457,7 @@ function applyState(s) {
   if (lastNotice === null) lastNotice = maxId;  // старые сообщения при открытии панели не показываем
   for (const n of s.notices) if (n.id > lastNotice) toast(n.text);
   lastNotice = Math.max(lastNotice, maxId);
-  if (s.rev !== libRev && (!lib || !libRev || lib.active !== s.active || tab === "lists" || tab === "ban") && !pendingReads.has("/api/library")) loadLibrary();
+  if (s.rev !== libRev && (!lib || !libRev || lib.active !== s.active || tab === "lists" || tab === "set" || (sheet.open && sheet.dataset.view === "ban")) && !pendingReads.has("/api/library")) loadLibrary();
   else if (tab === "lists") markCurrent();
 }
 
@@ -2251,6 +2330,7 @@ async function loadHistory() {
 function renderBlacklist() {
   const bl = lib.blacklist;
   $("bl-count").textContent = bl.length;
+  text("s-banned",bl.length ? String(bl.length) : "Пусто");
   $("bl-list").replaceChildren(...bl.slice().reverse().map(x => h("li", {class: "item"},
     h("span", {class: "k"}, icon(x.includes("/") ? "link" : "text")),
     h("div", {class: "it"}, h("div", {class: "t", text: x, title: x})),
@@ -2284,6 +2364,7 @@ async function loadTwitch() {
   try { latest = await read("/api/twitch"); } catch (e) { return; }
   if (request < twitchApplied) return;
   twitchApplied = request;
+  if (!Array.isArray(latest?.rewards)) return;
   tw = latest;
   if (!edits.has("client_id") && tw.client_id !== twClientId && document.activeElement !== $("tw-client-id")) {
     $("tw-client-id").value = tw.client_id || "";
@@ -2400,6 +2481,7 @@ $("tw-save").onclick = async () => {
 
 /* --- настройки --- */
 let settingsRequest = 0, settingsInstance = null;
+const bridgeOutput = "CP Player Bridge";
 $("s-retry").onclick = loadSettings;
 async function loadSettings() {
   if (settingsInstance != null && [...edits.values()].some(e => e.status === "s-status")) return;
@@ -2414,21 +2496,23 @@ async function loadSettings() {
     $("s-load-error").classList.remove("hidden");
     return;
   }
-  const fill = (sel, first, cur) => {
-    const names = s.devices.includes(cur) || !cur ? s.devices : [cur, ...s.devices];
-    sel.replaceChildren(h("option", {value: "", text: first}),
-      ...names.map(n => h("option", {value: n, text: n + (s.devices.includes(n) || n==="CP Player Bridge" ? "" : " — не найдено")})));
-    sel.value = cur;
+  const fill = (sel, first, cur="", stream=false) => {
+    const names = s.devices.filter(n => n !== bridgeOutput);
+    if (cur && cur !== bridgeOutput && !names.includes(cur)) names.unshift(cur);
+    sel.replaceChildren(h("option", {value:"", text:first}));
+    if (stream) sel.append(h("option", {value:bridgeOutput, text:bridgeOutput}));
+    for (const n of names) sel.append(h("option", {value:n, text:n + (s.devices.includes(n) ? "" : " — не найдено")}));
+    sel.value = sel.dataset.output = cur;
     sel.title = sel.selectedOptions?.[0]?.textContent || "";
   };
-  fill($("s-dev-self"), "Системное по умолчанию", s.device_self);
-  fill($("s-dev-stream"), "Нет — один выход на всё", s.device_stream);
+  fill($("s-dev-self"), "По умолчанию", s.device_self);
+  fill($("s-dev-stream"), "Один выход", s.device_stream, true);
   updateBridge(S);
-  const cable = s.devices.find(n => /cable input/i.test(n));
-  if (cable && !s.device_stream) $("s-dev-stream").options[0].textContent = "Нет — один выход (есть " + cable + ")";
-  if (!edits.has("client_id")) $("s-client-id").value = s.client_id || "";
   $("s-views").value = s.music_min_views; $("s-likes").value = s.music_min_likes; $("s-max").value = s.music_max_minutes;
-  $("s-sites").value = s.music_sites.join("\n"); $("s-proxy").value = s.music_proxy || "";
+  $("s-youtube").checked = s.music_sites.includes("youtube.com") || s.music_sites.includes("youtu.be");
+  $("s-soundcloud").checked = s.music_sites.includes("soundcloud.com");
+  sourceHint();
+  $("s-proxy").value = s.music_proxy || "";
   $("s-first").checked = s.orders_first; $("s-norm").checked = s.normalize;
   $("s-prefetch").value = String(s.prefetch_count ?? 5);
   const themeEdit = edits.get("widget_theme");
@@ -2545,10 +2629,24 @@ function queueEdit(field, key, value, delay, error = "") {
   if (delay) e.timer = setTimeout(start, delay);
   else return start();
 }
+function sourceHint() {
+  const youtube = $("s-youtube").checked, cloud = $("s-soundcloud").checked;
+  text("source-hint", youtube
+    ? cloud ? "Поиск по названию работает через YouTube. Если трек недоступен, плеер ищет его на SoundCloud."
+      : "Для поиска и заказов доступны названия и ссылки на YouTube."
+    : cloud ? "Принимаются только ссылки на SoundCloud. Для поиска по названию включите YouTube."
+      : "Новые заказы и добавление по ссылке отключены. Включите хотя бы один источник.");
+}
+for (const field of [$("s-youtube"), $("s-soundcloud")]) field.onchange = () => {
+  sourceHint();
+  const sites = $("s-youtube").checked ? ["youtube.com", "youtu.be"] : [];
+  if ($("s-soundcloud").checked) sites.push("soundcloud.com");
+  return queueEdit(field,"music_sites",sites,0);
+};
 for (const [id,key] of Object.entries({
   "dev-self":"device_self", "dev-stream":"device_stream", prefetch:"prefetch_count", "widget-theme":"widget_theme",
   first:"orders_first", norm:"normalize", "cover-transition":"cover_transition", "music-glow":"music_glow",
-  views:"music_min_views", likes:"music_min_likes", max:"music_max_minutes", sites:"music_sites", proxy:"music_proxy"
+  views:"music_min_views", likes:"music_min_likes", max:"music_max_minutes", proxy:"music_proxy"
 })) {
   const field = $("s-"+id);
   const number = ["views","likes","max"].includes(id);
@@ -2558,27 +2656,33 @@ for (const [id,key] of Object.entries({
       field.value=S?.widget_theme || "island";
       return bridgePrompt("glass");
     }
-    if (key.startsWith("device_")) field.title = field.selectedOptions?.[0]?.textContent || "";
+    if (key === "device_stream" && v === bridgeOutput) {
+      field.value = field.dataset.output;
+      return bridgePrompt("audio");
+    }
+    if (key.startsWith("device_")) {
+      field.dataset.output = v;
+      field.title = field.selectedOptions?.[0]?.textContent || "";
+    }
     const value = ["first","norm","cover-transition","music-glow"].includes(id) ? field.checked
-      : number || id === "prefetch" ? +v : id === "sites" ? v.split("\n").map(x => x.trim()).filter(Boolean) : v;
+      : number || id === "prefetch" ? +v : v;
     let error = "";
     if (number && (!v || !Number.isInteger(value) || value < 0 || value > (id === "max" ? 600 : 2000000000)))
       error = id === "max" ? "Введите целое число от 0 до 600" : "Введите целое число от 0 до 2 000 000 000";
-    if (id === "sites" && value.length > 50) error = "Можно указать до 50 сайтов";
     if (id === "proxy" && v) {
       try { if (new URL(v).protocol !== "http:" || !v.startsWith("http://")) throw Error(); }
       catch { error = "Прокси — только http://хост:порт"; }
     }
     return queueEdit(field, key, value, delay, error);
   };
-  if (number || id === "sites" || id === "proxy") {
+  if (number || id === "proxy") {
     field.oninput = () => change(500);
     field.onchange = () => { if (edits.has(key)) return change(0); };
   } else field.onchange = () => change(0);
 }
 function bridgeInfo(s=S) {
   const b=s?.bridge || {};
-  if (!b.installed) return "Автоматическое подключение к OBS 33 без пароля и отдельного сервера.";
+  if (!b.installed) return "Плагин Bridge подключит виджет к OBS 33 без пароля.";
   if (s.obs_status==="busy") return "Bridge подключён к другому экземпляру плеера.";
   if (!b.online) return "Запустите OBS заново. Если Bridge не появился, проверьте его в менеджере плагинов.";
   if (!b.api) return "Проверьте, включён ли встроенный плагин obs-websocket в OBS.";
@@ -2587,7 +2691,7 @@ function bridgeInfo(s=S) {
   if (s.obs_status==="missing") return "Нет виджета в активной сцене. Если он уже добавлен, проверьте видимость и вынесите его из группы.";
   if (!b.glass) return "Поместите виджет целиком на холст без группы, поворота и обрезки. Оставьте одну копию каждого размера.";
   if (s.widget_theme==="glass" && !b.drawing) return "Жду кадр виджета. Проверьте, что источник полностью внутри холста.";
-  return "Подключено к OBS · без ввода пароля";
+  return "Виджет найден на холсте. Доступно «Жидкое стекло».";
 }
 
 function updateBridge(s) {
@@ -2596,28 +2700,33 @@ function updateBridge(s) {
   const missing=b.api && s.obs_status==="missing";
   $("bridge-install").classList.toggle("hidden",!!b.online && !missing);
   text("bridge-install",missing?"Добавить виджет":b.installed?"Проверить":"Подключить");
-  $("bridge-state").classList.toggle("ready",!!b.online && !!b.api);
+  const ready=b.online && b.api && b.shader && b.glass && (s.widget_theme!=="glass" || b.drawing);
+  $("widget-notice").classList.toggle("ready",!!ready);
+  text("bridge-title",ready?"Виджет подключён":b.online?"Виджет в OBS":"Автонастройка виджета");
   $("obs-setup").classList.toggle("hidden",!!b.installed);
-  text("cable-state",b.audio ? b.receiving ? "Отдельный источник OBS готов принимать музыку." :
-    "Источник недоступен. Проверьте активную сцену и звук в микшере." :
-    "Передаёт музыку прямо в OBS с отдельной громкостью. Драйвер не нужен.");
-  text("bridge-cable",b.audio?"Проверить":"Настроить");
-  $("cable-state").classList.toggle("ready",!!b.audio && !!b.receiving);
+  const active=b.audio && b.receiving;
+  $("audio-notice").classList.toggle("ready",!!active);
+  text("audio-title",active?"Звук подключён":b.audio?"Проверьте звук в OBS":"Автонастройка звука");
+  text("audio-state",active?"В микшере OBS — «CP Player · Музыка».":b.audio
+    ? "Нет связи с источником музыки в активной сцене."
+    : "Bridge добавит музыку в микшер OBS с отдельной громкостью.");
+  text("bridge-audio",b.audio?"Проверить":"Настроить");
+  $("bridge-audio").classList.toggle("hidden",!!active);
 }
 
 function bridgePrompt(purpose) {
   const b=S?.bridge || {};
-  const cable=purpose==="audio";
-  const setup=cable && b.online;
-  const widget=!cable && b.api && S.obs_status==="missing";
-  const blocked=S?.obs_status==="busy" || !cable && !widget && b.online;
-  const title=widget?"Добавить виджет":setup?"Виртуальный кабель":purpose==="glass"?"Жидкое стекло":"CP Player Bridge";
+  const audio=purpose==="audio";
+  const setup=audio && b.online;
+  const widget=!audio && b.api && S.obs_status==="missing";
+  const blocked=S?.obs_status==="busy" || !audio && !widget && b.online;
+  const title=widget?"Добавить виджет":setup?"Звук в OBS":purpose==="glass"?"Жидкое стекло":"CP Player Bridge";
   const details=widget?
     "Добавим в текущую сцену OBS источник «CP Player · Виджет» размером 500 × 440. Его можно переместить в любой угол холста.":
     setup?
     "Добавим «CP Player · Музыка» в текущую сцену OBS и выберем отдельный выход плеера со следующего трека. Остальные источники останутся как есть.":
     blocked?bridgeInfo():
-    "Установим локальный плагин CP Player Bridge для OBS Studio 33 (Windows x64). Он подключит плеер к OBS без пароля. Станут доступны преломление фона и виртуальный кабель.";
+    "Установим локальный плагин CP Player Bridge для OBS Studio 33 (Windows x64). Он подключит плеер к OBS без пароля. Станут доступны эффект стекла и отдельный источник музыки.";
   const warning=widget?"Если виджет уже есть, сначала проверьте его видимость и вынесите из группы. Настройка доступна вне эфира и записи.":
     setup?"Если OBS уже захватывает звук ваших наушников, музыка может дублироваться. Проверьте микшер перед эфиром.":
     S?.obs_status==="busy"?"Закройте второй плеер. Подключение восстановится автоматически.":
@@ -2632,6 +2741,15 @@ function bridgePrompt(purpose) {
     if (blocked) return menu.close();
     if (instance==null || instance!==S?.instance || accept.disabled) return;
     accept.disabled=true;
+    if (setup && edits.has("device_stream")) {
+      await flushEdits();
+      if (instance!==S?.instance || !menu.open || accept.parentNode!==$("menu-items")) return;
+      if (edits.has("device_stream")) {
+        note.textContent="Не удалось сохранить выход. Проверьте настройку «На стрим» и повторите.";
+        accept.disabled=false;
+        return;
+      }
+    }
     accept.textContent=setup || widget?"Настраиваю…":"Устанавливаю…";
     const result=await post("/api/cmd",{cmd:widget?"bridge_widget":setup?"bridge_audio":"bridge_install",instance,confirmed:true,canvas:purpose==="canvas"});
     delete accept.dataset.addWidget;
@@ -2641,20 +2759,25 @@ function bridgePrompt(purpose) {
       const widgetNote=result.existing ? S?.bridge?.glass
         ? "Можно выбрать «Жидкое стекло» в галерее. Положение виджета сохранено."
         : bridgeInfo() : "Расположите виджет в OBS и выберите его оформление в галерее.";
-      text("menu-title",result.ok ? widget?widgetTitle:setup?"Кабель подключён":"Bridge установлен" : "Не удалось подключить");
-      note.textContent=result.ok ? widget?widgetNote:setup?"Громкость для зрителей регулируется отдельно в разделе «На стрим». Новый выход заработает со следующего трека.":
-        "Перезапустите OBS после эфира. "+(cable?"Затем нажмите «Настроить» у виртуального кабеля.":purpose==="glass"?"Затем выберите «Жидкое стекло» в галерее.":"Плеер подключится автоматически.") : result.error;
+      text("menu-title",result.ok ? widget?widgetTitle:setup?"Звук подключён":"Bridge установлен" : "Не удалось подключить");
+      note.textContent=result.ok ? widget?widgetNote:setup?"Громкость эфира меняется ползунком «Зрителям». Новый выход заработает со следующего трека.":
+        "Перезапустите OBS после эфира. "+(audio?"Затем нажмите «Настроить» в разделе «Звук».":purpose==="glass"?"Затем выберите «Жидкое стекло» в галерее.":"Плеер подключится автоматически.") : result.error;
       alert.classList.add("hidden");
       accept.textContent="Понятно";
       accept.disabled=false;
       accept.onclick=()=>menu.close();
+    }
+    if (result.ok && setup && instance===S?.instance && !edits.has("device_stream")) {
+      const field = $("s-dev-stream");
+      field.value = field.dataset.output = bridgeOutput;
+      field.title = field.selectedOptions?.[0]?.textContent || "";
     }
     if (tab==="set") loadSettings();
   };
   openMenu(title,[note,alert,accept]);
 }
 $("bridge-install").onclick=()=>bridgePrompt("canvas");
-$("bridge-cable").onclick=()=>bridgePrompt("audio");
+$("bridge-audio").onclick=()=>bridgePrompt("audio");
 
 function obsStatus(status) {
   $("obs-link").classList.toggle("hidden",!$("s-obs-canvas").checked);
@@ -2703,8 +2826,8 @@ obsPassword.onchange = () => updateObsPassword();
 obsPassword.onkeydown = e => { if (e.key==="Enter") { e.preventDefault(); updateObsPassword(); } };
 obsPassword.oninput = e => { if (e.inputType==="insertFromPaste") updateObsPassword(); };
 $("obs-forget").onclick = () => updateObsPassword(true);
-for (const prefix of ["s","tw"]) {
-  const field = $(prefix+"-client-id"), reveal = $(prefix+"-reveal");
+{
+  const field = $("tw-client-id"), reveal = $("tw-reveal");
   const mask = () => { field.type = "password"; reveal.setAttribute("aria-pressed","false"); };
   reveal.onclick = () => {
     if (field.type === "text") return mask();
@@ -2719,7 +2842,6 @@ for (const prefix of ["s","tw"]) {
   // Смена Client ID завершает сеанс Twitch. Применяем только законченный ввод.
   field.onchange = () => {
     const value = field.value.trim();
-    $(prefix === "s" ? "tw-client-id" : "s-client-id").value = value;
     return queueEdit(field,"client_id",value,0);
   };
   field.onkeydown = e => { if (e.key === "Enter") field.blur(); };

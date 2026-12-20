@@ -3,7 +3,7 @@
 ## Setup and compatibility
 
 Use the Connect action under OBS Widget in the player settings, or open
-Liquid Glass or Virtual Cable. Confirm installation, finish any broadcast,
+Liquid Glass or automatic audio setup. Confirm installation, finish any broadcast,
 exit OBS completely and reopen it. The player never restarts OBS. The
 automatic installer targets a registered OBS Studio 33 Windows x64 install
 with the bundled obs-websocket module. It stages the embedded DLL under
@@ -83,7 +83,7 @@ background, a test order and switching back to the standard island.
 
 ## Music is missing or appears twice
 
-The optional cable adds a stereo source to the current program scene.
+The optional Bridge output adds a stereo source to the current program scene.
 Repeat the action in other scenes to reuse it. The player changes outputs
 at the next track and sends the stream mix independently of headphone
 volume. Existing desktop capture can also include the headphone mix.

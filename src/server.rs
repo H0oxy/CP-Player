@@ -538,7 +538,9 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
         ));
     }
     if d["device_self"] == crate::bridge::AUDIO || d["device_stream"] == crate::bridge::AUDIO {
-        return Ok(error("Используйте настройку виртуального кабеля"));
+        return Ok(error(
+            "Выберите «Настроить» в разделе «Звук», чтобы подключить OBS",
+        ));
     }
     if let Some(password) = d.get("obs_password") {
         let password = password
@@ -584,17 +586,8 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
         }
     }
     if let Some(v) = d.get("music_sites") {
-        let sites: Vec<_> = v
-            .as_array()
-            .ok_or(StatusCode::BAD_REQUEST)?
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .take(50)
-            .map(str::to_lowercase)
-            .collect();
-        changes.insert("music_sites".into(), json!(sites));
+        let sites = v.as_array().ok_or(StatusCode::BAD_REQUEST)?;
+        changes.insert("music_sites".into(), store::music_sites(sites));
     }
     if let Some(v) = d.get("music_proxy") {
         let proxy = text(v).trim();
@@ -843,6 +836,9 @@ async fn import(server: &Server, d: &Value, pid: &str) -> Json<Value> {
         if q.is_empty() {
             return error("Введите название");
         }
+        if music::allow("https://youtube.com", &settings).is_err() {
+            return error("Для поиска по названию включите YouTube в источниках музыки");
+        }
         return match music::listing(&format!("ytsearch5:{q}"), proxy, false).await {
             Ok((_, tracks, _, _)) => server.search_results(settings, tracks),
             Err(err) => error(err),
@@ -852,6 +848,9 @@ async fn import(server: &Server, d: &Value, pid: &str) -> Json<Value> {
     let source = text(&d["url"]).trim();
     if !source.starts_with("https://") && !source.starts_with("http://") {
         return error("Нужна ссылка на трек или плейлист (http…)");
+    }
+    if let Err(err) = music::allow(source, &settings) {
+        return error(err);
     }
     let queue = d["cmd"] == "q_add";
     if queue && let Some(id) = d.get("id") {
@@ -891,6 +890,16 @@ async fn import(server: &Server, d: &Value, pid: &str) -> Json<Value> {
             Err(err) => return error(err),
         }
     };
+    // Check both the submitted link and resolved tracks after a slow import.
+    let current = server.import_settings();
+    if let Err(err) = music::allow(source, &current) {
+        return error(err);
+    }
+    for track in &items.1 {
+        if let Err(err) = music::allow(text(&track["url"]), &current) {
+            return error(err);
+        }
+    }
     if queue {
         let (_, mut tracks, many, truncated) = items;
         if many || truncated || tracks.len() != 1 {
@@ -1327,13 +1336,44 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn disabled_sources_are_rejected_before_search_or_extraction() {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let server = Server::new(app.clone());
+        let pid = app.inner.lock().lib.active.clone();
+        let result = post_settings(
+            State(server.clone()),
+            Json(json!({"music_sites":["vk.com","soundcloud.com"]})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.0["ok"], true);
+        assert_eq!(
+            server.import_settings()["music_sites"],
+            json!(["soundcloud.com"])
+        );
+        for d in [
+            json!({"cmd":"pl_search","q":"track"}),
+            json!({"cmd":"pl_add","url":"https://vk.com/song"}),
+            json!({"cmd":"q_add","url":"https://youtu.be/abcdefghijk"}),
+            json!({"cmd":"q_add","url":"https://www.youtube.com/watch?v=abcdefghijk"}),
+            json!({"cmd":"pl_add","url":"https://soundcloud.com.example.com/song"}),
+        ] {
+            let result = import(&server, &d, &pid).now_or_never().unwrap();
+            assert_eq!(result.0["ok"], false);
+        }
+    }
+
     #[test]
     fn manual_add_uses_only_current_search_or_playlist_metadata() {
         use futures_util::FutureExt;
         let dir = tempfile::tempdir().unwrap();
         let (app, mut replies) = App::new(dir.path());
         let server = Server::new(app.clone());
-        let song = json!({"title":"First", "url":"https://example.test/track", "duration":120});
+        let song =
+            json!({"title":"First", "url":"https://soundcloud.com/test/track", "duration":120});
         let pid = app.inner.lock().lib.active.clone();
         app.inner.lock().lib.add(&pid, vec![song.clone()]);
         let rev = app.inner.lock().lib.rev;
@@ -1358,7 +1398,7 @@ mod tests {
         assert_eq!(send(&search)["ok"], false);
         app.inner.lock().s["blacklist"] = json!([]);
         search["search_id"] = json!("expired");
-        saved["url"] = json!("https://example.test/missing");
+        saved["url"] = json!("https://soundcloud.com/test/missing");
         assert_eq!(send(&search)["ok"], false);
         assert_eq!(send(&saved)["ok"], false);
         let e = app.inner.lock();
@@ -1914,7 +1954,7 @@ mod tests {
         assert_eq!(store::settings(dir.path())["orders_first"], false);
         let valid = post_request(
             "/api/settings",
-            json!({"music_sites":[" Example.COM ",""],"music_max_minutes":777,"orders_first":true}),
+            json!({"music_sites":[" Example.COM ","", "SoundCloud.COM"],"music_max_minutes":777,"orders_first":true}),
         );
         assert_eq!(json_response(&router, valid).await["ok"], true);
         for cmd in [
@@ -1928,7 +1968,7 @@ mod tests {
         }
         let s = store::settings(dir.path());
         assert_eq!(s["orders_first"], true);
-        assert_eq!(s["music_sites"], json!(["example.com"]));
+        assert_eq!(s["music_sites"], json!(["soundcloud.com"]));
         assert_eq!(s["music_max_minutes"], 600);
         let l = json_response(&router, get_request("/api/library")).await;
         assert_eq!(l["lists"][1]["name"], "Музыка");

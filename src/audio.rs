@@ -333,7 +333,8 @@ impl Playback {
                 b.bridge = None;
                 b.reconnect_bridge = !b.stream_required;
                 b.warning = Some(
-                    "Кабель OBS недоступен. Проверьте активную сцену и источник музыки".into(),
+                    "Нет звука в OBS. Проверьте источник «CP Player · Музыка» в активной сцене"
+                        .into(),
                 );
             }
         }
@@ -686,7 +687,7 @@ mod tests {
         assert_eq!(p.heard(), 0.);
         p.buffers.lock().render_mirror(&mut [0; 2]);
         assert_eq!(p.heard(), 1. / RATE as f64);
-        p.buffers.lock().warning = Some("кабель отключён".into());
+        p.buffers.lock().warning = Some("выход отключён".into());
         assert!(output.finish().await.unwrap_err().is::<StreamUnavailable>());
     }
 

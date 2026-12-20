@@ -107,6 +107,15 @@ async fn portable_with_bundled_tools() -> Result<()> {
         root.join("player.json"),
         json!({"port":port,"volume_self":0.0,"widget_mode":"clip"}).to_string(),
     )?;
+    // A saved playlist can still play a local recording. New imports
+    // must reject unlisted domains even when the file is on loopback.
+    fs::write(
+        root.join("playlists.json"),
+        json!({"active":"1","lists":[{"id":"1","name":"Fixture","tracks":[
+            {"url":url,"title":"sample"}
+        ]}]})
+        .to_string(),
+    )?;
     // Suppress first-run browser launch. An empty Client ID disables Twitch.
     fs::write(
         root.join("player_token.json"),
@@ -158,7 +167,13 @@ async fn portable_with_bundled_tools() -> Result<()> {
         .await?
         .json::<Value>()
         .await?;
-    ensure!(add["added"] == 1, "{add}");
+    ensure!(
+        add["ok"] == false
+            && add["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("127.0.0.1")),
+        "{add}"
+    );
     let now = timeout(Duration::from_secs(25), async {
         loop {
             let state = get("api/state").send().await?.json::<Value>().await?;

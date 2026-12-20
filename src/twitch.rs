@@ -64,7 +64,7 @@ fn reward_body(d: &Value) -> Result<Value> {
     let prompt: String = d["prompt"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .unwrap_or("Ссылка на YouTube, RuTube, VK… или название песни")
+        .unwrap_or("Ссылка на YouTube или SoundCloud либо название песни")
         .chars()
         .take(200)
         .collect();

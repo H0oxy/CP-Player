@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[Dock settings and music providers](bugs-settings.md)
+
 [OBS Bridge and audio](bugs-bridge.md)
 
 [OBS canvas placement](bugs-obs-canvas.md)

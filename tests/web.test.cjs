@@ -886,7 +886,7 @@ test("settings cannot be saved before loading, on failure or from a superseded r
   const data = {"/api/state":{instance:1, rev:0, queue:[], notices:[]}};
   const {get, run, posts} = await page("panel", data);
   const save = get("s-fields"), retry = get("s-retry");
-  const change = () => { get("s-sites").oninput(); return get("s-sites").onchange(); };
+  const change = () => get("s-youtube").onchange();
   await run("loadSettings()");
   assert.ok(save.disabled);
   assert.ok(!get("s-load-error").classList.contains("hidden"));
@@ -906,18 +906,19 @@ test("settings cannot be saved before loading, on failure or from a superseded r
   await slow;
   assert.ok(!save.disabled);
   assert.ok(get("s-load-error").classList.contains("hidden"));
-  assert.equal(get("s-client-id").value, "new");
+  assert.equal(get("s-youtube").checked, true);
   data["/api/settings"] = {ok:true};
   await change();
   assert.equal(posts.length, 1);
   assert.equal(posts[0].instance, 1);
   assert.ok(!("client_id" in posts[0]));
-  assert.deepEqual(posts[0].music_sites, ["youtube.com"]);
-  get("s-client-id").value = "changed";
-  await get("s-client-id").onchange();
-  assert.equal(posts[1].client_id, "changed");
+  assert.deepEqual(posts[0].music_sites, ["youtube.com", "youtu.be"]);
+  get("s-soundcloud").checked = true;
+  await get("s-soundcloud").onchange();
+  assert.deepEqual(posts[1].music_sites, ["youtube.com", "youtu.be","soundcloud.com"]);
+  get("s-youtube").checked = false;
   await change();
-  assert.ok(!("client_id" in posts[2]));
+  assert.deepEqual(posts[2].music_sites, ["soundcloud.com"]);
 });
 
 test("history updates hearts when only the library changes and sends the displayed revision", async () => {
@@ -1123,7 +1124,7 @@ test("client IDs are masked and existing rewards autosave without creating a new
   cid.value="test-id";
   await cid.onchange();
   assert.deepEqual(posts[0],{instance:5,client_id:"test-id"});
-  assert.equal(get("s-client-id").value,"test-id");
+  assert.equal(get("tw-client-id").value,"test-id");
   get("tw-title").oninput();
   assert.equal(posts.length,1);
   get("tw-form").scrollIntoView=()=>{};
@@ -1405,6 +1406,52 @@ test("canvas setup saves only the changed preference and clears a pasted OBS pas
   assert.deepEqual(posts.at(-1),{instance:7,obs_password:""});
 });
 
+test("stop list and Twitch sheets leave the dock and settings scroll position in place", async () => {
+  const {get,run,tick} = await page("panel",{
+    "/api/state":{instance:1,rev:1,queue:[],notices:[],twitch:{login:"host"}},
+    "/api/settings":{instance:1,devices:[],music_sites:[]},
+    "/api/twitch":{login:"host",rewards:[]},
+    "/api/library":{instance:1,rev:1,lists:[],blacklist:["first"]}
+  });
+  run("go('set')");
+  const content=get("content"), sheet=get("pref-sheet");
+  content.scrollTop=451;
+  for (const name of ["tw","ban"]) {
+    run("go('"+name+"')");
+    await tick();
+    assert.equal(run("tab"),"set");
+    assert.equal(sheet.open,true);
+    assert.equal(sheet.dataset.view,name);
+    assert.equal(get("t-"+name).classList.contains("hidden"),false);
+    get("sheet-back").onclick();
+    sheet.onclose();
+    assert.equal(sheet.open,false);
+    assert.equal(content.scrollTop,451);
+  }
+  assert.equal(get("s-banned").textContent,"1");
+});
+
+test("stream selector confirms Bridge and leaves both Windows device selectors available",async()=>{
+  const state={instance:5,widget:"mini",queue:[],notices:[],bridge:{installed:true,online:true,api:true}};
+  const prefs={instance:5,device_self:"Phones",device_stream:"Speakers",devices:["Phones","Speakers"],music_sites:[]};
+  const {get,run,posts}=await page("panel",{"/api/state":state,"/api/settings":prefs});
+  await run("loadSettings()");
+  const stream=get("s-dev-stream");
+  assert.equal(stream.value,"Speakers");
+  assert.equal(get("s-dev-self").value,"Phones");
+  assert.ok(!get("s-dev-self").children.some(c=>c.value==="CP Player Bridge"));
+  assert.ok(stream.children.some(c=>c.value==="CP Player Bridge"));
+  stream.value="CP Player Bridge";
+  await stream.onchange();
+  assert.equal(stream.value,"Speakers");
+  assert.equal(get("menu").open,true);
+  assert.deepEqual(posts,[]);
+  get("menu").close();
+  stream.value="";
+  await stream.onchange();
+  assert.deepEqual(posts,[{instance:5,device_stream:""}]);
+});
+
 test("glass and OBS source setup wait for confirmation and recheck the player instance",async()=>{
   const state={instance:7,widget:"mini",widget_theme:"ticket",queue:[],notices:[]};
   const prefs={ok:true,instance:7,devices:[],music_sites:[],widget_theme:"ticket"};
@@ -1427,13 +1474,13 @@ test("glass and OBS source setup wait for confirmation and recheck the player in
   await items.children[2].onclick();
   assert.equal(posts.at(-1).cmd,"bridge_widget");
   get("menu").close();
-  get("bridge-cable").onclick();
+  get("bridge-audio").onclick();
   assert.match(items.children[1].textContent,/дублироваться/);
   assert.equal(posts.length,2);
   await items.children[2].onclick();
   assert.equal(posts.at(-1).cmd,"bridge_audio");
   get("menu").close();
-  get("bridge-cable").onclick();
+  get("bridge-audio").onclick();
   const old=items.children[2];
   await run("S={...S,instance:8}");
   await old.onclick();

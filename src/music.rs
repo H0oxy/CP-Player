@@ -50,7 +50,7 @@ fn host(url: &str) -> String {
         .unwrap_or_default()
 }
 
-fn allow(page: &str, settings: &Value) -> Result<()> {
+pub fn allow(page: &str, settings: &Value) -> Result<()> {
     let h = host(page);
     let allowed = settings["music_sites"]
         .as_array()
@@ -480,25 +480,6 @@ pub async fn meta(url: &str, proxy: &str) -> Result<Value> {
     Ok(m)
 }
 
-async fn rutube_likes(info: &Value, proxy: &str) -> Result<Value> {
-    let id = string(info, "id");
-    ensure!(id.chars().all(|c| c.is_ascii_alphanumeric()), "invalid id");
-    let mut client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0")
-        .timeout(Duration::from_secs(10));
-    if !proxy.is_empty() {
-        client = client.proxy(reqwest::Proxy::all(proxy)?);
-    }
-    let mut v: Value = client
-        .build()?
-        .get(format!("https://rutube.ru/api/numerator/video/{id}/vote"))
-        .send()
-        .await?
-        .json()
-        .await?;
-    Ok(v["positive"].take())
-}
-
 // Re-run the rules at queue insertion, including the original site before
 // redirects and any alternate recording chosen during validation.
 pub fn recheck(text: &str, meta: &Value, settings: &Value) -> Result<()> {
@@ -537,7 +518,7 @@ pub async fn vet(text: &str, s: &Value, imminent: bool) -> Result<(Value, Option
     {
         lookup = retry;
     }
-    let mut info = match lookup {
+    let info = match lookup {
         Err(err) if can_switch => {
             let Ok(original) = fallback::order_meta(&q, proxy).await else {
                 anyhow::bail!("{err}. Укажите исполнителя и название трека вместо ссылки");
@@ -551,12 +532,6 @@ pub async fn vet(text: &str, s: &Value, imminent: bool) -> Result<(Value, Option
         }
         result => result?,
     };
-    if info["extractor_key"] == "Rutube"
-        && info["like_count"].is_null()
-        && s["music_min_likes"].as_u64().unwrap_or(0) > 0
-    {
-        info["like_count"] = rutube_likes(&info, proxy).await.unwrap_or_default();
-    }
     check(&info, s)?;
     let track = imminent.then(|| parse_track(&info, proxy)).transpose()?;
     Ok((order_metadata(&info), track))
@@ -770,16 +745,19 @@ mod tests {
     }
     #[test]
     fn restrict_orders_and_redirects() {
-        let s = json!({"music_sites":["youtube.com","rutube.ru"],"music_max_minutes":10,"music_min_views":50,"music_min_likes":2});
+        let s = json!({"music_sites":["youtube.com","soundcloud.com"],"music_max_minutes":10,"music_min_views":50,"music_min_likes":2});
         assert_eq!(query("  Кино  песня ", &s).unwrap(), "ytsearch1:Кино песня");
         assert_eq!(
-            query("rutube.ru/video/abc/ спасибо", &s).unwrap(),
-            "https://rutube.ru/video/abc/"
+            query("on.soundcloud.com/abc/ спасибо", &s).unwrap(),
+            "https://on.soundcloud.com/abc/"
         );
         for url in [
             "",
             "http://127.0.0.1/x",
             "https://notyoutube.com",
+            "rutube.ru/video/abc/",
+            "https://vkvideo.ru/clip",
+            "https://soundcloud.com.example.org/song",
             "https://youtube.com.evil.com/x",
             "file://youtube.com/video",
         ] {

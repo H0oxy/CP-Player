@@ -32,7 +32,7 @@ pub extern "C" fn obs_module_name() -> S {
 }
 #[no_mangle]
 pub extern "C" fn obs_module_description() -> S {
-    c"CP Player: Liquid Glass, canvas positioning and virtual audio cable".as_ptr()
+    c"CP Player: Liquid Glass, canvas positioning and direct music output".as_ptr()
 }
 #[no_mangle]
 pub unsafe extern "C" fn obs_module_load() -> bool {
