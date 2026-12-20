@@ -1,5 +1,22 @@
 # CP Player local latency measurements
 
+## Music wave in 0.7.6
+
+Apple describes [Now Playing as system UI](https://developer.apple.com/news/?id=qpqf1gru). Its [description of media playback in region 5040c-2](https://patents.google.com/patent/US11842028B2/en) links the wave to current audio output and the colors to album artwork. The documents reviewed do not specify a mapping from frequencies to bars or animation timing. CP Player uses its own mapping from the existing five stereo frequency ranges to six rounded bars. Two adjacent central bars carry bass and midrange accents. Higher frequencies can lift either edge.
+
+The visual reference was the music player showing “Gravity” by Beach Bunny in the [September 2022 Apple event](https://podcasts.apple.com/us/podcast/apple-event-september-2022/id1473854035?i=1000578734358), around 1:12:44–1:12:50. I measured six vertical spans through their centers in 72 compact and 64 expanded frames. Heights were normalized by the tallest observed bar in each shot. The mean difference between the tallest and shortest bar per frame was about 52% and 54% respectively. The music demo is a short design reference. It does not establish how every iOS version responds to a given recording.
+
+Both CP Player versions ran side by side in Edge with the same 30 Hz input from the synthetic music fixture below. The test read the compact bars' rendered heights after CSS interpolation, sampling the animation frame closest to each of 408 timestamps in the two active intervals. Percentages use the 20 px and 32 px full scales of the two widgets. Changes across the break were excluded.
+
+| Metric | 0.7.5 | 0.7.6 |
+| --- | ---: | ---: |
+| Mean tallest-to-shortest difference per frame | 9.9 px (49.5%) | 16.4 px (51.2%) |
+| Mean absolute change per bar per 1/30 s | 7.36% | 3.67% |
+| Median time to 80% height on the 20 bass pulses below | 61.5 ms | 59.7 ms |
+| 95th percentile on those pulses | 75.9 ms | 75.9 ms |
+
+Both versions used a 33 ms level interval for the pulse test. The small median difference is well within one display frame. The main change is smoother motion with a larger visible height range. No live OBS or device latency was measured.
+
 ## Widget bars in 0.7.5
 
 The 0.7.4 and 0.7.5 compact widgets ran side by side in headless Edge on Windows. The source was a 44.1 kHz stereo sine at 85 Hz, stepping from 512 to 16,384 peak PCM units for 185 ms every 811 ms, starting at 1 s. Each version's Rust analyzer processed the preceding 2,048 frames at its nominal update interval (66 or 33 ms). The test replayed these precomputed levels on the source timeline through the respective widget JavaScript and CSS.

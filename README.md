@@ -8,7 +8,7 @@ A Windows music player for Twitch streamers. Viewers request songs with Channel 
 
 ![The OBS widget displays track details, folds into a compact bar, fades out and opens again](docs/images/widget.gif)
 
-The widget opens with the first sound of a track, then shrinks to a compact bar. Pick the delay, switch between cover art and muted video, or hide the widget. Five bars follow the music. The moonlit backgrounds are part of these demos. The OBS source is transparent.
+The widget opens with the first sound of a track, then shrinks to a compact bar. Pick the delay, switch between cover art and muted video, or hide the widget. Six bars follow the music in both sizes. The moonlit backgrounds are part of these demos. The OBS source is transparent.
 
 ## Start listening
 

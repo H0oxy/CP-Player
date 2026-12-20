@@ -94,6 +94,12 @@
 ## Second instance must not clear the audio cache
 - Rust uses unique temporary filenames for each session. A second launch cannot clear an active cache.
 
+## Music accents split into disconnected peaks
+- **Symptom** In 0.7.5 adjacent bars frequently moved in opposite directions and the bass peak dominated the middle.
+- **Cause** Emphasizing differences between every neighboring pair exaggerated small changes in the spectrum. Five independent bars left no room for a peak to move between two central bars.
+- **Fix in 0.7.6** Use six bars with linked neighbors and separate attack times for bass and other frequencies. Preserve the existing five audio measurements, update cadence and 4 px widths. Quiet input decays to dots.
+- **Verification** The web tests use the actual bar count in both layouts and cover bass hits, midrange changes, high frequencies, invalid samples, silence, pause and session changes. [Rendered motion and response times](latency.md#music-wave-in-076) were compared in Edge.
+
 ## Widget bars had uneven widths
 - **Symptom** The 0.7.4 compact and expanded widgets showed alternating 3 and 4 pixel bars at 100% display scale.
 - **Cause** A 3.5 px width and 3 px gap placed alternating edges between device pixels.

@@ -31,7 +31,9 @@ function element() {
 async function page(name, data, globals = {}) {
   const ids = {}, timers = new Map(), posts = [];
   const get = id => ids[id] ??= element();
-  const waves = Array.from({length: 2}, () => ({children: Array.from({length: 5}, element)}));
+  const html = readFileSync(join(__dirname, "../web", name + ".html"), "utf8");
+  const waves = [...html.matchAll(/<div class="bars">(.*?)<\/div>/g)]
+    .map(match => ({children: Array.from(match[1].matchAll(/<i>/g), element)}));
   const context = vm.createContext({
     document: {
       getElementById: get, createElement: element, createElementNS: element,
@@ -49,7 +51,6 @@ async function page(name, data, globals = {}) {
     },
     ...globals
   });
-  const html = readFileSync(join(__dirname, "../web", name + ".html"), "utf8");
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
   await new Promise(resolve => setImmediate(resolve));
   return {get, timers, posts, tick: context.tick, run: expr => vm.runInContext(expr, context)};
@@ -183,11 +184,13 @@ test("video errors fall back to the cover for this session and a stalled level p
   assert.ok(timers.has(66));
 });
 
-test("the widget follows real peaks without pinning quiet or loud passages", async () => {
+test("the two six-bar waves follow bass, melody and cymbals without pinning at the limits", async () => {
   const state = {instance: 1, widget: "cover", expand: 8,
     now: {eid: 1, session: 8, playing: true, elapsed: 0, title: "Test"}};
   const {run, tick, get} = await page("widget", {"/api/state":state});
   const draw = run("drawLevels"), bars = run("bars");
+  assert.equal(bars.length, 2);
+  assert.ok(bars.every(group => group.length === 6));
   let time = 0;
   function sample(db, step = 33) {
     draw(db, time += step);
@@ -200,21 +203,28 @@ test("the widget follows real peaks without pinning quiet or loud passages", asy
   for (const db of [-56, -18, -38]) {
     for (let i=0; i<90; ++i) {
       const h = sample(steady(db));
-      assert.ok(Math.max(...h) < 97);
-      if (i===89) assert.ok(h.every(v => v>32 && v<68), h.join(","));
+      assert.ok(Math.max(...h) <= 97.5);
+      if (i===89) {
+        assert.ok(h.every(v => v>15 && v<68) && Math.min(h[2],h[3])>40, h.join(","));
+        assert.ok(h[0]<h[1] && h[1]<h[2] && h[3]>h[4] && h[4]>h[5]);
+      }
     }
   }
   const quiet = sample(steady(-38));
   const kick = sample([-8,-38,-38,-38,-38]);
   assert.ok(kick[2] > 86 && kick[2] > quiet[2]+25);
-  assert.ok(kick[2] - kick[1] > 50 && kick[2] - kick[3] > 50);
-  assert.ok(Math.abs(kick[0]-quiet[0])<1 && Math.abs(kick[4]-quiet[4])<1);
+  assert.ok(kick[1] > quiet[1]+10 && kick[1] < kick[2]-20);
+  assert.ok(kick[0] < kick[1] && Math.abs(kick[5]-quiet[5])<1);
   const decay = sample(steady(-38));
   assert.ok(kick[2]>decay[2] && decay[2]>quiet[2]+10);
-  const hat = sample([-38,-38,-38,-38,-9]);
-  assert.ok(hat[4]>70 && hat[4]>hat[0]+25);
+  const melody = sample([-38,-38,-8,-38,-38], 66);
+  assert.ok(melody[3] > melody[2] && melody[4] > quiet[4]+10);
+  const hat = sample([-38,-38,-38,-38,-9], 66);
+  assert.ok(hat[5]>hat[0]+20 && hat[4]>quiet[4]+10);
   for(let i=0;i<15;i++) sample(steady(-120));
-  assert.ok(sample(steady(-120)).every(v => v<18));
+  assert.ok(sample(steady(-120)).every(v => v<11));
+  sample([-38,-38,-38,-38,NaN]);
+  assert.ok(bars.every(group => group.every(bar => bar.style.height==="")));
   sample(steady(-8));
   state.now.session++;
   await tick();
