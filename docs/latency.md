@@ -17,6 +17,21 @@ Both CP Player versions ran side by side in Edge with the same 30 Hz input from 
 
 Both versions used a 33 ms level interval for the pulse test. The small median difference is well within one display frame. The main change is smoother motion with a larger visible height range. No live OBS or device latency was measured.
 
+### Same-song comparison with the Apple demonstration
+
+The [Apple event](https://podcasts.apple.com/us/podcast/apple-event-september-2022/id1473854035?i=1000578734358) shows [Gravity by Beach Bunny](https://beachbunny.bandcamp.com/track/gravity). A separate comparison used 161 consecutive frames at 30000/1001 fps, including the expansion. The first frame showing 1:20 on the player clock was used as the 80 s anchor. The clock advanced to 1:21 exactly 30 frames later. The resulting track positions span approximately 76.13–81.47 s. This aligns the visible counter with the album recording. The presentation may be edited, so this cannot establish the exact audio input to iOS or its latency.
+
+The 0.7.6 stereo analyzer processed the band's stream from the start at 44.1 kHz. Both widget layouts in Edge received five levels 30 times per second. The browser test warmed up the display state through 72 s, then sampled rendered heights on animation frames. Each Apple frame was paired with the closest browser observation by song time. To remove the size change, each series was scaled by its own observed maximum in each layout, blending the two scales over frames 78–87 (zero-based).
+
+| Metric on this excerpt | Apple demo | CP Player 0.7.6 |
+| --- | ---: | ---: |
+| Frames with a tallest bar in position 3 or 4, including ties | 145/161 | 145/161 |
+| Changes in the leading bar with a 3 percentage point margin | 11 | 23 |
+| Mean absolute height change per bar per frame | 1.77% | 2.85% |
+| Mean difference between the tallest and shortest bars | 55.2% | 47.2% |
+
+The leading bar was retained until another exceeded it by more than three percentage points of normalized height. Across frames 71–128 (roughly 1:18.5 to 1:20.4), the fourth bar was tallest in all 58 Apple frames and 21 CP Player frames. The main difference on this track is how long the peak stays in place. These observations describe one short excerpt.
+
 ## Widget bars in 0.7.5
 
 The 0.7.4 and 0.7.5 compact widgets ran side by side in headless Edge on Windows. The source was a 44.1 kHz stereo sine at 85 Hz, stepping from 512 to 16,384 peak PCM units for 185 ms every 811 ms, starting at 1 s. Each version's Rust analyzer processed the preceding 2,048 frames at its nominal update interval (66 or 33 ms). The test replayed these precomputed levels on the source timeline through the respective widget JavaScript and CSS.
