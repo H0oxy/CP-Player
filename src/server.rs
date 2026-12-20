@@ -687,11 +687,16 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
         if !crate::bridge::online(&app.inner.lock()) {
             return Ok(error("Сначала установите Bridge и перезапустите OBS"));
         }
-        if let Err(err) = crate::bridge::setup_source(cmd == "bridge_audio").await {
-            return Ok(error(err));
-        }
+        let outcome = match crate::bridge::setup_source(cmd == "bridge_audio").await {
+            Ok(outcome) => outcome,
+            Err(err) => return Ok(error(err)),
+        };
         if cmd == "bridge_widget" {
-            return Ok(response(json!({})));
+            let mut e = app.inner.lock();
+            crate::bridge::sync(&mut e);
+            return Ok(response(
+                json!({"existing":matches!(outcome,crate::bridge::SourceSetup::ExistingWidget)}),
+            ));
         }
         let mut e = app.inner.lock();
         let result = update_settings(&mut e, |s| s["device_stream"] = json!(crate::bridge::AUDIO));

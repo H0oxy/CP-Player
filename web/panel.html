@@ -356,9 +356,9 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .design[data-design=glass]{--wash:#346d89}
 .design[data-design=glass] .design-island,.island.glass{
   background:linear-gradient(125deg,#d9f6ff40,#202b424a 38%,#07102188);
-  backdrop-filter:blur(8px) saturate(1.45);
+  backdrop-filter:blur(6px) saturate(1.06);
   box-shadow:inset 0 1px #fff9,inset 0 -1px #fff5,inset 1px 0 5px #fff3,0 5px 14px #0003}
-.design[data-design=glass] .design-island::before,.island.glass::before{opacity:.13}
+.design[data-design=glass] .design-island::before,.island.glass::before{opacity:.045}
 .design[data-design=glass] .design-art{background:linear-gradient(120deg,#1d3265,#6ac1ce 42%,#9d6899 68%,#533873)}
 .design.locked .design-art::after{content:"Bridge";position:absolute;z-index:2;right:4px;top:4px;
   color:#fff;background:#111429bd;border:1px solid #fff3;border-radius:20px;padding:2px 6px;font-size:10px}
@@ -1141,7 +1141,7 @@ function refreshGallery() {
     tile.button.setAttribute("aria-pressed",String(tile.name===name));
     if (tile.name==="glass") {
       tile.button.classList.toggle("locked",!S?.bridge?.glass);
-      tile.button.title=S?.bridge?.glass?"Жидкое стекло":"Требуется CP Player Bridge";
+      tile.button.title=S?.bridge?.glass?"Жидкое стекло":S?.bridge?.installed?bridgeInfo():"Требуется CP Player Bridge";
     }
     drawTile(tile,tile===inspecting);
   }
@@ -1345,6 +1345,12 @@ function applyState(s) {
   else if (!s.music_glow && S.music_glow) previewLights();
   S = s;
   if (tab==="set") updateBridge(s);
+  // A scene change can bring the source back while the confirmation is still open.
+  const add=menu.open && $("menu-items").lastChild;
+  if (add?.dataset?.addWidget && !add.disabled && (s.obs_status!=="missing" || !s.bridge?.api)) {
+    menu.close();
+    if (s.bridge?.glass) toast("Виджет найден. Можно выбрать «Жидкое стекло».");
+  }
   if (tab==="set" && settingsInstance===s.instance && s.widget_theme && !edits.has("widget_theme"))
     $("s-widget-theme").value=s.widget_theme;
   if (tab==="set" && settingsInstance===s.instance) {
@@ -2621,22 +2627,28 @@ function bridgePrompt(purpose) {
   const note=h("p",{class:"bridge-note",text:details});
   const alert=h("p",{class:"bridge-warning",text:warning});
   const accept=h("button",{class:"pbtn",text:blocked?"Понятно":widget?"Добавить в OBS":setup?"Настроить в OBS":"Установить Bridge"});
+  if (widget) accept.dataset.addWidget="true";
   accept.onclick=async()=>{
     if (blocked) return menu.close();
     if (instance==null || instance!==S?.instance || accept.disabled) return;
     accept.disabled=true;
     accept.textContent=setup || widget?"Настраиваю…":"Устанавливаю…";
     const result=await post("/api/cmd",{cmd:widget?"bridge_widget":setup?"bridge_audio":"bridge_install",instance,confirmed:true,canvas:purpose==="canvas"});
+    delete accept.dataset.addWidget;
+    await tick();
     if (menu.open && accept.parentNode===$("menu-items")) {
-      text("menu-title",result.ok ? widget?"Виджет добавлен":setup?"Кабель подключён":"Bridge установлен" : "Не удалось подключить");
-      note.textContent=result.ok ? widget?"Расположите виджет в OBS и выберите его оформление в галерее.":setup?"Громкость для зрителей регулируется отдельно в разделе «На стрим». Новый выход заработает со следующего трека.":
+      const widgetTitle=result.existing?"Виджет найден":"Виджет добавлен";
+      const widgetNote=result.existing ? S?.bridge?.glass
+        ? "Можно выбрать «Жидкое стекло» в галерее. Положение виджета сохранено."
+        : bridgeInfo() : "Расположите виджет в OBS и выберите его оформление в галерее.";
+      text("menu-title",result.ok ? widget?widgetTitle:setup?"Кабель подключён":"Bridge установлен" : "Не удалось подключить");
+      note.textContent=result.ok ? widget?widgetNote:setup?"Громкость для зрителей регулируется отдельно в разделе «На стрим». Новый выход заработает со следующего трека.":
         "Перезапустите OBS после эфира. "+(cable?"Затем нажмите «Настроить» у виртуального кабеля.":purpose==="glass"?"Затем выберите «Жидкое стекло» в галерее.":"Плеер подключится автоматически.") : result.error;
       alert.classList.add("hidden");
       accept.textContent="Понятно";
       accept.disabled=false;
       accept.onclick=()=>menu.close();
     }
-    await tick();
     if (tab==="set") loadSettings();
   };
   openMenu(title,[note,alert,accept]);

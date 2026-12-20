@@ -122,6 +122,20 @@ pub fn available(e: &Engine) -> bool {
     online(e) && e.obs.bridge["glass"] == true
 }
 
+// OBS transforms are in f32. Converting a scaled rectangle back to source
+// coordinates can put the far edge a few ULPs beyond the unit interval.
+fn normalized_axis(start: f32, length: f32, anchor: f32) -> Option<[f32; 3]> {
+    const SLOP: f32 = 0.00001;
+    if !(-SLOP..1.).contains(&start)
+        || !(0.0..=1.0).contains(&anchor)
+        || !(length > 0. && start + length <= 1. + SLOP)
+    {
+        return None;
+    }
+    let start = start.max(0.);
+    Some([start, length.min(1. - start), anchor])
+}
+
 fn read_scene(l: &link::Link) -> Option<(Value, &'static str, bool)> {
     let seq = l.seq.load(SeqCst);
     if !seq.is_multiple_of(2) {
@@ -136,18 +150,17 @@ fn read_scene(l: &link::Link) -> Option<(Value, &'static str, bool)> {
             1 | 4 => {
                 let [x, w, ax, y, h, ay] =
                     std::array::from_fn(|j| f32::from_bits(slot[1 + j].load(SeqCst)));
-                if [x, w, ax, y, h, ay]
-                    .into_iter()
-                    .all(|v| (0.0..=1.0).contains(&v))
-                    && w > 0.
-                    && h > 0.
-                {
-                    views[(i + 1).to_string()] = json!({"x":[x,w,ax],"y":[y,h,ay]});
-                    if status == "missing" {
-                        status = "ready";
-                    }
-                    glass |= code == 1;
+                let (Some(x), Some(y)) = (normalized_axis(x, w, ax), normalized_axis(y, h, ay))
+                else {
+                    // A bad transform still means a source exists. Never offer a duplicate.
+                    status = "unsupported";
+                    continue;
+                };
+                views[(i + 1).to_string()] = json!({"x":x,"y":y});
+                if status == "missing" {
+                    status = "ready";
                 }
+                glass |= code == 1;
             }
             2 => status = "multiple",
             3 => status = "unsupported",
@@ -212,7 +225,12 @@ pub fn sync(e: &mut Engine) {
     }
 }
 
-pub async fn setup_source(audio: bool) -> Result<()> {
+pub enum SourceSetup {
+    Ready,
+    ExistingWidget,
+}
+
+pub async fn setup_source(audio: bool) -> Result<SourceSetup> {
     static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = SETUP.try_lock().context("Уже идёт настройка OBS")?;
     let label = if audio {
@@ -230,11 +248,11 @@ pub async fn setup_source(audio: bool) -> Result<()> {
     for _ in 0..80 {
         tokio::time::sleep(Duration::from_millis(50)).await;
         match l.result.load(SeqCst) {
-            1 if !audio || link::within(&l.active, 200) => return Ok(()),
+            1 if !audio || link::within(&l.active, 200) => return Ok(SourceSetup::Ready),
             2 => bail!("Остановите трансляцию и запись перед настройкой сцены"),
             3 => bail!("OBS не удалось добавить источник"),
             4 => bail!("Имя «{label}» уже занято другим источником"),
-            5 => bail!("Виджет уже есть в сцене. Проверьте его видимость и положение"),
+            5 if !audio => return Ok(SourceSetup::ExistingWidget),
             _ => {}
         }
     }
@@ -339,6 +357,33 @@ mod tests {
         slot[2].store(f32::NAN.to_bits(), SeqCst);
         assert!(!read_scene(l).unwrap().2);
     }
+    #[test]
+    fn scaled_sources_survive_roundoff_but_invalid_ones_never_look_missing() {
+        let l = test_link();
+        assert_eq!(read_scene(l).unwrap().1, "missing");
+        for (i, slot) in l.slots.iter().enumerate() {
+            slot[0].store(1, SeqCst);
+            // OBS 33.0.3, source 500x440 at (40,70), scale 0.956.
+            let over = 1.0f32 + f32::EPSILON;
+            slot[2].store(over.to_bits(), SeqCst);
+            slot[5].store(over.to_bits(), SeqCst);
+            let (views, status, glass) = read_scene(l).unwrap();
+            assert_eq!(status, "ready");
+            assert!(glass);
+            assert_eq!(
+                views[(i + 1).to_string()],
+                json!({"x":[0.,1.,0.],"y":[0.,1.,0.]})
+            );
+            for invalid in [f32::NAN, f32::INFINITY, 0., -0.1, 1.005] {
+                slot[2].store(invalid.to_bits(), SeqCst);
+                assert_eq!(read_scene(l).unwrap(), (Value::Null, "unsupported", false));
+            }
+            slot[0].store(0, SeqCst);
+        }
+        assert_eq!(normalized_axis(0.25, 0.7500001, 1.), Some([0.25, 0.75, 1.]));
+        assert!(normalized_axis(0.25, 1., 1.).is_none());
+    }
+
     #[cfg(windows)]
     #[test]
     fn only_mixer_acknowledgements_advance_audio_across_ring_wrap() {

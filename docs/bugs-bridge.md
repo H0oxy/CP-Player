@@ -1,4 +1,4 @@
-# CP Player Bridge in 0.8.4
+# CP Player Bridge
 
 ## Setup and compatibility
 
@@ -46,6 +46,36 @@ and is blocked during recording and streaming.
 Verified the installation prompt in a narrow dock, rejection before setup,
 repeated setup, automatic source creation, refraction over a striped
 background, a test order and switching back to the standard island.
+
+## Existing scaled source prompted for another copy in 0.8.4
+
+- **Symptom** The dock offered to add the visible widget. Confirming then
+  produced an error reporting an existing source.
+- **Cause** OBS 33.0.3 returned a normalized width of 1.000000119 for a
+  500 by 440 source at (40, 70) with scale 0.956. The player rejected
+  the entire rectangle while the plugin correctly refused a second copy.
+- **Fix in 0.8.5** Clamp tiny floating-point overshoots at the far edge.
+  Classify invalid transforms separately from missing sources. Dismiss
+  stale add prompts and treat an existing source as an idempotent result.
+  The original Bridge DLL is compatible.
+- **Verification** Reproduced the contradictory messages in a separate
+  portable OBS using the same transform. With the fix the identical
+  rectangle enabled glass, a second setup request reported the existing
+  widget and the scene still contained one browser source for the player.
+  Rust tests cover both densities and invalid inputs. Dock tests cover
+  source detection during and after confirmation.
+
+## Glass inherited too much album color in 0.8.4
+
+- **Cause** The state-specific island gradient overrode the transparent
+  style. The blurred cover and stereo lights also tinted the center.
+- **Fix in 0.8.5** Use a maximum artwork opacity of 0.05, lower the
+  accent gradient and draw the stereo halo outside the glass outline.
+  Use subtle shadows for the bars and small text on bright backgrounds.
+  The thumbnail, meter motion and ordinary island are unchanged.
+- **Verification** Compared compact and expanded captures in OBS with
+  the same cover, music and striped backdrop. Checked a split black and
+  white background for title and artist legibility.
 
 ## Music is missing or appears twice
 

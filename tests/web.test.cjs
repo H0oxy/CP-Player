@@ -1440,6 +1440,30 @@ test("glass and OBS source setup wait for confirmation and recheck the player in
   assert.equal(posts.length,3);
 });
 
+test("a widget detected during setup cancels a stale add prompt and never reports a duplicate as failure",async()=>{
+  const state={instance:7,widget:"mini",widget_theme:"island",queue:[],notices:[],
+    obs_status:"missing",bridge:{installed:true,online:true,api:true,shader:true,glass:false}};
+  const {get,posts,tick}=await page("panel",{"/api/state":state,"/api/cmd":{ok:true,existing:true}});
+  get("bridge-install").onclick();
+  assert.ok(get("menu").open);
+  state.obs_status="ready";
+  state.bridge.glass=true;
+  await tick();
+  assert.equal(get("menu").open,false);
+  assert.deepEqual(posts,[]);
+  state.obs_status="missing";
+  state.bridge.glass=false;
+  await tick();
+  get("bridge-install").onclick();
+  // The scene can change between the click and the next state event.
+  state.obs_status="ready";
+  state.bridge.glass=true;
+  await get("menu-items").children[2].onclick();
+  assert.equal(get("menu-title").textContent,"Виджет найден");
+  assert.match(get("menu-items").children[0].textContent,/Положение виджета сохранено/);
+  assert.equal(posts.length,1);
+});
+
 test("glass falls back until the native filter renders",async()=>{
   const state={instance:7,widget:"mini",widget_theme:"glass",now:{eid:3,playing:true,title:"Song",duration:95}};
   const {get,tick}=await page("widget",{"/api/state":state});
