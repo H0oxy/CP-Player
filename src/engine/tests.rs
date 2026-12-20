@@ -14,6 +14,37 @@ fn enqueue(e: &mut Engine, n: u8) -> u64 {
 }
 
 #[test]
+fn poster_preserves_slots_priority_and_privacy_without_advancing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    let mut song = track(2);
+    song["thumbnail"] = json!("https://example.com/song.jpg");
+    e.lib.add(&pid, vec![track(1), song, track(3)]);
+    e.take_next();
+    assert!(e.widget_snapshot().get("poster_cards").is_none());
+    e.s["widget_theme"] = json!("poster");
+    let empty = json!({"thumbnail":"","request":false});
+    let next = json!({"thumbnail":"https://example.com/song.jpg","request":false});
+    assert_eq!(e.widget_snapshot()["poster_cards"], json!([next, empty]));
+    enqueue(&mut e, 4);
+    e.orders[0].origin = Origin::Manual;
+    e.orders[0].meta["thumbnail"] = json!("file:///private");
+    let order = enqueue(&mut e, 5);
+    e.orders[1].meta["thumbnail"] = json!("https://example.com/request.jpg");
+    let requested = json!({"thumbnail":"https://example.com/request.jpg","request":true});
+    assert_eq!(e.snapshot()["poster_cards"], json!([empty, requested]));
+    e.s["orders_first"] = json!(true);
+    assert_eq!(
+        e.widget_snapshot()["poster_cards"],
+        json!([requested, empty])
+    );
+    assert_eq!(e.orders[1].id, order);
+    assert_eq!(e.lib.peek().unwrap().1, 1);
+}
+
+#[test]
 fn lookahead_follows_orders_and_playlist_edits_without_consuming_them() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = App::new(dir.path());

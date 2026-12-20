@@ -191,6 +191,23 @@ impl Engine {
             }
             let _ = item.ready.set(Ok(t));
         }
+        // A direct stream may omit the artwork already displayed in the
+        // poster stack. Only reuse a cover for the very same recording.
+        if string(&item.meta, "thumbnail").is_empty()
+            && !item.url().is_empty()
+            && let Some(saved) = self
+                .current
+                .iter()
+                .chain(self.upcoming.iter().map(|job| &job.item))
+                .map(|entry| &entry.meta)
+                .chain(self.lib.upcoming())
+                .find(|meta| {
+                    string(meta, "url") == item.url()
+                        && Self::is_cover_url(string(meta, "thumbnail"))
+                })
+        {
+            item.meta["thumbnail"] = saved["thumbnail"].clone();
+        }
         timing(item.trace(), "queued");
         self.event(&item, "accepted");
         self.orders.push_back(item);
@@ -538,6 +555,26 @@ mod tests {
         old.checked = Instant::now() - METADATA_TTL - Duration::from_secs(1);
         assert!(e.orders[0].ready.set(Ok(Arc::new(old))).is_ok());
         assert!(e.repeat(q, text).is_none());
+    }
+
+    #[test]
+    fn order_reuses_only_an_exact_upcoming_cover_before_announcement() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let mut e = app.inner.lock();
+        let pid = e.lib.active.clone();
+        let url = "https://example.test/one";
+        let art = "https://example.test/one.jpg";
+        e.lib.add(&pid, vec![json!({"url":url,"thumbnail":art})]);
+        for (page, expected) in [("https://example.test/two", ""), (url, art)] {
+            let item = e.entry(Origin::Test, Value::Null, "Test".into());
+            e.queue_validated(item, page, json!({"url":page,"title":"Same title"}), None);
+            assert_eq!(string(&e.added, "thumbnail"), expected);
+            assert_eq!(
+                string(&e.orders.back().unwrap().meta, "thumbnail"),
+                expected
+            );
+        }
     }
 
     #[test]

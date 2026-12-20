@@ -356,7 +356,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .design[data-design=vinyl]{--wash:#a35b50}
 .design[data-design=poster]{--wash:#a96288}
 .design[data-design=orbit]{--wash:#45589b}
-.design[data-design=spectrum]{--wash:#377886}
+.design[data-design=ticket]{--wash:#b75633}
 .design[data-design=cassette]{--wash:#a88150}
 .design-art{display:grid;place-items:center;position:relative;container-type:inline-size;
   height:calc(100% - 35px);margin:3px 4px 0}
@@ -393,13 +393,13 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .island::before,.design-island::before{content:"";position:absolute;inset:-40px;z-index:-1;
   background:var(--cover,none) center/cover;filter:blur(24px) saturate(1.6);opacity:.32}
 .design-island{background:#040405;width:94%;padding:3.6cqw 4cqw 3.6cqw 3.6cqw;border-radius:9cqw;
-  display:grid;grid-template-columns:14cqw minmax(0,1fr) auto;align-items:center;gap:2.6cqw;color:white;
+  display:grid;grid-template-columns:22cqw minmax(0,1fr) auto;align-items:center;gap:1cqw 2.4cqw;color:white;
   text-align:left;font-size:3.9cqw;box-shadow:0 2px 6px #0004}
-.design-island img{width:14cqw;height:14cqw;border-radius:3cqw}
+.design-island img{grid-row:span 2;width:22cqw;height:22cqw;border-radius:5.5cqw}
 .design-island small{color:#ccc;font-size:3cqw;margin-top:.7cqw}
 .design-island .wave{height:6cqw;gap:.45cqw}
 .design-island .wave i{width:.8cqw;min-height:.8cqw}
-.design-clock{grid-column:1/-1;display:flex;align-items:center;gap:2cqw;font-size:2.5cqw;color:#ceced2}
+.design-clock{grid-column:2/-1;display:flex;align-items:center;gap:2cqw;font-size:2.5cqw;color:#ceced2}
 .design-clock i{flex:1;height:1cqw;border-radius:2cqw;background:linear-gradient(90deg,white var(--done),#ffffff45 var(--done))}
 #t-set{max-width:1080px;container-type:inline-size}
 #t-set .phead{gap:8px;margin-bottom:26px}
@@ -779,7 +779,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
             <label class="pref-pick">Оформление<select id="s-widget-theme">
               <option value="island">Островок</option><option value="vinyl">Винил</option>
               <option value="poster">Постер</option><option value="orbit">Орбита</option>
-              <option value="spectrum">Спектр</option><option value="cassette">Кассета</option>
+              <option value="ticket">Билет</option><option value="cassette">Кассета</option>
             </select></label>
             <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Анимации обложек и переходов</span></label>
             <label class="check"><input type="checkbox" id="s-music-glow"><span>Свечение в такт музыке
@@ -1059,7 +1059,7 @@ function themeSample(host,name) {
   view.select(name);
   return {
     render(n,src,active) {
-      view.render("expanded",n,active && !!n.playing,null,active && S?.cover_transition !== false);
+      view.render("expanded",n,active && !!n.playing,null,active && S?.cover_transition !== false, S?.poster_cards);
       view.art(src);
       view.progress(n.elapsed || 0,n.duration || 0);
     },
@@ -1184,6 +1184,9 @@ async function read(path) {
 const panelMeter = new MusicMeter();
 const panelBars = [$("now-wave").children,$("preview-wave").children];
 function previewLights(left=0, right=0) {
+  $("island").style.boxShadow = left || right
+    ? `-6px 0 15px rgb(var(--art) / ${MusicMeter.glow(left)}),6px 0 15px rgb(var(--art) / ${MusicMeter.glow(right)})`
+    : "";
   $("island").style.setProperty("--left",left.toFixed(3));
   $("island").style.setProperty("--right",right.toFixed(3));
   themePreview?.lights(left,right);
@@ -1447,7 +1450,7 @@ function renderNow(s) {
   }
   const themed = themePreview?.select(s.widget === "off" ? "island" : s.widget_theme);
   if (themed) {
-    themePreview.render("compact", n || {title:"CP Плеер"}, !!n?.playing, null, s.cover_transition !== false);
+    themePreview.render("compact", n || {title:"CP Плеер"}, !!n?.playing, null, s.cover_transition !== false, s.poster_cards);
     themePreview.art(coverSrc);
     themePreview.progress(n?.elapsed || 0, n?.duration || 0);
   }

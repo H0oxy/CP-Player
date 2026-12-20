@@ -21,26 +21,52 @@ const WidgetMotion = (() => {
   }
 
   function clear(root) {
-    for (const el of root.querySelectorAll(".leaving,.sweep,.retired")) el.remove();
+    for (const el of root.querySelectorAll(".leaving,.retired")) el.remove();
     for (const a of root.getAnimations({subtree:true})) {
       if (effects.get(a.effect.target) === a) a.cancel();
     }
   }
 
-  function sweep(el, reverse = false) {
-    const stripe = document.createElement("i");
-    stripe.className = "sweep";
-    el.append(stripe);
-    discard(stripe, play(stripe, [
-      {translate:reverse ? "320% 0" : "-120% 0", opacity:0},
-      {opacity:.85, offset:.32},
-      {translate:reverse ? "-120% 0" : "320% 0", opacity:0}
-    ], 530, slide));
+  // A priority request displaces a decoded poster. Move the previous card
+  // behind the stack while the new one crosses over from the other side.
+  function swap(img) {
+    img.parentNode.querySelector(".displaced")?.remove();
+    const old = img.cloneNode();
+    delete old.dataset.upcoming;
+    old.classList.add("retired","displaced");
+    img.before(old);
+    discard(old,play(old,[{}, {translate:"24% 4%",rotate:"11deg",offset:.42},
+      {translate:"-13% 2%",rotate:"-12deg",scale:".9",opacity:0}],610,slide));
+    play(img,[{translate:"-18% 0",rotate:"-17deg",scale:".88",opacity:0},
+      {translate:"-22% 1%",rotate:"-14deg",opacity:1,offset:.36},
+      {translate:"4% 1%",rotate:"3deg",offset:.8},{}],650,smooth);
+  }
+
+  function arrival(root,k,box) {
+    const q = sel => root.querySelector(sel);
+    if (k===0) {
+      // A fresh pressing slides out of the sleeve.
+      play(q(".record"),[{}, {translate:"-34% 0",offset:.34},{translate:"5% 0",offset:.76},{}],640);
+      play(box.querySelector("img"),[{rotate:"-140deg",scale:".6",borderRadius:"50%"},
+        {rotate:"10deg",scale:"1.04",borderRadius:"50%",offset:.74},{}],570,spring);
+    } else if (k===2) {
+      play(q(".radial"),[{}, {rotate:"17deg",scale:"1.09",offset:.45},{rotate:"0deg",scale:"1"}],650);
+      play(box.querySelector("img"),[{translate:"-70% 80%",rotate:"-65deg",scale:".5"},
+        {translate:"-22% -10%",offset:.5},{}],490,spring);
+    } else if (k===3) {
+      play(q(".stub"),[{}, {transform:"perspective(420px) rotateY(-46deg)",offset:.45},{}],530);
+      play(box.querySelector("svg"),[{rotate:"-24deg",scale:"2.3",opacity:0},
+        {rotate:"-8deg",scale:".85",opacity:1,offset:.6},{}],320,spring,110);
+    } else {
+      for (const hub of root.querySelectorAll(".reel i")) play(hub,[{}, {rotate:"360deg"}],680,slide);
+      play(box.querySelector("span"),[{clipPath:"inset(0 100% 0 0)"},{clipPath:"inset(0)"}],390,slide);
+      play(box.querySelector("img"),[{transform:"perspective(300px) rotateX(-85deg)"},{}],380,spring);
+    }
   }
 
   const faces = [".sleeve,.lpDisk", ".vcover,.photoFace", ".orbArt,.planetMovie",
-                 ".specBody,.prismText", ".paper,.tapeLabel"];
-  function before(root, k, dir = 1) {
+                 ".ticketPrint", ".paper,.tapeLabel"];
+  function before(root, k, dir = 1, swapOrder = false) {
     clear(root);
     const part = root.querySelector(faces[k]);
     if (!part?.offsetWidth) return;
@@ -69,20 +95,27 @@ const WidgetMotion = (() => {
     old.style.setProperty("--art", getComputedStyle(part).getPropertyValue("--art"));
     old.style.setProperty("--tone", getComputedStyle(part).getPropertyValue("--tone"));
     part.after(old);
+    if (swapOrder) {
+      // Change stacking order at maximum separation, like shuffling prints.
+      discard(old,play(old,[{zIndex:5}, {translate:"-44% 2%",rotate:"-14deg",scale:".94",opacity:1,zIndex:5,offset:.46},
+        {translate:"-43% 2%",rotate:"-14deg",scale:".93",opacity:1,zIndex:0,offset:.47},
+        {translate:"-4% 2%",rotate:"-7deg",scale:".9",opacity:0,zIndex:0}],610,"ease-in-out"));
+      return;
+    }
     const exit = [
       {translate:-dir * 16 + "% 0", scale:".91"},
       {translate:-dir * 42 + "% -9%", rotate:-dir * 14 + "deg", scale:".94"},
       {clipPath:"circle(0% at center)", rotate:dir * 40 + "deg"},
-      {clipPath:dir > 0 ? "inset(0 0 0 100%)" : "inset(0 100% 0 0)"},
+      {translate:"0 -106%",rotate:"-3deg"},
       {translate:"0 -102%"}
     ][k];
-    const start = k === 2 ? {clipPath:"circle(51% at center)"} : k === 3 ? {clipPath:"inset(0)"} : {};
-    const frames = [{...start,opacity:1}, {...exit,opacity:k === 3 ? 1 : 0}];
+    const start = k === 2 ? {clipPath:"circle(51% at center)"} : {};
+    const frames = [{...start,opacity:1}, {...exit,opacity:0}];
     discard(old, play(old, frames, [270,340,270,420,245][k], slide));
     if (k === 0) play(old.querySelector(".lpCircles"), [{translate:"0"},{translate:"-44%"}], 165);
   }
 
-  function track(root, k, dir = 1) {
+  function track(root, k, dir = 1, swapOrder = false) {
     const part = root.querySelector(faces[k]);
     const q = sel => root.querySelector(sel);
     if (k === 0) {
@@ -93,7 +126,11 @@ const WidgetMotion = (() => {
       play(q(".vbody,.pText"), [{translate:"14px 0",opacity:.18},{translate:"0",opacity:1}], 330);
       play(q(".lpScreen"), [{clipPath:"inset(0 0 0 29% round 26px)",opacity:.4},{clipPath:"inset(0 round 26px)",opacity:1}], 460);
     } else if (k === 1) {
-      play(part, [{rotate:dir*7+"deg",scale:".91",translate:"0 -5%"},{rotate:"0deg",scale:"1",translate:"0"}], 495, spring);
+      if (swapOrder) play(part,[
+        {translate:"13% 1%",rotate:"8deg",scale:".93"},
+        {translate:"29% 2%",rotate:"12deg",scale:".94",offset:.46},{}
+      ],610,"ease-in-out");
+      else play(part, [{rotate:dir*7+"deg",scale:".91",translate:"0 -5%"},{rotate:"0deg",scale:"1",translate:"0"}], 495, spring);
       play(q(".near,.photoPile"), [{rotate:-dir*6+"deg"},{rotate:"0deg"}], 580, spring);
       play(q(".caption,.photoBottom"), [{translate:"0 10%",opacity:.4},{translate:"0",opacity:1}], 320, smooth, 100);
     } else if (k === 2) {
@@ -103,11 +140,10 @@ const WidgetMotion = (() => {
         play(node, [{translate:(i ? "-16px" : "16px")+" 0",opacity:0},{translate:"0",opacity:1}], 350, spring, 55+i*48);
       }
     } else if (k === 3) {
-      const reveal = [{clipPath:dir > 0 ? "inset(0 100% 0 0)" : "inset(0 0 0 100%)"},{clipPath:"inset(0)"}];
-      play(part, reveal, 420, slide);
-      play(q(".movie"), [{opacity:.18,scale:"1.08"},{opacity:1,scale:"1"}], 460);
-      play(q(".ribbon,.lightWave"), [{scale:"1 1"},{scale:"1 1.55"},{scale:"1 1"}], 490);
-      sweep(q(".liquid,.prism"), dir < 0);
+      play(part,[{translate:"0 102%",rotate:"2deg"}, {translate:"0 -3%",offset:.78},{}],465,smooth);
+      play(q(".stub"),[{}, {transform:"perspective(400px) rotateY(-65deg) rotateZ(5deg)",offset:.35},
+        {transform:"perspective(400px) rotateY(10deg)",offset:.76},{}],600,smooth);
+      play(q(".passScreen"),[{clipPath:"inset(0 0 100% 0)"},{clipPath:"inset(0)"}],390,slide);
     } else {
       play(q(".case,.tapeBody"), [
         {transform:"none"},{transform:"perspective(750px) rotateX(10deg) translateY(-6%)",offset:.32},
@@ -126,7 +162,7 @@ const WidgetMotion = (() => {
     {translate:"-12% 0",scale:".82 1"},
     {translate:"3% 9%",rotate:"7deg",scale:".82"},
     {rotate:"-22deg",scale:".44"},
-    {scale:"1 .26",filter:"blur(6px)"},
+    {translate:"0 10%",rotate:"-5deg",scale:".87"},
     {transform:"perspective(780px) rotateX(29deg) translateY(-10%)",scale:".91"}
   ];
   function shape(root,k,opening = true) {
@@ -136,7 +172,7 @@ const WidgetMotion = (() => {
   }
 
   function transport(root,k,playing) {
-    const parts = [".record,.lpCircles", ".vcover,.photoFace", ".radial", ".ribbon,.lightWave", ".case,.tapeBody"];
+    const parts = [".record,.lpCircles", ".vcover,.photoFace", ".radial", ".stub", ".case,.tapeBody"];
     const rest = [
       {translate:"-22% 0",rotate:"-14deg"},
       {rotate:"-3deg",scale:".95",translate:"0 2%"},
@@ -160,7 +196,23 @@ const WidgetMotion = (() => {
     {clipPath:"inset(0 100% 0 0)"},
     {transform:"perspective(680px) rotateX(-45deg) translateY(28%)"}
   ];
+  function posterOrder(box,old) {
+    // Roll the print around its left edge. Keep the video in its original face.
+    if (old) {
+      old.classList.add("retired");
+      discard(old,play(old,[{}, {transform:"translate(-21%,3%) rotate(-9deg) rotateY(-72deg)",opacity:0}],300,slide));
+    }
+    play(box,[
+      {transform:"translate(21%,-4%) rotate(9deg) rotateY(86deg)",opacity:0},
+      {transform:"translate(10%,0) rotate(4deg) rotateY(48deg)",opacity:1,offset:.34},
+      {transform:"translate(-1%,0) rotate(-1deg) rotateY(-5deg)",offset:.82},
+      {transform:"none"}
+    ],490,"cubic-bezier(.31,.28,.18,1)",old?65:0);
+    play(box.querySelector("span"),[{translate:"0 5%",opacity:.1},{}],260,smooth,120);
+  }
+
   function order(box,k,old) {
+    if (k===1) return posterOrder(box,old);
     if (!old) {
       play(box, [{opacity:0,...incoming[k]},{opacity:1,...(k===3 ? {clipPath:"inset(0)"} : {})}], 350, spring);
     } else {
@@ -182,7 +234,6 @@ const WidgetMotion = (() => {
       {scale:".14",rotate:"-55deg"},{scale:".6 1",opacity:0},{rotate:"x 85deg"}
     ][k];
     play(box.querySelector("img"),[spinIn,{}],440,spring,old?45:0);
-    if (k===3) sweep(box);
   }
 
   function result(box,k,rejected) {
@@ -204,11 +255,11 @@ const WidgetMotion = (() => {
     play(box.querySelector("img"),[pose,{}],410,spring);
     play(box.querySelector("span"),[{...incoming[k],opacity:.22},{opacity:1,...(k===3 ? {clipPath:"inset(0)"} : {})}],310,smooth);
     play(box.querySelector("svg"), [{scale:".1",rotate:(rejected ? 30 : -35)+"deg"},{scale:"1",rotate:"0deg"}],330,spring,75);
-    if (k===3) sweep(box,rejected);
   }
 
   function leave(box,k) {
-    const out = play(box,[{opacity:1,...(k===3 ? {clipPath:"inset(0)"} : {})},{...incoming[k],opacity:0}],205,slide);
+    const out = k===1 ? play(box,[{}, {transform:"translate(10%,-2%) rotate(6deg) rotateY(82deg)",opacity:0}],290,slide)
+      : play(box,[{opacity:1,...(k===3 ? {clipPath:"inset(0)"} : {})},{...incoming[k],opacity:0}],205,slide);
     out?.effect.updateTiming({fill:"both"});
   }
 
@@ -236,6 +287,9 @@ const WidgetMotion = (() => {
     content.textContent = text;
     mask.append(content);
     el.replaceChildren(mask);
+    requestAnimationFrame(() => {
+      if (mask.clientWidth && mask.scrollWidth > mask.clientWidth+1) mask.classList.add("overflow");
+    });
   }
-  return {before,track,shape,transport,order,result,leave,clear,line,marquee};
+  return {before,track,arrival,swap,shape,transport,order,result,leave,clear,line,marquee};
 })();

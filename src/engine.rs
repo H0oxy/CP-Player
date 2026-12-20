@@ -1342,6 +1342,10 @@ impl Engine {
         })
     }
 
+    fn is_cover_url(url: &str) -> bool {
+        url.starts_with("https://") || url.starts_with("http://")
+    }
+
     // Warm art in the separate OBS browser without sending titles, order data or playback URLs.
     fn cover_preload(&self) -> Vec<&str> {
         let immediate = self.immediate();
@@ -1362,15 +1366,52 @@ impl Engine {
                     ready
                 }
             })
-            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .filter(|url| Self::is_cover_url(url))
             .take(self.prefetch_count())
             .collect()
     }
 
+    // Preload jobs are deduplicated and can be cancelled or reordered. Keep
+    // both actual queue positions even when one has no artwork yet.
+    fn poster_cards(&self) -> Vec<Value> {
+        let card = |meta: &Value, request: bool| {
+            let mut url = string(meta, "thumbnail");
+            if url.is_empty()
+                && let Some(track) = self
+                    .upcoming
+                    .iter()
+                    .find(|job| job.item.url() == string(meta, "url"))
+                    .and_then(|job| job.item.track())
+            {
+                url = string(&track.meta, "thumbnail");
+            }
+            if !Self::is_cover_url(url) {
+                url = "";
+            }
+            json!({"thumbnail":url,"request":request})
+        };
+        let first = self.immediate();
+        first
+            .into_iter()
+            .chain(
+                self.orders
+                    .iter()
+                    .filter(|e| first.is_none_or(|f| f.id != e.id)),
+            )
+            .map(|e| card(&e.meta, e.is_request()))
+            .chain(self.lib.upcoming().map(|meta| card(meta, false)))
+            .take(2)
+            .collect()
+    }
+
     pub fn widget_snapshot(&self) -> Value {
-        json!({"cover_preload":self.cover_preload(),"instance":self.instance,"now":self.now(false),"paused":self.paused,
+        let mut state = json!({"cover_preload":self.cover_preload(),"instance":self.instance,"now":self.now(false),"paused":self.paused,
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
-            "widget":self.s["widget_mode"],"widget_theme":self.s["widget_theme"],"expand":self.s["widget_expand"]})
+            "widget":self.s["widget_mode"],"widget_theme":self.s["widget_theme"],"expand":self.s["widget_expand"]});
+        if self.s["widget_theme"] == "poster" {
+            state["poster_cards"] = json!(self.poster_cards());
+        }
+        state
     }
 
     pub fn snapshot(&self) -> Value {
@@ -1397,6 +1438,7 @@ impl Engine {
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
             "queue":queue,"next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
             "upcoming":upcoming, "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
+            "poster_cards":self.poster_cards(),
             "pending":self.pending_view(),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],

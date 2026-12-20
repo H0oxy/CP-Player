@@ -1,7 +1,15 @@
 // The viewer and dock preview mount one design each. Gallery samples are created on first use.
 // All template strings are static. Titles and requester names enter via textContent.
 const WidgetThemes = (() => {
-  const names = ["vinyl", "poster", "orbit", "spectrum", "cassette"];
+  const names = ["vinyl", "poster", "orbit", "ticket", "cassette"];
+  const ticket = `<div class="pass">
+    <div class="ticketPrint"><img data-cover alt="">
+      <div class="pText"><div class="title"></div><div class="artist"></div></div>
+      <div class="eq" data-bars="6"></div><div class="track"><i></i></div>
+    </div>
+    <div class="stub"><svg viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M13 0h6l-1 10 7-8 5 5-8 7 10-1v6l-10-1 8 7-5 5-7-8 1 10h-6l1-10-7 8-5-5 8-7-10 1v-6l10 1-8-7 5-5 7 8Z"/>
+    </svg><span data-counter>0:00</span></div></div>`;
   const expanded = [
     `<div class="w vinyl compact">
      <div class="vbase"><div class="texture"></div></div>
@@ -17,12 +25,12 @@ const WidgetThemes = (() => {
      <div class="notice"></div>
    </div>`,
     `<div class="w poster">
-    <img class="stack far" data-cover alt=""><img class="stack near" data-cover alt="">
+    <img class="stack far" data-upcoming="1" hidden alt=""><img class="stack near" data-upcoming="0" hidden alt="">
     <div class="vcover">
       <img class="artwork" data-cover alt="">
       <div class="shade"></div>
       <div class="sticker" data-counter>0:00</div>
-      <div class="caption"><div class="title"></div><div class="artist"></div><div class="eq" data-bars="34"></div></div>
+      <div class="caption"><div class="title"></div><div class="artist"></div><div class="eq" data-bars="41"></div></div>
     </div>
     <div class="notice"></div>
    </div>`,
@@ -36,17 +44,7 @@ const WidgetThemes = (() => {
     <div class="orbitText"><div class="title"></div><div class="artist"></div></div>
     <div class="notice"></div>
    </div>`,
-    `<div class="w spectrum">
-    <div class="liquid">
-     <canvas class="ribbon" width="960" height="250" aria-hidden="true"></canvas>
-     <div class="specBody">
-       <div class="specArt"><img data-cover alt=""></div>
-       <div class="specText"><div class="title"></div><div class="artist"></div></div>
-       <span class="stamp" data-counter>0:00</span>
-     </div>
-     <div class="notice"></div>
-    </div>
-   </div>`,
+    `<div class="w ticket">${ticket}<div class="notice"></div></div>`,
     `<div class="w cassette">
     <div class="case">
      <i class="screw"></i><i class="screw"></i><i class="screw"></i><i class="screw"></i>
@@ -76,12 +74,11 @@ const WidgetThemes = (() => {
   const bolts='<i class="screw"></i>'.repeat(4)
   const faces = [
    '<div class="lpScreen">'+movie+time+'</div><div class="lpBar"><div class="lpDisk"><div class="lpCircles"></div>'+cover+'</div>'+titles+bars+seek+'</div>',
-   '<div class="photoPile"><img data-cover alt=""><img data-cover alt=""></div>'+
-   '<div class="photoFace">'+movie+'<div class="photoBottom">'+cover+titles+time+'<div class="eq" data-bars="32"></div></div></div>',
+   '<div class="photoPile"><img data-upcoming="1" hidden alt=""><img data-upcoming="0" hidden alt=""></div>'+
+   '<div class="photoFace">'+movie+'<div class="photoBottom">'+cover+titles+time+'<div class="eq" data-bars="47"></div></div></div>',
    '<div class="halo"><div class="aura"></div><div class="radial" data-bars="54"></div>'+
    '<div class="planetMovie">'+cover+movie+'</div>'+ring+'<div class="planet"></div>'+time+'</div>'+titles,
-   '<div class="prism">'+movie+'<div class="mist"></div><div class="prismText">'+cover+titles+time+'</div>'+
-   '<canvas class="lightWave" width="960" height="250" aria-hidden="true"></canvas></div>',
+   '<div class="passScreen">'+movie+'</div>'+ticket,
    '<div class="tapeBody">'+bolts+'<div class="oldScreen">'+movie+'</div><div class="tapeLabel">'+cover+titles+bars+
    '<div class="tapeStripe"><div class="tapeDeck"><i></i>'+time+'<i></i></div></div></div><div class="bridge"><i></i><i></i></div></div>'
   ];
@@ -91,6 +88,7 @@ const WidgetThemes = (() => {
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   function meter(el) {
     const n = Number(el.dataset.bars), radial = n === 54;
+    const poster = n > 6 && !radial;
     const bars = Array.from({length:n}, (_, i) => {
       const bar = document.createElement("i");
       if (radial) {
@@ -102,13 +100,32 @@ const WidgetThemes = (() => {
       el.append(bar);
       return bar;
     });
-    return {bars, radial};
+    // Give each peak a different frequency and soft shoulders. The lobes
+    // stay in place, while their heights and highlights come from live audio.
+    const lobes = poster && bars.map((_,i) => {
+      const x = i/(n-1);
+      const envelope = .36 + .64*Math.sin(Math.PI*x);
+      const u = x*10;
+      return {
+        band:[5,1,3,0,2,4,3,1,5,0,4][Math.round(u)],
+        weight:envelope*(.27+.73*Math.cos(Math.PI*u)**2)
+      };
+    });
+    return {bars, radial, lobes};
   }
 
   // Interpolate the six values already smoothed by the audio analyzer.
   function drawMeter(group, levels, radius) {
     if (!group) return;
-    const {bars, radial} = group;
+    const {bars, radial, lobes} = group;
+    if (lobes) {
+      bars.forEach((bar,i) => {
+        const {band,weight} = lobes[i];
+        const value = levels[band]*weight;
+        bar.style.height = (8+91*value).toFixed(1)+"%";
+      });
+      return;
+    }
     bars.forEach((bar, i) => {
       const x = radial ? Math.abs(2*i/bars.length - 1) : i/(bars.length-1);
       const p = x * (levels.length-1), a = Math.floor(p);
@@ -116,33 +133,6 @@ const WidgetThemes = (() => {
       bar.style.setProperty("--shine", v > 0 ? MusicMeter.shine(v) : "");
       bar.style.transform = (radial ? "translateY(-"+radius+"px) " : "") + "scaleY(" + (.1 + .875*v).toFixed(3) + ")";
     });
-  }
-
-  function ribbon(canvas, levels, t, tone) {
-    const ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
-    ctx.clearRect(0,0,w,h);
-    const gradient = ctx.createLinearGradient(0,0,w,0);
-    gradient.addColorStop(0,"#52d4ff");
-    gradient.addColorStop(.28,"#81f1ff");
-    gradient.addColorStop(.72,tone);
-    gradient.addColorStop(1,"#ff778b");
-    ctx.strokeStyle = gradient;
-    ctx.lineWidth = 1.65;
-    ctx.globalCompositeOperation = "lighter";
-    const crest = Math.max(...levels);
-    for (let j=0; j<16; j++) {
-      const a=j/15, f=a*1.7;
-      ctx.beginPath();
-      for (let px=0; px<=w; px+=5) {
-        const x=px/w, k=x*5, i=Math.floor(k);
-        const amplitude=levels[i]+((levels[i+1] ?? levels[i])-levels[i])*(k-i);
-        const wave=.6*Math.sin(x*14+t*2.7+f)+.37*Math.cos(x*28-t*2.4-f*1.3)+.21*Math.sin(x*6+t*3.1+f*2);
-        const y=h*.61+Math.sin(Math.PI*x)*amplitude*(wave*108+(a-.5)*Math.cos(t*2-x*11)*96);
-        ctx.lineTo(px,y);
-      }
-      ctx.globalAlpha = j===6 || j===13 ? .84+.16*crest : .30+.12*crest*crest;
-      ctx.stroke();
-    }
   }
 
   function mount(host, video) {
@@ -158,7 +148,6 @@ const WidgetThemes = (() => {
     let k = -1, root, full, card, notice, parent, artwork, fullMeter, cardMeter;
     let mode = "hidden", playing = false, current, orderId, status, fx = true;
     let hideTimer, scrollAt = 0, lastTime = 0, lastDuration = 0;
-    let tone = "#d2a4ff";
     const silence = [0,0,0,0,0,0];
     let levels = silence, nextFrame = 0, previous = 0, spin = 0, left = 0, right = 0;
     const set = (key,value) => frame.style.setProperty(key,value);
@@ -166,7 +155,7 @@ const WidgetThemes = (() => {
 
     function resize() {
       if (!root || frame.hidden || !host.clientWidth) return;
-      const poster = k === 1 && (root === full || mode !== "notice");
+      const poster = k === 1;
       const margin = video ? 20 : 10;
       const scale = Math.min(1, (host.clientWidth-margin)/(root.offsetWidth+(poster?40:0)),
         (host.clientHeight-margin)/(root.offsetHeight+(poster?39:k===2?28:0)));
@@ -195,6 +184,7 @@ const WidgetThemes = (() => {
       frame.classList.toggle("orbital", k === 2);
       lights(0,0);
       lastTime = lastDuration = 0;
+      pendingCards = [];
       current = root = orderId = artwork = null;
       full = card = notice = parent = fullMeter = cardMeter = null;
       mode = "hidden";
@@ -210,11 +200,9 @@ const WidgetThemes = (() => {
         full.hidden = card.hidden = true;
         notice = full.querySelector(".notice");
         parent = notice.parentNode;
-        if (k !== 3) {
-          const large = full.querySelector("[data-bars]");
-          if (large) fullMeter = meter(large);
-          cardMeter = meter(card.querySelector("[data-bars]"));
-        }
+        const large = full.querySelector("[data-bars]");
+        if (large) fullMeter = meter(large);
+        cardMeter = meter(card.querySelector("[data-bars]"));
         if (video) {
           video.classList.add("movie");
           card.querySelector(".movie").replaceWith(video);
@@ -227,8 +215,42 @@ const WidgetThemes = (() => {
       return k >= 0;
     }
 
-    function art(src) {
-      if (k < 0 || artwork === src) return;
+    // The two slots describe playback order, independent of fetch completion.
+    // Keep an already decoded card until its replacement can actually be drawn.
+    let pendingCards = [];
+    function posterCards(cards) {
+      if (k !== 1 || !cards) return;
+      for (let i=0;i<2;i++) {
+        const src = cards[i]?.thumbnail || "";
+        const request = !!cards[i]?.request;
+        const old = pendingCards[i];
+        if (old?.src === src && old.request === request) continue;
+        const slot = pendingCards[i] = {src,request};
+        const apply = url => {
+          if (pendingCards[i] !== slot) return;
+          const images = frame.querySelectorAll('[data-upcoming="'+i+'"]');
+          for (const img of images) {
+            if (!i && request && url && !img.hidden && img.getAttribute("src")!==url &&
+                img.complete && img.naturalWidth && img.offsetWidth && fx) WidgetMotion.swap(img);
+            img.hidden = !url;
+            if (url) img.src = url;
+            else img.removeAttribute("src");
+          }
+        };
+        if (!src) { apply(""); continue; }
+        const entry = Artwork.get(src);
+        const ready = () => apply(entry.image?.naturalWidth ? entry.url : "");
+        if (entry.image?.naturalWidth) ready();
+        else entry.done.then(() => {
+          if (pendingCards[i] !== slot) return;
+          if (!entry.image || entry.image.complete) ready();
+          else entry.image.decode().then(ready,()=>apply(""));
+        });
+      }
+    }
+
+    function art(src, eid) {
+      if (k < 0 || artwork === src || (eid != null && current?.eid !== eid)) return;
       artwork = src;
       const url = src || fallback;
       for (const img of frame.querySelectorAll("[data-cover]")) {
@@ -241,7 +263,8 @@ const WidgetThemes = (() => {
     function updateText(n) {
       for (const layer of [full,card]) {
         const title = layer.querySelector(".title"), artist = layer.querySelector(".artist");
-        const subtitle = [n.artist,n.kind==="order" && n.user ? "заказал "+n.user : n.playlist].filter(Boolean).join(" · ");
+        const subtitle = (n.kind==="order" && n.user ? ["заказал "+n.user,n.artist] : [n.artist,n.playlist])
+          .filter(Boolean).join(" · ");
         title.toggleAttribute("data-long",n.title?.length > 17);
         artist.toggleAttribute("data-long",subtitle.length > 22);
         WidgetMotion.line(title,n.title || "Без названия");
@@ -274,20 +297,16 @@ const WidgetThemes = (() => {
       }
     }
 
-    function tint(color) { tone = color; }
+    function tint(color) { set("--tone",color); }
     function lights(l,r) {
-      set("--left",l.toFixed(3));
-      set("--right",r.toFixed(3));
+      set("--left",MusicMeter.glow(l).toFixed(3));
+      set("--right",MusicMeter.glow(r).toFixed(3));
     }
     function sound(values=silence) {
       levels = values;
       if (!root || frame.hidden) return;
       if (mode === "notice") return;
       drawMeter(root===card ? cardMeter : fullMeter,levels,root===full ? 73 : mini() ? 32 : 144);
-      if (k===3) {
-        const canvas = root.querySelector("canvas");
-        ribbon(canvas,levels,performance.now()/1000,tone);
-      }
     }
 
     function rotate(now) {
@@ -317,7 +336,8 @@ const WidgetThemes = (() => {
       orderId = data.id;
       const old = notice.lastElementChild;
       while (notice.childElementCount > 1) notice.firstElementChild.remove();
-      const box = same && old ? old : document.createElement("div");
+      const reuse = same && old && k!==1;
+      const box = reuse ? old : document.createElement("div");
       box.className = "toastCard";
       if (box !== old) {
         box.innerHTML = '<img alt=""><span><small></small><strong></strong></span><svg viewBox="0 0 24 24"><path/></svg>';
@@ -325,22 +345,28 @@ const WidgetThemes = (() => {
       }
       const denied = data.status === "rejected", waiting = data.status === "received";
       box.dataset.state = waiting ? "checking" : data.status;
-      box.querySelector("small").textContent = data.label;
+      if (k===1) {
+        box.querySelector("small").textContent = data.heading;
+        const by = document.createElement("em");
+        by.textContent = data.credit;
+        box.querySelector("span").append(by);
+      } else box.querySelector("small").textContent = data.label;
       box.querySelector("strong").textContent = data.title;
       const img = box.querySelector("img");
       img.onerror = () => { img.onerror = null; img.src = fallback; };
       img.src = data.image || fallback;
       box.querySelector("path").setAttribute("d",denied?"M5 5l14 14M19 5 5 19":waiting?"M4 12h16M12 4v16":"m4 12 5 5 11-11");
-      if (fx && same) WidgetMotion.result(box,k,denied);
+      if (fx && reuse) WidgetMotion.result(box,k,denied);
       else if (fx) WidgetMotion.order(box,k,old);
-      else if (!same) old?.remove();
+      else if (!reuse) old?.remove();
+      if (fx && k!==1 && data.status==="accepted") WidgetMotion.arrival(root,k,box);
     }
 
     function leaveNotice() {
       if (fx && mode==="notice" && notice?.lastElementChild) WidgetMotion.leave(notice.lastElementChild,k);
     }
 
-    function render(state, n, running, data, animate) {
+    function render(state, n, running, data, animate, cards) {
       if (k < 0) return;
       const changed = fx !== (animate && !calm.matches);
       fx = animate && !calm.matches;
@@ -361,19 +387,24 @@ const WidgetThemes = (() => {
         return;
       }
       clearTimeout(hideTimer);
+      const returning = mode==="notice";
       const reshape = state!==mode;
       const wasPlaying = playing;
       playing = running;
       if (reshape) {
         WidgetMotion.clear(frame);
         frame.hidden = false;
-        const showFull = state==="expanded" || (state==="notice" && mode==="expanded" && !!n);
+        const posterNotice = k===1 && state==="notice";
+        const showFull = state==="expanded" || (state==="notice" && mode==="expanded")
+          || (posterNotice && mode==="hidden");
         full.hidden = !showFull;
         card.hidden = !!showFull;
         root = showFull ? full : card;
         frame.classList.toggle("has-request",state==="notice");
-        card.classList.toggle("miniCard", state==="compact");
-        card.classList.toggle("clipCard", state==="clip");
+        if (!posterNotice) {
+          card.classList.toggle("miniCard", state==="compact");
+          card.classList.toggle("clipCard", state==="clip");
+        }
         (showFull ? parent : card).append(notice);
         if (state!=="notice" || mode==="hidden") {
           orderId = null;
@@ -382,22 +413,27 @@ const WidgetThemes = (() => {
         mode = state;
         scrollAt = performance.now()+1500;
         resize();
-        if (fx) WidgetMotion.shape(root,k);
+        if (fx && !posterNotice && !(k===1 && returning)) WidgetMotion.shape(root,k);
       }
       if (state==="notice") {
         lights(0,0);
         if (data) order(data);
+        if (n?.eid === current?.eid) posterCards(cards);
         return;
       }
 
       const newTrack = n && current && n.eid !== current.eid;
       if (n && (!current || newTrack || n.title !== current.title || n.artist !== current.artist ||
           n.kind !== current.kind || n.user !== current.user || n.playlist !== current.playlist)) {
-        if (fx && newTrack && !reshape) WidgetMotion.before(root,k);
+        const top = k===1 && root.querySelector('[data-upcoming="0"]');
+        const swap = top && !top.hidden && top.naturalWidth && n.kind==="order" && n.thumbnail &&
+          Artwork.get(n.thumbnail).image?.naturalWidth;
+        if (fx && newTrack && (!reshape || returning)) WidgetMotion.before(root,k,1,swap);
         updateText(n);
-        if (fx && newTrack) WidgetMotion.track(root,k);
+        if (fx && newTrack) WidgetMotion.track(root,k,1,swap);
         current = n;
       }
+      posterCards(cards);
       if (fx && playing !== wasPlaying && !newTrack) WidgetMotion.transport(root,k,playing);
       if (reshape || newTrack || playing !== wasPlaying || changed) {
         if (newTrack || !lastDuration) progress(n?.elapsed || 0,n?.duration || 0);
@@ -406,7 +442,7 @@ const WidgetThemes = (() => {
         if (!nextFrame) rotate(performance.now());
       }
     }
-    return {select,render,art,progress,sound,lights,tint,leaveNotice};
+    return {select,render,art,progress,sound,lights,tint,leaveNotice, leaveTime:()=>k===1 ? 290 : 205};
   }
   return {mount};
 })();

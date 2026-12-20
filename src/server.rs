@@ -1707,7 +1707,7 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
-        let prefs = json!({"cover_transition":false,"music_glow":true,"prefetch_count":4,"widget_theme":"spectrum"});
+        let prefs = json!({"cover_transition":false,"music_glow":true,"prefetch_count":4,"widget_theme":"ticket"});
         assert_eq!(
             json_response(&router, post_request("/api/settings", prefs.clone())).await["ok"],
             true
@@ -1724,7 +1724,7 @@ mod tests {
         for state in [e.snapshot(), e.widget_snapshot()] {
             assert_eq!(state["cover_transition"], false);
             assert_eq!(state["music_glow"], true);
-            assert_eq!(state["widget_theme"], "spectrum");
+            assert_eq!(state["widget_theme"], "ticket");
             assert_eq!(state["widget"], "auto");
         }
     }

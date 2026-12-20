@@ -23,13 +23,13 @@ Start CP Player, then add these items in OBS. The addresses below use the defaul
 | Custom Browser Dock | `http://127.0.0.1:8735/panel` | Control playback, playlists and settings |
 | Browser Source | `http://127.0.0.1:8735/widget` | Show the viewer widget at **500 × 440** |
 
-<p align="center"><img src="docs/images/widget.gif" width="616" alt="The artwork opens, folds into a compact bar and opens again as six bars follow the music"></p>
+<p align="center"><img src="docs/images/widget.gif" width="522" alt="The Island widget changes tracks and displays a viewer request"></p>
 
-In **Сейчас → Виджет OBS**, use the four-square button to preview all six designs. Hover to enlarge a tile and click to apply it. The same source URL works for every design. The backgrounds in the animations are for demonstration. The widget is transparent in OBS.
+In **Сейчас → Виджет OBS**, use the four-square button to preview all six designs. Hover to enlarge a tile and click to apply it. The same source URL works for every design. The backgrounds in the animations are for demonstration. The widget is transparent in OBS. [Poster](docs/images/poster.gif) shows the next two covers behind the playing track and flips a new card forward for each request.
 
 | Playback dock | Theme gallery | Settings |
 | :---: | :---: | :---: |
-| [![Playback and viewer requests](docs/images/dock.png)](docs/images/dock.png) | ![Opening the gallery, tilting the Vinyl and Orbit tiles and applying Orbit](docs/images/gallery.gif) | ![Sound settings and optional effects](docs/images/settings.png) |
+| [![Playback and viewer requests](docs/images/dock.png)](docs/images/dock.png) | ![Previewing the six widget designs in the gallery](docs/images/gallery.gif) | ![Sound settings and optional effects](docs/images/settings.png) |
 
 | Mode | On stream |
 | --- | --- |
@@ -90,7 +90,7 @@ If the channel has no points, use **Тестовый заказ**. It plays a re
 | Пользовательская док-панель браузера | `http://127.0.0.1:8735/panel` | [Очередь и громкость](docs/images/dock.png), [плейлисты](docs/images/playlists.png) и [настройки](docs/images/settings.png) |
 | Источник «Браузер», 500 × 440 | `http://127.0.0.1:8735/widget` | [Виджет на прозрачном фоне](docs/images/widget.gif) и [уведомления о заказах](docs/images/request.gif) |
 
-В блоке «Виджет OBS» нажмите кнопку с четырьмя квадратами. В [галерее](docs/images/gallery.gif) доступны «Островок», «Винил», «Постер», «Орбита», «Спектр» и «Кассета». Наведите мышь на плитку, чтобы рассмотреть оформление. Нажмите, чтобы применить его без смены адреса в OBS.
+В блоке «Виджет OBS» нажмите кнопку с четырьмя квадратами. В [галерее](docs/images/gallery.gif) доступны «Островок», «Винил», «Постер», «Орбита», «Билет» и «Кассета». Наведите мышь на плитку, чтобы рассмотреть оформление. Нажмите, чтобы применить его без смены адреса в OBS. У [«Постера»](docs/images/poster.gif) за текущей карточкой видны обложки двух следующих треков. При заказе вперёд перелистывается карточка с названием песни и ником зрителя.
 
 **«Авто»** сначала показывает обложку. Если в видео есть движение, включается клип без звука. Иначе карточка сворачивается по таймеру «До „Мини“». После восьми секунд неподвижного изображения плеер закрывает видеопоток. Анимированная обложка иногда выглядит как клип. Для длинной статичной заставки можно включить «Клип» вручную.
 

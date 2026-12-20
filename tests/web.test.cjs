@@ -470,6 +470,8 @@ test("widget themes follow live state, accepted metadata and the existing audio 
   assert.ok(!JSON.stringify(renders.at(-1)[3]).includes("secret"));
   run('receive({seq:2,id:2,user:"alex",status:"accepted",title:"Accepted",thumbnail:"ok.jpg"})');
   assert.equal(renders.at(-1)[3].title,"Accepted");
+  assert.equal(renders.at(-1)[3].heading,"Добавлен трек");
+  assert.equal(renders.at(-1)[3].credit,"заказал alex");
   state.widget_theme = "island";
   await tick();
   assert.equal(get("island").hidden,false);
@@ -1291,9 +1293,10 @@ test("a kick and a treble attack move opposite highlights over steady loud audio
   sample(-19,-19);
   assert.ok(x("--rx")<r-.5);
   for(let i=0;i<8;i++)sample(-19,-29);
-  assert.ok(+halo.opacity > dim+.004 && +halo.opacity < dim+.015);
+  assert.ok(dim>.38 && dim<.5);
+  assert.ok(+halo.opacity > dim+.014 && +halo.opacity < dim+.032);
   for(let i=0;i<90;i++)sample(-19,-29);
-  assert.ok(Math.abs(+halo.opacity-dim)<.003);
+  assert.ok(Math.abs(+halo.opacity-dim)<.007);
 });
 
 test("the dock marks a delayed selection without hiding or replacing the playing song", async () => {
@@ -1388,7 +1391,7 @@ test("the dock gallery previews the same six designs without saving on hover or 
     ([,value,textContent])=>({value,textContent}));
   get("designs").onclick();
   assert.equal(gallery.children.length,6);
-  assert.deepEqual(mounted,["vinyl","poster","orbit","spectrum","cassette"]);
+  assert.deepEqual(mounted,["vinyl","poster","orbit","ticket","cassette"]);
   const orbit=gallery.children[3];
   assert.equal(orbit["aria-label"],"Орбита");
   assert.equal(gallery.firstChild["aria-pressed"],"true");
@@ -1483,7 +1486,7 @@ test("Auto ignores noise, a logo, a flash and an isolated cut, then closes the s
   assert.equal(get("island").dataset.state,"clip");
 });
 
-test("Auto shows confirmed motion, rechecks on seek and handles stalls, orders and missing video", async () => {
+test("Auto keeps confirmed motion during seeks and handles stalls, orders and missing video", async () => {
   let ms=0;
   const state={instance:1,widget:"auto",expand:1,
     now:{eid:1,session:1,clip:true,playing:true,elapsed:0,title:"A"}};
@@ -1506,16 +1509,37 @@ test("Auto shows confirmed motion, rechecks on seek and handles stalls, orders a
   assert.equal(form(),"notice");
   run("clearNotices();render()");
   assert.equal(form(),"clip");
+  // A seek may include a non-playing snapshot, or skip straight to a new session.
+  state.now.playing=false;
+  await tick();
+  assert.equal(form(),"clip");
+  state.now.playing=true;
+  state.now.session++;
+  state.now.elapsed=28;
+  await tick();
+  assert.equal(form(),"clip");
+  assert.match(video.src,/t=28/);
+  state.now.session++;
+  state.now.elapsed=31;
+  await tick();
+  assert.equal(form(),"clip");
+  assert.match(video.src,/t=31/);
+  state.paused=true;
   state.now.playing=false;
   await tick();
   assert.equal(form(),"compact");
   assert.ok(!video.src);
+  state.paused=false;
   state.now.playing=true;
   state.now.session++;
   state.now.elapsed=42;
   await tick();
   assert.match(video.src,/t=42/);
-  assert.equal(form(),"compact");
+  assert.equal(form(),"clip");
+  state.now.eid++;
+  state.now.session++;
+  await tick();
+  assert.equal(form(),"expanded");
   video.readyState=0;
   ms+=8100;
   run("progress()");
@@ -1594,4 +1618,47 @@ test("island keeps requesters separate from long artist names in playback and no
   state.now.artist="";
   await tick();
   assert.deepEqual(credit("sub"),["заказал",user]);
+});
+
+test("poster receives both cover slots even on queue-only updates during a notice",async()=>{
+  const state={instance:1,widget_theme:"poster",widget:"cover",poster_cards:[
+    {thumbnail:"one.jpg",request:false},{thumbnail:"two.jpg",request:false}],
+    now:{eid:11,session:11,playing:true,title:"Current",duration:20,elapsed:1}};
+  const frames=[];
+  const WidgetThemes={mount(){return {
+    select:()=>true,tint(){},art(){},progress(){},sound(){},
+    render(view,n,playing,notice,fx,cards){frames.push({view,cards});}
+  }}};
+  const {run,tick}=await page("widget",{"/api/state":state},{WidgetThemes});
+  assert.deepEqual(frames.at(-1),{view:"expanded",cards:state.poster_cards});
+  run('receive({seq:1,id:2,user:"alex",status:"accepted",title:"A"})');
+  state.poster_cards=[{thumbnail:"request.jpg",request:true},state.poster_cards[0]];
+  await tick();
+  assert.deepEqual(frames.at(-1),{view:"notice",cards:state.poster_cards});
+  run("clearNotices();render()");
+  assert.deepEqual(frames.at(-1),{view:"expanded",cards:state.poster_cards});
+});
+
+test("island retains the cover through loading and only animates a new song once visible",async()=>{
+  const state={instance:1,widget:"cover",now:{eid:1,playing:true,title:"A",elapsed:1}};
+  const {get,run,tick}=await page("widget",{"/api/state":state});
+  const island=get("island");
+  state.now={eid:2,playing:false,title:"B",elapsed:0};
+  await tick();
+  assert.equal(island.dataset.state,"expanded");
+  run('receive({seq:1,id:2,user:"alex",status:"accepted",title:"B"})');
+  state.now.playing=true;
+  await tick();
+  assert.ok(island.classList.contains("arrival"));
+  assert.ok(!island.classList.contains("turn"));
+  run("clearNotices();render()");
+  assert.ok(island.classList.contains("turn"));
+  island.classList.remove("turn");
+  state.now.session=3;
+  await tick();
+  assert.ok(!island.classList.contains("turn"));
+  state.cover_transition=false;
+  state.now.eid++;
+  await tick();
+  assert.ok(!island.classList.contains("turn"));
 });

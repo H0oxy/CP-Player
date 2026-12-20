@@ -50,9 +50,9 @@ svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-li
 .vbody .artist[data-long]{font-size:14px}
 .poster{width:232px;height:277px;perspective:820px}
 .stack,.vcover{position:absolute;inset:8px 0 0;width:100%;height:269px;border-radius:26px;box-shadow:0 8px 20px #0003}
-.stack{transform-origin:50% 70%;transition:transform .55s var(--spring);filter:brightness(.7)}
-.far{transform:translate(1px,-17px) scale(.93) rotate(-8deg)}
-.near{transform:translate(0,-6px) scale(.99) rotate(5deg)}
+.stack{transform-origin:50% 70%;transition:transform .55s var(--spring);filter:brightness(.86);border:1px solid #ffffff36}
+.far{transform:translate(-13px,-12px) scale(.95) rotate(-8deg)}
+.near{transform:translate(13px,-8px) scale(.98) rotate(7deg)}
 .vcover{overflow:hidden;isolation:isolate;background:#161622;box-shadow:0 15px 25px #0004}
 .vcover .artwork,.shade{position:absolute;inset:0;width:100%;height:100%}
 .vcover .artwork{height:232px;transform-origin:center top;scale:1.02}
@@ -62,20 +62,18 @@ svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-li
 .caption{position:absolute;inset:auto 16px 14px;text-shadow:0 2px 8px #0007}
 .caption .title{font-size:23px}
 .caption .artist{font-size:15px;color:#efeff6da}
-.poster .eq{justify-content:center;height:32px;gap:1.9px;margin-top:10px}
-.poster .eq i{height:31px;width:4px;background:var(--tone)}
-.poster .eq i.faded{background:#ffffff80}
+.poster .eq{height:31px;margin-top:10px}
 .poster .title[data-long]{font-size:18px}.poster .artist[data-long]{font-size:14px}
 .orbit{width:298px;height:263px;display:flex;align-items:center;justify-content:flex-start;flex-direction:column}
 .sphere{height:210px;width:210px;position:relative;flex:none;isolation:isolate}
 /* Keep the light behind the face. The circular meter needs clear dark gaps between rays. */
 .frame:not(.orbital)::before,.frame:not(.orbital)::after,.aura::before,.aura::after{
-  content:"";position:absolute;inset:0 40% 0 -3px;z-index:-1;border-radius:22%;
-  background:linear-gradient(90deg,var(--tone),transparent);opacity:var(--left,0);filter:blur(10px)}
-.frame:not(.orbital)::after,.aura::after{inset:0 -3px 0 40%;transform:scaleX(-1);opacity:var(--right,0)}
+  content:"";position:absolute;inset:-7px 40% -7px -8px;z-index:-1;border-radius:22px;
+  background:radial-gradient(ellipse at 17% 48%,var(--tone) 18%,transparent 84%);opacity:var(--left,0);filter:blur(10px)}
+.frame:not(.orbital)::after,.aura::after{inset:-7px -8px -7px 40%;transform:scaleX(-1);opacity:var(--right,0)}
 .aura{position:absolute;inset:0;border-radius:50%;z-index:-1;background:radial-gradient(circle,#100d23 50%,#100d2399 62%,transparent 71%)}
-.aura::before,.aura::after{border-radius:50%;filter:blur(9px);background:radial-gradient(ellipse at 38% 50%,var(--tone),transparent 72%)}
-.aura::after{background:radial-gradient(ellipse at 38% 50%,var(--cool),transparent 72%)}
+.aura::before,.aura::after{border-radius:50%;filter:blur(9px);background:radial-gradient(ellipse at 32% 50%,var(--tone) 12%,transparent 78%)}
+.aura::after{background:radial-gradient(ellipse at 32% 50%,var(--cool) 12%,transparent 78%)}
 .radial{position:absolute;inset:0;z-index:1;filter:drop-shadow(0 1px 1.5px #08051de0)}
 .radial i{position:absolute;width:4px;height:30px;transform-origin:50% 100%;bottom:calc(50% + 73px);left:calc(50% - 2px)}
 .orbArt{position:absolute;inset:44px;border-radius:50%;overflow:hidden;box-shadow:0 0 0 7px #171523,0 0 0 8.7px #ffffff34,0 1px 16px #0f0b22a8;background:#12121a}
@@ -97,12 +95,6 @@ svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-li
 .toastCard small{display:block;color:var(--tone);font-weight:550;font-size:13px;margin-bottom:2px}
 .toastCard strong{font:610 17px/1.28 var(--display);letter-spacing:-.012em}
 .toastCard svg{color:#9ceac4;width:19px;height:19px}
-.poster .notice{inset:18px 9px auto;min-height:89px;border-radius:19px}
-.poster .toastCard{padding:10px;display:block;background:#151421ea;backdrop-filter:blur(18px)}
-.poster .toastCard img{float:left;width:26px;height:26px;border-radius:6px;margin-right:8px}
-.poster .toastCard small{line-height:26px;margin:0 0 6px;font-size:12px}
-.poster .toastCard strong{font-size:16px;display:-webkit-box;white-space:normal;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
-.poster .toastCard svg{display:none}
 .orbit .notice{inset:auto 0 -12px;min-height:75px}.orbit .toastCard{padding-block:5px;background:#faf9ff;color:#151523}
 .orbit .toastCard small{color:#564275}.orbit .toastCard svg{color:#535276}
 .orbit .toastCard img{border-radius:50%}
@@ -114,12 +106,12 @@ svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-li
 .vinyl.compact .toastCard{background:transparent;box-shadow:none;padding:0 11px 0 12px;gap:12px}
 .vinyl.compact .toastCard small{font-size:14px}
 .vinyl.compact .toastCard svg{display:none}
-.vinyl.compact .toastCard strong,.spectrum .toastCard strong,.cassette .toastCard strong,.orbit .toastCard strong{display:-webkit-box;white-space:normal;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.vinyl.compact .toastCard strong,.ticket .toastCard strong,.cassette .toastCard strong,.orbit .toastCard strong{display:-webkit-box;white-space:normal;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 .has-request .vinyl.compact .vbody{opacity:0}
 .has-request .orbitText{transition:none}
 .sphere{transition:scale .28s var(--ease)}
 .has-request .orbit .sphere{scale:.895}
-.has-request .specBody,.has-request .paper{visibility:hidden}
+.has-request .paper{visibility:hidden}
 
 .cassette{width:384px;height:235px;perspective:980px}
 .case{position:absolute;inset:0;border-radius:17px;background:linear-gradient(145deg,#77747333,#15151a94 55%,#7d7a7914),repeating-linear-gradient(90deg,#34353b 0 1.2px,#26252a 1.6px 3px);box-shadow:inset 0 -3px 4px #000a,inset 0 0 0 2px #b3b0ae75,inset 0 2px 1px 2px #ffffff38,inset 0 0 0 6px #17161d80,0 3px 0 1px #151416,0 8px 17px #100f1863}
@@ -152,24 +144,6 @@ svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-li
 .cassette .toastCard small{color:#9e391f;font-size:14px}
 .cassette .toastCard strong{font-size:17px;line-height:1.15}
 .cassette .toastCard svg{color:#b43e26}
-/* Spectrum */
-.spectrum{width:470px;height:146px}
-.liquid{isolation:isolate;position:absolute;inset:0;overflow:hidden;border-radius:32px;background:linear-gradient(139deg,#ffffff15,#ffffff04 38%,#ffffff18),#141525d9;backdrop-filter:blur(20px) saturate(175%);box-shadow:0 10px 22px #09072140,inset 0 1px 1.5px #fffd,inset 0 0 0 1.3px #ffffff42,inset 0 -7px 17px #ffffff08}
-.liquid:before,.player[data-theme="4"]:before{content:"";position:absolute;inset:1px;z-index:-1;background:radial-gradient(ellipse at 86% 100%,color-mix(in srgb,var(--cool) 38%,transparent),transparent 64%),radial-gradient(ellipse at 15% 15%,color-mix(in srgb,var(--tone) 25%,transparent),transparent 68%)}
-.specBody{position:absolute;inset:16px 21px auto 16px;display:flex;align-items:center;gap:16px}
-.specArt{height:66px;width:66px;flex:none;border-radius:17px;overflow:hidden;position:relative;box-shadow:0 5px 12px #08052050}
-.specArt img{width:100%;height:100%}.specText{min-width:0;flex:1}
-.specText .title{font-size:25px;line-height:1.24}
-.specText .artist{font-weight:500;opacity:.97}
-.stamp{font-size:15px;letter-spacing:-.02em;color:white;font-weight:570;align-self:start;margin-top:8px}
-.ribbon{position:absolute;inset:auto 0 0;width:100%;height:88px;pointer-events:none}
-.spectrum .notice{inset:12px 15px auto;min-height:73px}
-.spectrum .toastCard{background:transparent;box-shadow:none;padding:0;gap:15px}
-.spectrum .toastCard img{width:66px;height:66px;border-radius:16px}
-.spectrum .toastCard strong{font-size:21px}
-.spectrum .toastCard small{font-size:15px}
-
-
 /* Each family keeps its own silhouette in cover, mini and clip views. */
 .player{--glass-edge:inset 0 0 0 1.5px #ffffff42,inset 0 1px 2px #ffffffab;filter:drop-shadow(0 7px 12px #10082255)}
 .player .movie{display:block;width:100%;height:100%;background:#0d0d15 var(--art) center/cover;object-fit:cover}
@@ -187,18 +161,15 @@ svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-li
 .player .toastCard{color:inherit;gap:14px;padding:10px 20px 10px 12px}
 .player .toastCard strong{font-size:18px}
 .player .toastCard img{width:56px;height:56px;border-radius:16px}
-.has-request .player{height:80px!important;width:430px!important;border-radius:40px}
-.has-request .player>:not(.notice){display:none}
-[data-theme="2"] .toastCard{background:#fffcf2;color:#292227;border-radius:14px}
-[data-theme="2"] .toastCard :is(small,svg){color:#8f4060}
+.has-request .player:not([data-theme="2"]){height:80px!important;width:430px!important;border-radius:40px}
+.has-request .player:not([data-theme="2"])>:not(.notice){display:none}
 [data-theme="3"] .toastCard{background:#fffcff;color:#241e37}
 [data-theme="3"] .toastCard :is(small,svg){color:#71439c}
 [data-theme="3"] .toastCard img{border-radius:50%}
-[data-theme="4"] .toastCard{background:linear-gradient(130deg,#364365ed,#262139e8);box-shadow:var(--glass-edge);border-radius:18px}
 [data-theme="5"] .toastCard{background:#fff0d6;color:#241a16;border-radius:11px;border:4px solid #222;border-bottom:8px solid #f47e24}
 [data-theme="5"] .toastCard :is(small,svg){color:#ad381c}
 [data-theme="5"] .toastCard img{border-radius:4px}
-.has-request .player:is([data-theme="2"],[data-theme="4"],[data-theme="5"]) .notice{border-radius:11px}
+.has-request .player:is([data-theme="4"],[data-theme="5"]) .notice{border-radius:11px}
 
 /* Vinyl · the sleeve and spinning disc straddle the screen. */
 [data-theme="1"].miniCard{width:340px;height:58px}
@@ -228,27 +199,51 @@ svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-li
 [data-theme="2"].miniCard{width:252px;height:73px}
 [data-theme="2"].clipCard{width:270px;height:371px}
 .photoPile,.photoPile img,.photoFace{position:absolute;inset:0;width:100%;height:100%;border-radius:21px}
-.photoPile img{transform:rotate(5deg) translate(2px,-4px);filter:brightness(.7);background:#292134}
-.photoPile img:first-child{transform:rotate(-6deg) translate(1px,-10px)}
+.photoPile img{transform:rotate(5deg) translate(10px,-5px);filter:brightness(.84);background:#292134}
+.photoPile img[data-upcoming="1"]{transform:rotate(-6deg) translate(-9px,-8px)}
 .photoFace{overflow:hidden;background:#171421;box-shadow:0 4px 14px #09071855}
 .photoFace .movie{object-fit:cover}
 .photoBottom{position:absolute;inset:auto 0 0;padding:94px 17px 18px;background:linear-gradient(transparent,#0b07148c 26%,#0b0714f5 69%,#0b0714)}
 .photoBottom .pTime{position:absolute;bottom:338px;right:13px;font-size:12px;padding:4px 9px;background:#141124bd;backdrop-filter:blur(16px);border-radius:30px}
-.photoBottom .eq{height:24px;margin-top:14px;justify-content:space-between}
-.photoBottom .eq i{width:5px;border-radius:2px}
-.photoBottom .eq i.faded{background:#fffa}
+.photoBottom .eq{height:32px;margin-top:10px}
 .clipCard .photoBottom .pCover{display:none}
 .miniCard :is(.photoFace,.photoPile img){border-radius:5px}
-.miniCard .photoPile img{transform:rotate(3deg);border:4px solid #efe3cd}
-.miniCard .photoPile img:first-child{transform:rotate(-3deg) translateY(-2px)}
+.miniCard .photoPile img{transform:rotate(4deg) translate(6px,-2px);border:1px solid #efe3cd}
+.miniCard .photoPile img[data-upcoming="1"]{transform:rotate(-4deg) translate(-6px,-3px)}
 .miniCard .photoBottom{position:relative;padding:7px;display:grid;grid-template-columns:58px minmax(0,1fr);grid-template-rows:1fr 10px;column-gap:11px;align-items:center;background:#fffbef;color:#211b22;height:100%}
-.miniCard .photoBottom .eq{color:#362a33;height:10px;margin:0 5px 0 0}
-.miniCard .photoBottom .eq i{width:3px;border-radius:0}
-.miniCard .photoBottom .eq i.faded{background:#c9bfb7}
+.miniCard .photoBottom .eq{height:14px;margin:0 3px 1px 0;--played:#342731;--future:#c6bdb2;--marker:#cf5028}
 .miniCard .photoBottom .pCover{grid-row:span 2;box-shadow:none;border-radius:2px}
 .miniCard .photoBottom .pTime{display:none}
 .miniCard .photoBottom .title{font-size:16px;font-weight:720}
 .miniCard .photoBottom .artist{font-size:12px;font-weight:520}
+
+/* The request is another print in the pile. Keep the playing face underneath. */
+.poster .notice,[data-theme="2"] .notice{inset:8px 0 0;overflow:visible;border-radius:26px;perspective:840px}
+[data-theme="2"] .notice{inset:0;border-radius:21px}
+.poster .toastCard,[data-theme="2"] .toastCard{display:block;position:absolute;inset:0;
+  background:#15141e;box-shadow:0 12px 24px #04051050;isolation:isolate;color:#fff;padding:0;
+  transform-origin:14% 50%;backface-visibility:hidden}
+.poster .toastCard img,[data-theme="2"] .toastCard img{position:absolute;inset:0;width:100%;height:100%;border-radius:0;z-index:-2}
+.poster .toastCard::before,[data-theme="2"] .toastCard::before{content:"";position:absolute;inset:0;z-index:-1;
+  background:linear-gradient(180deg,#0b091542,transparent 30%,#100c1991 58%,#090716fa 100%);
+  box-shadow:inset 0 0 0 1px #ffffff36;border-radius:inherit}
+:is(.poster,[data-theme="2"]) .toastCard span{position:absolute;inset:0;padding:16px;display:flex;flex-direction:column;justify-content:end}
+.frame :is(.poster,[data-theme="2"]) .toastCard strong{font:700 21px/1.16 var(--display);
+  white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere;letter-spacing:-.03em}
+.frame :is(.poster,[data-theme="2"]) .toastCard small{position:absolute;left:13px;top:13px;padding:5px 11px 6px 29px;
+  max-width:calc(100% - 26px);border-radius:20px;background:#fffcf4f2;color:#15121d;font:650 13px/1.2 var(--ui)}
+.frame :is(.poster,[data-theme="2"]) .toastCard svg{position:absolute;left:21px;top:19px;color:#0f674f;width:15px;height:15px;stroke-width:3}
+.toastCard em{margin-top:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 14px/1.3 var(--ui);color:#fffce6}
+.toastCard em:empty{display:none}
+[data-theme="2"].miniCard .notice{border-radius:5px}
+[data-theme="2"].miniCard .toastCard{background:#fffbef;color:#241e27}
+[data-theme="2"].miniCard .toastCard::before{display:none}
+[data-theme="2"].miniCard .toastCard img{inset:7px;width:58px;height:58px;border-radius:2px}
+[data-theme="2"].miniCard .toastCard span{padding:5px 8px 5px 75px;justify-content:center}
+[data-theme="2"].miniCard .toastCard small{position:static;max-width:100%;padding:0 0 1px 15px;color:#705037;background:none;font-size:11px}
+[data-theme="2"].miniCard .toastCard strong{font-size:15px;-webkit-line-clamp:1}
+[data-theme="2"].miniCard .toastCard em{color:#5f4b43;margin-top:1px;font-size:12px}
+[data-theme="2"].miniCard .toastCard svg{left:75px;top:14px;width:12px;height:12px}
 
 /* Orbit · video plays inside the radial spectrum. */
 [data-theme="3"].miniCard{width:306px;height:77px;display:flex;align-items:center;justify-content:center;gap:9px}
@@ -276,24 +271,62 @@ svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-li
 [data-theme="3"].miniCard .artist{padding:4px 10px;border-radius:7px;margin:0 0 0 6px;max-width:214px}
 
 
-/* Spectrum · one panoramic pane with a luminous waveform across the glass. */
-[data-theme="4"].miniCard{width:326px;height:68px}
-[data-theme="4"].clipCard{width:480px;height:270px}
-.prism{clip-path:inset(0 round 26px);position:absolute;inset:0;isolation:isolate;border-radius:26px;overflow:hidden;background:linear-gradient(130deg,#303859be,#171526c4);backdrop-filter:blur(16px) saturate(170%)}
-.prism:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:var(--glass-edge)}
-.mist{position:absolute;inset:0;border-radius:inherit;background:linear-gradient(transparent 44%,#0b0c1a8c 63%,#0d0b1bc9 85%,#211b369c)}
-.prismText{display:flex;align-items:center;gap:12px;position:absolute;inset:auto 21px 42px;text-shadow:0 2px 6px #0006}
-.prismText .pCover{width:51px;height:51px;border-radius:12px;box-shadow:0 0 0 1px #fffa}
-.prismText .pTime{font-weight:550;font-size:15px}
-.prismText .artist{font-size:15px;margin-top:1px}
-.lightWave{position:absolute;bottom:-3px;left:0;width:100%;height:72px}
-.miniCard .prism{border-radius:20px;clip-path:inset(0 round 20px);backdrop-filter:none}
-.miniCard .mist{background:radial-gradient(ellipse at 30% 105%,color-mix(in srgb,var(--tone) 38%, transparent),transparent 82%),radial-gradient(ellipse at 72% 5%,color-mix(in srgb,var(--cool) 30%,transparent),transparent 70%)}
-.miniCard .prismText{inset:10px 15px auto 13px;gap:9px}
-.miniCard .prismText .pCover{width:29px;height:29px;border-radius:9px}
-.miniCard .prismText .artist{display:none}
-.miniCard .prismText .pTime{font-size:12px}
-.miniCard .lightWave{height:46px;bottom:0;border-radius:0 0 20px 20px}
+/* Ticket · a printed pass, punched seam and a detachable time stub. */
+.ticket{width:462px;height:136px}
+[data-theme="4"].miniCard{width:332px;height:64px}
+[data-theme="4"].clipCard{width:464px;height:358px}
+.pass{--stub:82px;position:absolute;inset:0;overflow:hidden;border-radius:15px;
+  color:#201e1c;background:#fff7e6;isolation:isolate;
+  mask:radial-gradient(circle 8px at calc(100% - var(--stub)) 0,transparent 90%,#000),
+       radial-gradient(circle 8px at calc(100% - var(--stub)) 100%,transparent 90%,#000);
+  mask-composite:intersect}
+.pass::before{content:"";position:absolute;inset:0;background:repeating-radial-gradient(ellipse at 30% 140%,#aa69200f 0 1px,transparent 1px 5px)}
+.ticketPrint{position:absolute;inset:0 var(--stub) 0 0;display:grid;align-items:center;
+  grid-template-columns:104px minmax(0,1fr);grid-template-rows:1fr 27px;gap:6px 16px;padding:16px}
+.pass .ticketPrint img{grid-row:span 2;width:100%;height:100%;border-radius:7px;box-shadow:none}
+.pass .title{font:800 25px/1.16 var(--display);letter-spacing:-.043em}
+.pass .title[data-long]{font-size:21px}
+.pass .artist{font-weight:550;font-size:15px;color:#625b50;opacity:1}
+.pass .eq{height:23px;gap:2px;align-self:end;color:#e6491d}
+.pass .eq i{height:100%;width:4px;background:currentColor;border-radius:1px}
+.pass .track{position:absolute;left:174px;right:18px;bottom:24px;margin:0;height:4px;background:#28232027}
+.pass .track i{background:#24221e}
+.stub{position:absolute;inset:0 0 0 auto;width:var(--stub);display:flex;flex-direction:column;
+  align-items:center;justify-content:space-between;padding:15px 10px 16px;
+  border-left:2px dashed #37211688;background:linear-gradient(130deg,#ff8b50,#ff552c);transform-origin:left center}
+.stub svg{width:34px;height:34px;stroke:none;fill:currentColor}
+.stub [data-counter]{font:700 19px/1 Consolas,monospace;letter-spacing:-.04em}
+.stub::after{content:"";width:100%;height:23px;
+  background:repeating-linear-gradient(90deg,currentColor 0 2px,transparent 2px 3px,currentColor 3px 4px,transparent 4px 7px,currentColor 7px 11px,transparent 11px 13px,currentColor 13px 14px,transparent 14px 16px)}
+.ticket .notice{inset:0 82px 0 0}
+.ticket .toastCard,[data-theme="4"] .toastCard{color:#241b18;background:#fff7e6;box-shadow:none;border-radius:10px;padding:15px;gap:16px}
+.ticket .toastCard img,[data-theme="4"] .toastCard img{width:88px;height:88px;border-radius:6px}
+.ticket .toastCard small,[data-theme="4"] .toastCard small{color:#97401d}
+.ticket .toastCard strong{font-size:21px;font-weight:780}
+.ticket .toastCard svg,[data-theme="4"] .toastCard svg{color:#dd461d;padding:4px;border:2px solid;border-radius:50%;width:29px;height:29px}
+[data-theme="4"] .toastCard{padding:9px 16px 9px 10px;border-right:12px solid #ff6938}
+[data-theme="4"] .toastCard img{width:62px;height:62px}
+.has-request .ticketPrint{visibility:hidden}
+.miniCard .pass{--stub:60px;border-radius:10px}
+.miniCard .ticketPrint{padding:7px;grid-template-columns:50px minmax(0,1fr) 25px;grid-template-rows:1fr;gap:10px}
+.miniCard .pass .ticketPrint img{grid-row:auto;border-radius:4px}
+.miniCard .pass .title{font-size:17px}
+.miniCard .pass .artist{font-size:12px}
+.miniCard .pass .eq{align-self:center;gap:1px}
+.miniCard .pass .eq i{width:3px}
+.miniCard .pass .track,.miniCard .stub svg,.miniCard .passScreen{display:none}
+.miniCard .stub{padding:13px 8px}
+.miniCard .stub [data-counter]{font-size:14px}
+.miniCard .stub::after{height:16px}
+.clipCard .pass{inset:auto 0 0;height:105px;border-radius:0 0 15px 15px}
+.clipCard .ticketPrint{grid-template-columns:77px minmax(0,1fr);grid-template-rows:1fr 18px;gap:3px 12px;padding:14px}
+.clipCard .pass .title{font-size:21px}
+.clipCard .pass .eq{height:17px}
+.clipCard .pass .track{left:146px;bottom:20px}
+.clipCard .stub{padding:12px}
+.clipCard .stub svg{width:26px;height:26px}
+.clipCard .stub::after{height:17px}
+.passScreen{position:absolute;inset:0 0 105px;overflow:hidden;border:6px solid #fff7e6;border-radius:16px 16px 0 0;border-bottom:1px dashed #786f5e;background:#17151a}
 
 /* Cassette · two moving hubs, printed label and an inset screen. */
 [data-theme="5"].miniCard{width:222px;height:94px}
@@ -329,34 +362,39 @@ svg {fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-li
 .miniCard .tapeBody .bridge:after,.miniCard .oldScreen,.miniCard .tapeLabel .eq,.miniCard .tapeLabel .pCover{display:none}
 
 
-.leaving{pointer-events:none;z-index:5!important}
+.vcover,.photoFace{z-index:1}
+.leaving{pointer-events:none;z-index:5}
 .w .line{display:block;max-width:100%;overflow:hidden;white-space:nowrap}
 .w .line span{display:inline-block}
-.sweep{pointer-events:none;position:absolute;inset:0 auto 0 0;width:36%;background:linear-gradient(112deg,transparent 11%,#79efff14 30%,#e0faff7a 50%,#ffd1ff22 57%,transparent 86%);z-index:7}
+:host(:not([data-calm])) .w .line.overflow{mask-image:linear-gradient(90deg,#000 calc(100% - 14px),transparent)}
 .toastCard[data-state="rejected"] :is(small,svg){color:#ffa0a0}
-:is(.orbit,.cassette,[data-theme="2"],[data-theme="3"],[data-theme="5"]) .toastCard[data-state="rejected"] :is(small,svg){color:#ac2531}
+:is(.orbit,.cassette,.ticket,[data-theme="2"],[data-theme="3"],[data-theme="4"],[data-theme="5"]) .toastCard[data-state="rejected"] :is(small,svg){color:#ac2531}
 .toastCard[data-state="checking"] svg{color:inherit}
 .toastCard img,.toastCard svg{flex:none}
 .toastCard span{display:block}
-.player[data-theme="4"]:before{border-radius:26px}
-.player.miniCard[data-theme="4"]:before{border-radius:20px}
-.has-request .player[data-theme="4"]:before{display:none}
-
 .lpDisk .pCover {height:100%}
 .eq {gap:3px}
-.photoBottom .eq {gap:0}
+.poster .eq,.photoBottom .eq{position:relative;justify-content:space-between;gap:0;contain:layout;
+  --played:color-mix(in srgb,var(--tone) 55%,white);--future:#edeaf689;--marker:#fff}
+.poster .eq i,.photoBottom .eq i{width:3px;min-height:3px;border-radius:10px;
+  background:var(--played);box-shadow:none;will-change:auto;transition:height 45ms linear}
+.poster .eq .faded,.photoBottom .eq .faded{background:var(--future)}
+.miniCard .photoBottom .eq i{width:2px;min-height:2px}
+.poster .eq::after,.photoBottom .eq::after{content:"";position:absolute;left:var(--progress);top:50%;
+  translate:-50% -50%;width:7px;height:7px;border-radius:50%;background:var(--marker);
+  box-shadow:0 0 0 1px #18101b80,0 0 7px var(--played);transition:left .25s linear}
+.miniCard .photoBottom .eq::after{width:5px;height:5px;box-shadow:0 0 0 1px #fff8}
 .frame .track i {transition:width .25s linear}
 .w .artist:empty {display:none}
-.w .pText,.w .specText {min-width:0}
+.w .pText {min-width:0}
 .grooves,.vlabel img {transform:rotate(var(--spin))}
 .reel.left i {transform:rotate(var(--hubA))}
 .reel.right i {transform:rotate(var(--hubB))}
 .frame .player .title,.frame .player .artist {min-width:0}
-.frame .eq i,.frame .radial i {transition:transform 18ms cubic-bezier(.2,.6,.35,1)}
+.frame [data-bars="6"] i,.frame .radial i {transition:transform 18ms cubic-bezier(.2,.6,.35,1)}
 .w .notice small {font-size:13px}
 .w .notice strong {overflow-wrap:anywhere}
 .player .notice strong {display:-webkit-box;white-space:normal;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.15}
-.poster .notice small {font-size:12px}
 .toastCard img {object-fit:cover}
 :host([data-calm]) .line span {max-width:100%;text-overflow:ellipsis;overflow:hidden;vertical-align:bottom}
 

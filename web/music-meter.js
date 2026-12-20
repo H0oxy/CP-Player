@@ -48,6 +48,12 @@ const MusicMeter = (() => {
   }
 
   return class MusicMeter {
+    // Keep the text backdrop gentle. Only the spill outside a widget
+    // needs extra headroom to remain visible after blur and compositing.
+    static glow(value) {
+      return Math.min(.68,value*2.6);
+    }
+
     static shine(value) {
       // Lift peaks toward white, preserving the cover hue on quiet notes.
       return (.08+.50*value*value).toFixed(2);

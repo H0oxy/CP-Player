@@ -74,7 +74,7 @@ pub fn widget_mode(value: &Value) -> bool {
 pub fn widget_theme(value: &Value) -> bool {
     matches!(
         value.as_str(),
-        Some("island" | "vinyl" | "poster" | "orbit" | "spectrum" | "cassette")
+        Some("island" | "vinyl" | "poster" | "orbit" | "ticket" | "cassette")
     )
 }
 
@@ -118,6 +118,10 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
                     "widget_expand" => value.as_u64().is_some_and(|n| n <= 60),
                     "prefetch_count" => value.as_u64().is_some_and(|n| (3..=5).contains(&n)),
                     "widget_mode" => widget_mode(&value),
+                    "widget_theme" if value == "spectrum" => {
+                        value = json!("ticket");
+                        true
+                    }
                     "widget_theme" => widget_theme(&value),
                     "music_sites" | "blacklist" | "rewards" => {
                         let Some(list) = value.as_array_mut() else {
@@ -918,6 +922,15 @@ mod tests {
         let s = settings(dir.path());
         assert_eq!(s["blacklist"], json!(["ok"]));
         assert_eq!(s["music_sites"], json!([]));
+    }
+
+    #[test]
+    fn retired_widget_migrates_to_ticket() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        write_json(&path, &json!({"widget_theme":"spectrum"})).unwrap();
+        assert_eq!(settings(dir.path())["widget_theme"], "ticket");
+        assert!(!widget_theme(&json!("spectrum")));
     }
 
     #[test]
