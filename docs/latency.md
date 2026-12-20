@@ -1,5 +1,25 @@
 # CP Player local latency measurements
 
+## Sustained music accents in 0.7.7
+
+The widget still receives the same five levels. It now uses the contrast between the 500–1800 Hz and 1800–5200 Hz bands to keep a melodic peak in place through small fluctuations. A strong attack overrides this preference. The outer bars decay faster than the center. All time constants use elapsed milliseconds. The bass bar interpolates over 20 ms in CSS and the other five over 80 ms.
+
+The comparison repeated the Gravity experiment below with the same analyzer output, 161 reference frames and two layout scales. The measurements include CSS interpolation in Edge. The excerpt guided the tuning. No song identity, timing data or preset animation is used by the widget.
+
+| Metric on Gravity | Apple demo | 0.7.6 | 0.7.7 |
+| --- | ---: | ---: | ---: |
+| Leader changes with a 3 percentage point margin | 11 | 23 | 10 |
+| Mean absolute change per bar per frame | 1.77% | 2.85% | 1.85% |
+| Mean difference between the tallest and shortest bars | 55.2% | 47.2% | 56.0% |
+| Fourth bar tallest in frames 71–128 | 58/58 | 21/58 | 53/58 |
+| Frames sharing a tallest bar with Apple, including ties | 161/161 | 69/161 | 106/161 |
+| Mean absolute difference from Apple across all six heights | — | 14.9 pp | 12.1 pp |
+| Either central bar tallest, including ties | 145/161 | 145/161 | 160/161 |
+
+The central bars still lead more often than in the Apple presentation. The visible timer only provides approximate alignment. This short comparison cannot establish the exact response of an iPhone.
+
+On the separate 408-frame synthetic music fixture described below, mean frame-to-frame movement fell from 3.72% to 2.61%. Mean height range narrowed from 51.4% to 48.2%. In a paired test of the 20 bass pulses, all reached 80% height. Median onset to threshold changed from 59.8 to 57.6 ms and p95 from 76.3 to 71.4 ms. Both differences are within one display frame at 60 Hz. This test excludes transport, audio hardware and OBS.
+
 ## Music wave in 0.7.6
 
 Apple describes [Now Playing as system UI](https://developer.apple.com/news/?id=qpqf1gru). Its [description of media playback in region 5040c-2](https://patents.google.com/patent/US11842028B2/en) links the wave to current audio output and the colors to album artwork. The documents reviewed do not specify a mapping from frequencies to bars or animation timing. CP Player uses its own mapping from the existing five stereo frequency ranges to six rounded bars. Two adjacent central bars carry bass and midrange accents. Higher frequencies can lift either edge.

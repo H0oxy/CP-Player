@@ -102,11 +102,13 @@
   /* Меняем высоту, сохраняя круглые концы даже на самых коротких ударах. */
   .bars{display:flex;align-items:center;gap:2px;height:32px;flex:none;contain:layout paint}
   .bars i{flex:none;width:4px;height:4px;min-height:4px;border-radius:20px;background-color:var(--tint);
-    background-image:linear-gradient(rgba(255,255,255,.24),transparent 65%);
+    background-image:linear-gradient(var(--wave-top,#f0cbff),transparent 85%);
+    background-size:100% 32px;background-position:center;
     transition:height 115ms ease-out,background-color .45s}
-  .live:not(.still) .bars i{transition:height 44ms cubic-bezier(.2,.6,.35,1),background-color .45s}
-  .live:not(.still) .bars i:nth-child(3){transition-duration:34ms,.45s}
+  .live:not(.still) .bars i{transition:height 80ms cubic-bezier(.2,.6,.35,1),background-color .45s}
+  .live:not(.still) .bars i:nth-child(3){transition-duration:20ms,.45s}
   .expanded .bars{height:40px;align-self:flex-start}
+  .expanded .bars i{background-size:100% 40px}
   @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 </style></head><body>
 <div id="stage">
@@ -201,31 +203,41 @@ document.addEventListener("animationend", e => { if (e.animationName === "mq") e
 setInterval(marqueeRun, 500);
 
 /* --- цвет и содержимое ----------------------------------------------------------------------------- */
-function setTint(rgb) {
+let tintVersion = 0;
+function setTint(rgb, top) {
   const v = rgb.map(Math.round).join(",");
   document.documentElement.style.setProperty("--rgb", v);
   document.documentElement.style.setProperty("--tint", `rgb(${v})`);
+  document.documentElement.style.setProperty("--wave-top", `rgb(${top.map(Math.round).join(",")})`);
 }
 function tint(src) {  // цвет волны — самый «живой» цвет обложки, как у iOS
-  setTint([181, 156, 255]);
+  const version = ++tintVersion;
+  setTint([181, 156, 255], [240, 203, 255]);
   if (!src) return;
   const img = new Image();
   img.crossOrigin = "anonymous";  // обложки YouTube и SoundCloud отдаются с CORS; нет — останется фиолетовый
   img.onload = () => {
+    if (version !== tintVersion) return;
     try {
       const c = document.createElement("canvas"); c.width = c.height = 16;
       const x = c.getContext("2d"); x.drawImage(img, 0, 0, 16, 16);
       const d = x.getImageData(0, 0, 16, 16).data;
       let r = 0, g = 0, b = 0, w = 0;
+      let tr = 0, tg = 0, tb = 0, tw = 0;
       for (let i = 0; i < d.length; i += 4) {
         const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
-        const k = ((mx - mn) / 255) ** 2 * (mx / 255) + .002;  // насыщенные и яркие пиксели весят больше
+        const k = (((mx - mn) / 255) ** 2 * (mx / 255) + .002) * d[i + 3] / 255;
         r += d[i] * k; g += d[i + 1] * k; b += d[i + 2] * k; w += k;
+        // Светлые участки обложки задают цвет верхушек. Короткие полоски видят только середину градиента.
+        const light = k * ((d[i] + 2 * d[i + 1] + d[i + 2]) / 1020) ** 4;
+        tr += d[i] * light; tg += d[i + 1] * light; tb += d[i + 2] * light; tw += light;
       }
+      if (!w) return;
       let rgb = [r / w, g / w, b / w];
       const l = Math.max(...rgb);
       if (l < 170) rgb = rgb.map(v => v + (255 - v) * (170 - l) / 255);  // тёмный цвет на чёрном не виден — осветлить
-      setTint(rgb);
+      const top = tw && l >= 120 ? [tr / tw, tg / tw, tb / tw] : rgb;
+      setTint(rgb, top.map((v, i) => .6 * v + .15 * rgb[i] + .25 * 255));
     } catch (e) {}
   };
   img.src = src;
@@ -437,10 +449,11 @@ function progress() {  // 4 раза в секунду, а не каждый к�
 const meters = Array.from({length:5}, () => ({mean:null, spread:3, db:-100, value:0}));
 const bars = [...document.querySelectorAll(".bars")].map(b => [...b.children]);
 const barsVisible = () => moving && state !== "hidden" && state !== "pill" && state !== "notice";
-let meterKey = null, meterTime = null;
+let meterKey = null, meterTime = null, midFocus = 0;
 function resetBars(key = null) {
   meterKey = key;
   meterTime = null;
+  midFocus = 0;
   if (!I.classList.contains("live")) return;
   I.classList.remove("live");
   for (const group of bars) for (const bar of group) bar.style.height = "";
@@ -468,16 +481,22 @@ function fade(low, high, value) {
   const t = Math.max(0, Math.min(1, (value - low) / (high - low)));
   return t * t * (3 - 2 * t);
 }
-function waveShape([bass, low, mid, high, air]) {
-  // Акцент переходит между двумя центральными столбиками вслед за басом и мелодией.
-  const a = .92 * bass + .08 * low, b = .87 * mid + .13 * high;
-  const balance = .22 * Math.tanh((a - b) * 5);
-  const left = Math.min(1, a + Math.max(0, balance));
-  const right = Math.min(1, b + Math.max(0, -balance));
-  // Высокие частоты поднимают края. Соседи связывают их с центром без задержки на кадр.
-  const edge = (x, center) => Math.min(1, .14 * center + .86 * x ** 4 + 1.5 * Math.max(0, x - center));
-  const first = edge(high, left), last = edge(air, right);
-  return [first, .36 * left + .50 * first + .14 * low, left, right, .53 * right + .47 * last, last];
+function waveShape([bass, low, mid, high, air], dt) {
+  // Пока середина выделяется над верхними частотами, вершина держится на мелодии.
+  const contrast = fade(4, 10, meters[2].db - meters[3].db) - .35;
+  const tau = contrast > midFocus ? 160 : 360;
+  if (Math.max(meters[2].db, meters[3].db) <= -80) midFocus = 0;
+  else midFocus += (contrast - midFocus) * (1 - Math.exp(-dt / tau));
+
+  // Сильный удар сразу перехватывает акцент. Слабые колебания не раскачивают центр.
+  const a = .86 * bass + .14 * low, b = .92 * mid + .08 * high;
+  const hold = midFocus * (1 - fade(.54, .75, Math.max(a, b)));
+  const balance = .25 * Math.tanh(3 * (a - b - hold));
+  const left = Math.min(1, a + Math.max(0, balance) * fade(.18, .64, a));
+  const right = Math.min(1, b + Math.max(0, -balance) * fade(.12, .48, b));
+  const edge = (x, center) => Math.min(1, .15 * center + .85 * x ** 4 + 1.5 * Math.max(0, x - center));
+  const first = edge(high, left), last = edge(.75 * air + .25 * mid, right);
+  return [first, .3 * left + .6 * first + .1 * low, left, right, .48 * right + .52 * last, last];
 }
 function drawLevels(lv, now = performance.now()) {
   if (!Array.isArray(lv) || lv.length !== meters.length || !lv.every(Number.isFinite)) return resetBars(meterKey);
@@ -495,18 +514,19 @@ function drawLevels(lv, now = performance.now()) {
       m.mean ??= db;
       const delta = db - m.mean;
       const swing = Math.tanh(delta / (3 + 1.25 * m.spread));
-      target = presence * (.49 + .39 * swing + .11 * rise);
+      target = presence * (.46 + .42 * swing + .11 * rise);
       m.mean += delta * (1 - Math.exp(-dt / (delta > 0 ? 620 : 1300)));
       m.spread += (Math.min(12, Math.abs(delta)) - m.spread) * (1 - Math.exp(-dt / 950));
     }
-    // Быстрая атака баса, более мягкая у остальных частот. В тишине гасим все полосы.
-    const attack = i === 0 ? 36 - 12 * fade(6, 20, db - m.db) : 80;
+    // Ускоряем только фронт удара. Между ударами волна плавно опадает.
+    const attack = i === 0 ? 200 - 180 * fade(5, 16, db - m.db)
+      : 200 - 170 * fade(18, 30, db - m.db) * fade(-20, -5, db - loudest);
     m.db = db;
-    const release = loudest <= -80 ? 75 : 175;
+    const release = loudest <= -80 ? 75 : i >= 3 ? 180 : 320;
     m.value += (target - m.value) * (1 - Math.exp(-dt / (target > m.value ? attack : release)));
     return m.value;
   });
-  waveShape(values).forEach((value, i) => {
+  waveShape(values, dt).forEach((value, i) => {
     const height = (10 + 87.5 * value).toFixed(1) + "%";
     for (const group of bars) group[i].style.height = height;
   });

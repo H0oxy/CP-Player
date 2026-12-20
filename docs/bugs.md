@@ -1,5 +1,12 @@
 # Bugs and pitfalls
 
+## The music wave loses a sustained accent to small fluctuations
+
+- **Symptom** The tallest bar moved back and forth during sustained notes. In one 58-frame passage of Gravity the fourth bar led for only 21 frames.
+- **Cause** The widget boosted whichever central band had the larger instantaneous normalized level. Quick attacks also lifted quiet overtones along with a louder instrument.
+- **Fix** Track midrange contrast with a slower release, let strong peaks override it and weight the attack of upper bands by their level relative to the loudest band. Reset the preference when the track changes. The wave now also samples highlights from the current cover and discards late results from previous covers.
+- **Verification** The web tests check small fluctuations followed by a loud kick at both 33 and 66 ms intervals, session reset and out-of-order artwork loads. The same fourth bar now leads for 53 frames. In both layouts, all six bars measured 4, 5, 6 and 8 physical pixels respectively at 100%, 125%, 150% and 200% in Edge. See [measurements and limitations](latency.md#sustained-music-accents-in-077).
+
 ## Windows displays the generic application icon on a shortcut
 
 - **Symptom** The desktop shortcut had a generic Windows icon while the tray displayed a musical note.

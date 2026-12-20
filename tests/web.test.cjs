@@ -235,6 +235,60 @@ test("the two six-bar waves follow bass, melody and cymbals without pinning at t
   assert.ok(bars.every(group => group.every(bar => bar.style.height==="")));
 });
 
+test("sustained mids keep the crest through small bass fluctuations but yield to a kick", async () => {
+  for (const step of [33, 66]) {
+    const state = {instance: 1, widget: "cover",
+      now: {eid: 1, session: 8, playing: true, elapsed: 0, title: "Test"}};
+    const {run, tick} = await page("widget", {"/api/state":state});
+    const draw = run("drawLevels"), bars = run("bars[0]");
+    let time = 0;
+    function sample(bass) {
+      draw([bass, -26, -25, -35, -42], time += step);
+      return Array.from(bars, b => parseFloat(b.style.height));
+    }
+    const initial = sample(-23);
+    for (let i = 0; i < 90; ++i) {
+      const h = sample(i % 2 ? -24 : -22);
+      if (i < 45) continue;
+      assert.equal(h[3], Math.max(...h));
+      assert.ok(h[3] - h[2] > 12 && h[3] - Math.min(...h) > 40, h.join(","));
+    }
+    const kick = sample(-1);
+    assert.ok(kick[2] > 85 && kick[2] > kick[3]);
+    state.now.session++;
+    await tick();
+    assert.deepEqual(sample(-23), initial);
+  }
+});
+
+test("wave highlights follow the current artwork even when the previous image loads late", async () => {
+  const images = [];
+  class Image { constructor() { images.push(this); } }
+  const {run} = await page("widget", {"/api/state":{instance:1, widget:"cover"}}, {Image});
+  run(`
+    document.documentElement.style.setProperty = function(k, v) { this[k] = v; };
+    document.createElement = () => ({ getContext: () => ({
+      drawImage(img) { this.pixels = img.pixels; },
+      getImageData() { return {data: this.pixels}; }
+    }) });
+    tint("first"); tint("second");
+  `);
+  const palette = () => Array.from(run("['--tint','--wave-top'].map(k => document.documentElement.style[k])"));
+  const fallback = palette();
+  images[1].pixels = [90,25,220,255, 255,154,112,255];
+  images[1].onload();
+  const current = palette();
+  assert.notDeepEqual(current, fallback);
+  assert.ok(parseInt(current[1].slice(4)) > parseInt(current[0].slice(4)) + 40);
+  images[0].pixels = [0,255,0,255];
+  images[0].onload();
+  assert.deepEqual(palette(), current);
+  run('tint("third"); tint(null)');
+  images[2].pixels = [0,255,0,255];
+  images[2].onload();
+  assert.deepEqual(palette(), fallback);
+});
+
 test("widget shows an order immediately, updates it in place and queues the next one", async () => {
   let events;
   class EventSource {
