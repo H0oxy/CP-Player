@@ -168,7 +168,8 @@
 - **Fix:** marquee is scheduled (`1.5 s` after entering compact/expanded, then every `max(15 s, duration / 10)` from pass end) and measures overflow on the visible layer at run time.
 
 ## Clip lags the music by 1-6 s
-- `-ss` with `-c:v copy` starts at the keyframe before the seek point plus ffmpeg/browser buffering. Cover and Hidden modes do not have this lag.
+
+See [clip sync, bars and request credits](bugs-clip-sync.md).
 
 ## Track changes stalled after a playlist switch or a queue edit
 

@@ -1490,7 +1490,9 @@ test("Auto shows confirmed motion, rechecks on seek and handles stalls, orders a
   const {get,run,tick}=await page("widget",{"/api/state":state},{performance:{now:()=>ms}});
   const video=get("video"),form=()=>get("island").dataset.state;
   video.readyState=2;
-  run("document.createElement=()=>({getContext:()=>({drawImage(){},getImageData(){return {data:V.pixels}}})})");
+  run(`const create=document.createElement;
+    document.createElement=tag=>tag==="canvas"
+      ? {getContext:()=>({drawImage(){},getImageData(){return {data:V.pixels}}})} : create(tag)`);
   const src=video.src;
   for(let i=0;i<5;i++){
     ms=i*500;
@@ -1533,4 +1535,63 @@ test("Auto shows confirmed motion, rechecks on seek and handles stalls, orders a
   run("progress()");
   assert.equal(form(),"compact");
   assert.ok(!video.src);
+});
+
+test("a non-seekable clip follows the audio clock across stalls and seeks without reloading", async () => {
+  let ms=0;
+  const state={instance:1,widget:"clip",expand:8,
+    now:{eid:3,session:11,clip:true,playing:true,elapsed:14.738,title:"A"}};
+  const {get,run,tick}=await page("widget",{"/api/state":state},{performance:{now:()=>ms}});
+  const v=get("video"), src=v.src;
+  assert.match(src,/t=14\.738$/);
+  Object.assign(v,{currentTime:0,readyState:4,playbackRate:1});
+  ms=910;
+  v.onplaying();
+  assert.ok(v.playbackRate>1 && v.playbackRate<=4);
+  for(let i=0;i<5;i++){
+    ms+=250; v.currentTime+=v.playbackRate*.25;
+    run("progress()");
+  }
+  assert.ok(Math.abs(ms/1000-v.currentTime)<.035);
+  assert.equal(v.playbackRate,1);
+  assert.equal(v.src,src);
+  v.currentTime+=.08;
+  run("progress()");
+  assert.ok(v.playbackRate<1 && v.playbackRate>.6);
+  state.now.session++;
+  state.now.elapsed=5.45;
+  await tick();
+  assert.equal(v.playbackRate,1);
+  assert.match(v.src,/t=5\.450$/);
+  state.now.playing=false;
+  await tick();
+  v.onplaying();
+  assert.ok(!v.src);
+  assert.equal(v.playbackRate,1);
+});
+
+test("repeated 51 ms bass reversals settle without flattening the other bands",async()=>{
+  const {run}=await page("widget",{"/api/state":{instance:1,widget:"mini"}});
+  const meter=run("new MusicMeter()");
+  const trace=Array.from({length:120},(_,i)=>
+    meter.sample([i%6<3?-33:-7,-24,-23,-28,-29],i*17).wave);
+  const last=trace.slice(-36), bass=last.map(w=>w[2]);
+  assert.ok(Math.max(...bass)-Math.min(...bass)<.12);
+  assert.ok(last.every(w=>Math.max(...w)-Math.min(...w)>.25));
+  for(let i=120;i<140;i++)meter.sample(Array(5).fill(-100),i*17);
+  assert.ok(meter.bars.every(bar=>bar.value<.01));
+});
+
+test("island keeps requesters separate from long artist names in playback and notices",async()=>{
+  const artist="Очень длинное название группы ".repeat(5), user="Тест <3";
+  const state={instance:1,widget:"cover",now:{eid:3,session:11,kind:"order",artist,user,
+    playing:true,elapsed:0,title:"Song"}};
+  const {get,run,tick}=await page("widget",{"/api/state":state});
+  const credit=id=>get(id).firstChild.children.map(x=>x.textContent);
+  assert.deepEqual(credit("sub"),[artist,"заказал",user]);
+  run("notice")({id:42,status:"accepted",title:"Song",artist,user});
+  assert.deepEqual(credit("n-sub"),[artist,"заказал",user]);
+  state.now.artist="";
+  await tick();
+  assert.deepEqual(credit("sub"),["заказал",user]);
 });

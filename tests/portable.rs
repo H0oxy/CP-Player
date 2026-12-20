@@ -214,16 +214,26 @@ async fn portable_with_bundled_tools() -> Result<()> {
     );
     drop(dock);
     ensure!(now["clip"] == true, "{now}");
-    let clip = get(&format!("clip?eid={}&t=0", now["eid"]))
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-    ensure!(
-        clip.len() > 500 && &clip[4..8] == b"ftyp",
-        "invalid OBS clip"
-    );
+    for seek in [0., 4.5] {
+        let clip = get(&format!("clip?eid={}&t={seek}", now["eid"]))
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        ensure!(
+            clip.len() > 500 && &clip[4..8] == b"ftyp",
+            "invalid OBS clip"
+        );
+        if seek > 0. {
+            // The test video has only one keyframe. Without an edit list,
+            // Chromium presents that first frame instead of the seek point.
+            ensure!(
+                clip.windows(4).any(|tag| tag == b"elst"),
+                "missing edit list for a seek between keyframes"
+            );
+        }
+    }
     for action in [json!({"cmd":"pause"}), json!({"cmd":"seek","t":4.5})] {
         cmd(action).send().await?.error_for_status()?;
     }

@@ -67,11 +67,18 @@ pub fn clip(track: &Track, seek: f64, auto: bool) -> Option<Child> {
         ]);
     }
     remote(&mut cmd, track.video.as_ref()?, &track.proxy, seek);
-    if auto {
-        // Deliver the first frames without waiting for the next keyframe.
-        cmd.args(["-frag_duration", "1000000"]);
-    }
+    // Keep the preroll from the preceding keyframe for decoding, but mark
+    // the requested instant as time zero in the MP4 edit list. The muxer
+    // needs the first packet timestamps before writing the movie header.
     cmd.args([
+        "-frag_duration",
+        "400000",
+        "-flush_packets",
+        "1",
+        "-use_editlist",
+        "1",
+        "-avoid_negative_ts",
+        "disabled",
         "-an",
         "-sn",
         "-c:v",
@@ -79,7 +86,7 @@ pub fn clip(track: &Track, seek: f64, auto: bool) -> Option<Child> {
         "-f",
         "mp4",
         "-movflags",
-        "frag_keyframe+empty_moov+default_base_moof",
+        "frag_keyframe+empty_moov+default_base_moof+delay_moov",
         "pipe:1",
     ])
     .stdout(Stdio::piped())

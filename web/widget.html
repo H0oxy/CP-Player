@@ -56,6 +56,10 @@
   .surface::before{content:"";position:absolute;inset:0;opacity:0;transition:opacity .4s var(--ease);
     background:linear-gradient(110deg,rgba(var(--flare),.17),rgba(var(--flare),.06) 80%)}
   #island[data-state="compact"]:not(.nothumb) .surface::before{opacity:1}
+  #island:is([data-state="expanded"],[data-state="clip"],[data-state="notice"]):not(.nothumb) .surface::before{
+    opacity:1;background:
+      radial-gradient(ellipse 66% 135% at 9% 12%,rgba(var(--flare),.35),transparent 91%),
+      radial-gradient(ellipse 60% 115% at 100% 100%,rgba(var(--rgb),.24),transparent 88%)}
   #island[data-state="compact"] .glow{opacity:calc(.48 * var(--art-level,.75))}
   #island[data-state="notice"] .glow{opacity:calc(.38 * var(--art-level,.75))}
   #island[data-state="expanded"] .glow,#island[data-state="clip"] .glow{opacity:calc(.45 * var(--art-level,.75))}
@@ -90,7 +94,6 @@
   .notice .mq{font-size:16px;font-weight:600;margin-top:1px}
   .n-sub{font:500 13px "Segoe UI Variable Text","Segoe UI",sans-serif;color:rgba(235,235,245,.6);
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .n-sub b{color:var(--n-tint,var(--tint));font-weight:600}
   .n-nothumb .n-cover{display:none}
   .n-nothumb .note{display:grid;width:52px;height:52px;border-radius:13px}
 
@@ -109,7 +112,14 @@
   .expanded .mq{font-size:19px;font-weight:600;line-height:1.25}
   .e-sub{font:500 14px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;color:rgba(235,235,245,.78);margin-top:3px;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .e-sub b{color:var(--tint);font-weight:600}
+  .credit{display:flex;align-items:center;gap:5px}
+  .credit span,.credit b{overflow:hidden;text-overflow:ellipsis}
+  .credit .by{flex:none;color:rgba(245,245,255,.82)}
+  .credit span + .by::before{content:"· ";margin-right:2px}
+  .credit b{flex:none;max-width:65%;box-sizing:border-box;padding:2px 8px;unicode-bidi:isolate;
+    font-weight:650;line-height:1.25;color:#fff;border-radius:7px;
+    background:linear-gradient(115deg,rgba(var(--flare,var(--rgb)),var(--credit-alpha,.44)),rgba(var(--rgb),.24)) #090e1980;
+    box-shadow:inset 0 1px 0 #ffffff38,inset 0 -1px 0 #ffffff0f}
   .prog{display:flex;align-items:center;gap:10px;margin-top:14px;font:600 12px "Segoe UI Variable Text","Segoe UI",sans-serif;
     color:rgba(235,235,245,.78);font-variant-numeric:tabular-nums}
   .track{flex:1;height:5px;border-radius:3px;background:rgba(255,255,255,.18);overflow:hidden}
@@ -278,6 +288,9 @@ function paintTint(rgb, top, artLevel) {
   const peak = Math.max(...rgb), contrast = Math.min(3, 215 / Math.max(1,peak-Math.min(...rgb)));
   const flare = rgb.map(c => Math.round(255 - (peak-c)*contrast));
   document.documentElement.style.setProperty("--flare", flare.join(","));
+  // У светлой обложки ослабляем только цвет под белым ником.
+  const light = .2126*flare[0] + .7152*flare[1] + .0722*flare[2];
+  document.documentElement.style.setProperty("--credit-alpha", String(.44 - .14*fade(170,245,light)));
   document.documentElement.style.setProperty("--rgb", v);
   document.documentElement.style.setProperty("--tint", `rgb(${v})`);
   themes?.tint(`rgb(${v})`);
@@ -402,16 +415,30 @@ function loadOriginal(src) {
   img.src = src;
 }
 
+function orderCredit(sub, artist, user) {
+  const credit = document.createElement("span");
+  credit.className = "credit";
+  sub.replaceChildren(credit);
+  if (artist) {
+    const name = document.createElement("span");
+    name.textContent = artist;
+    credit.append(name);
+  }
+  if (!user) return;
+  const label = document.createElement("span"), nick = document.createElement("b");
+  label.className = "by";
+  label.textContent = "заказал";
+  nick.textContent = user;
+  credit.append(label, nick);
+}
+
 let trackText;
 function fill(n) {
   trackText = {...n};
   document.querySelectorAll(".t").forEach(t => t.textContent = n.title);
   const sub = $("sub");
-  sub.textContent = [n.artist, n.kind === "order" ? "" : n.playlist && "«" + n.playlist + "»"].filter(Boolean).join(" · ");
-  if (n.kind === "order") {
-    sub.append(sub.textContent ? " · " : "", "заказал ");
-    const b = document.createElement("b"); b.textContent = n.user; sub.append(b);
-  }
+  if (n.kind === "order") orderCredit(sub, n.artist, n.user);
+  else sub.textContent = [n.artist, n.playlist && "«" + n.playlist + "»"].filter(Boolean).join(" · ");
   I.classList.remove("order-only");
   $("glow").style.backgroundImage = "";
   if ((n.thumbnail || "") !== requestedArt || !n.thumbnail || (!artwork && !pendingArt)) loadArtwork(n.thumbnail);
@@ -518,9 +545,7 @@ function notice(a) {
     $("n-icon").setAttribute("d", accepted ? "M12 5v14M5 12h14" : checking ? "M5 12h1m5 0h1m5 0h1" : "M6 6l12 12M6 18L18 6");
     $("n-label").textContent = accepted ? "Добавлен трек" : checking ? "Заказ получен" : "Заказ не принят";
     $("n-title").textContent = accepted ? a.title : checking ? "Проверяем…" : "Трек не добавлен";
-    const sub = $("n-sub");
-    sub.textContent = (accepted && a.artist ? a.artist + " · " : "") + "заказал ";
-    const b = document.createElement("b"); b.textContent = a.user; sub.append(b);
+    orderCredit($("n-sub"), accepted && a.artist, a.user);
     noticeArt(accepted && a.thumbnail, false);
   }
   scheduleNotice(notices.length ? NEXT_NOTICE_MS : NOTICE_MS);
@@ -657,7 +682,18 @@ function sampleClip(now) {
   // Одиночная смена заставки не раскрывает видео. У статичной обложки закрываем поток.
   if (p.time - p.lastMotion >= 8) failClip();
 }
+// В потоке MP4 нет произвольной перемотки. Подводим только немое видео
+// к звуковым часам, не перезапуская FFmpeg при каждом провале сети.
+let clipStart = 0;
+function syncClip() {
+  if (!clipKey || !moving || V.readyState < 2) return;
+  const drift = audioNow() - clipStart - V.currentTime;
+  const rate = Math.abs(drift) < .02 ? 1 : Math.max(.65, Math.min(3.5, 1 + 3.2 * drift));
+  if (V.playbackRate !== rate) V.playbackRate = rate;
+}
+V.addEventListener("playing", syncClip);
 function stopClip() {
+  V.playbackRate = 1;
   probe = null;
   clipKey = null;
   if (V.getAttribute("src")) { V.removeAttribute("src"); V.load(); }
@@ -779,12 +815,11 @@ function applyState(s, pushed) {
   else if (key !== clipKey) {
     stopClip();
     clipKey = key;
-    V.src = `/clip?eid=${n.eid}&t=${n.elapsed.toFixed(1)}`;
-    if (mode === "auto") {
-      probe = {next:0,advanced:performance.now(),votes:[],active:false};
-      // Пока видна обложка, браузер может отложить autoplay скрытого видео.
-      V.play?.().catch(() => {});  // Ошибку или зависание обработает общий контроль потока.
-    }
+    clipStart = n.elapsed;
+    V.src = `/clip?eid=${n.eid}&t=${clipStart.toFixed(3)}`;
+    if (mode === "auto") probe = {next:0,advanced:at,votes:[],active:false};
+    // Браузер может отложить autoplay, пока виджет скрыт или меняет форму.
+    V.play?.().catch(() => {});
   }
   want = layout();
   booted = true;
@@ -792,6 +827,7 @@ function applyState(s, pushed) {
 }
 
 function progress() {  // 4 раза в секунду, а не каждый кадр: полоса едет CSS-переходом
+  if (clipKey) syncClip();
   if (moving && mode === "auto") {
     sampleClip(performance.now());
     const next = layout();

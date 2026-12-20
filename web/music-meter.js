@@ -115,7 +115,13 @@ const MusicMeter = (() => {
         const up = target > bar.value;
         const accent = shoulder ? 0 : fade(.73,.98,target);
         const rate = up ? (shoulder ? .031 : .036+.010*accent) : (shoulder ? .028 : .033);
-        return spring(bar,target,dt,peak <= -80 ? .039 : rate);
+        // A single hit keeps its attack. Repeated changes within a short
+        // phrase soften this bar only, including its brightness.
+        const previous = bar.envelope ?? target;
+        bar.envelope = follow(previous,target,dt,45);
+        bar.dips = (bar.dips ?? 0)*Math.exp(-dt/300) + Math.max(0,previous-bar.envelope);
+        const damping = 1 - .55*fade(.43,.68,bar.dips);
+        return spring(bar,target,dt,peak <= -80 ? .039 : rate*damping);
       });
 
       // The light follows the body of the sound and its stereo image over
