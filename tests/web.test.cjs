@@ -17,8 +17,22 @@ function element() {
       toggle: (c, flag) => flag ? classes.add(c) : classes.delete(c)
     },
     addEventListener(type, cb) { this["on" + type] = cb; },
-    append(...items) { this.children = this.children.filter(c => !items.includes(c)).concat(items); },
-    replaceChildren(...items) { this.children = items; },
+    append(...items) {
+      this.children = this.children.filter(c => !items.includes(c)).concat(items);
+      for (const item of items) if (item && typeof item === "object") item.parentNode = item.parentElement = this;
+    },
+    replaceChildren(...items) { this.children = []; this.append(...items); },
+    insertBefore(item, target) {
+      this.children = this.children.filter(x => x !== item);
+      this.children.splice(this.children.indexOf(target), 0, item);
+      item.parentNode = item.parentElement = this;
+    },
+    scrollTop: 0, cloneNode() { return element(); }, focus() {}, scrollTo() {},
+    remove() {
+      if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(el => el !== this);
+      this.parentElement = this.parentNode = null;
+    },
+    showModal() { this.open = true; }, close() { this.open = false; },
     setAttribute(k, v) { if (k.startsWith("data-")) this.dataset[k.slice(5)] = v; else this[k] = v; },
     getAttribute(k) { return this[k]; }, removeAttribute(k) { delete this[k]; },
     querySelector() { return this; }, closest(s) { return s === ".item" ? this : null; },
@@ -30,16 +44,16 @@ function element() {
 
 async function page(name, data, globals = {}) {
   const ids = {}, timers = new Map(), posts = [];
-  const get = id => ids[id] ??= element();
+  const get = id => ids[id] ??= Object.assign(element(), {id});
   const html = readFileSync(join(__dirname, "../web", name + ".html"), "utf8");
   const waves = [...html.matchAll(/<div class="bars">(.*?)<\/div>/g)]
     .map(match => ({children: Array.from(match[1].matchAll(/<i>/g), element)}));
   const context = vm.createContext({
     document: {
-      getElementById: get, createElement: element, createElementNS: element,
+      body: element(), getElementById: get, createElement: element, createElementNS: element,
       addEventListener() {}, querySelectorAll: selector => selector === ".bars" ? waves : [], documentElement: element()
     },
-    AbortController, performance, location: {hash: ""}, localStorage: {getItem() {}}, innerHeight: 600,
+    AbortController, performance, location: {hash: ""}, localStorage: {getItem() {}}, innerHeight: 600, innerWidth: 390, cancelAnimationFrame() {},
     addEventListener() {}, requestAnimationFrame(fn) { if (name === "widget") fn(); },
     setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
     clearTimeout(id) { timers.delete(id); }, setInterval() {}, clearInterval() {},
@@ -89,13 +103,14 @@ test("reorder and play use the same track even before the list refreshes", async
     "/api/library": {rev: 1, active: "p", blacklist: [], lists: [{id: "p", name: "test", tracks}]},
     "/api/cmd": {ok: true}
   };
-  const {get, posts} = await page("panel", data);
+  const {get, posts, run} = await page("panel", data);
+  await run("openPlaylist('p')");
   const list = get("pl-tracks"), a = list.children[0];
   list.onpointerdown({button: 0, clientY: 0, target: a});
   list.onpointermove({clientY: 100});
   list.onpointerup({type: "pointerup"});
   assert.equal(list.children[2], a);
-  await a.lastChild.firstChild.onclick();
+  await a.firstChild.onclick();
   assert.deepEqual(posts[0], {cmd: "pl_move", instance: 1, id: "p", target: "C", after: true, url: "A"});
   assert.equal(posts[1].cmd, "pl_play");
   assert.equal(posts[1].url, "A");
@@ -651,13 +666,18 @@ test("late imports respect navigation and a new playlist selects its explicit ID
   const data = {"/api/state":{instance:1,rev:1,notices:[],queue:[]}, "/api/library":lib};
   const {get,run} = await page("panel", data);
   run("let done; const original = fetch; fetch = (path,opts) => path === '/api/cmd' ? new Promise(resolve => done = resolve) : original(path,opts)");
+  await run("openPlaylist('a')");
   get("pl-url").value = "https://example.test/list";
   const add = get("pl-add").onclick();
-  run("viewPl = 'b'");
+  await run("openPlaylist('b')");
+  const help = get("pl-status").textContent;
+  get("pl-url").value = "https://example.test/list";
   run("done({ok:true,json:async()=>({ok:true,pid:'c',name:'Mix',added:500,found:500,banned:0,truncated:true})})");
   await add;
   assert.equal(run("viewPl"),"b");
-  assert.match(get("pl-status").textContent,/первые 500/);
+  assert.equal(get("pl-status").textContent,help);
+  assert.equal(get("pl-url").value,"https://example.test/list");
+  assert.match(get("toasts").lastChild.textContent,/Mix.*первые 500/);
   get("pl-new-name").value = "new";
   const create = get("pl-new-ok").onclick();
   lib.active = "new";
@@ -678,6 +698,9 @@ test("seek gestures never retarget the next song and ban uses the displayed iden
   await tick();
   bar.onpointerup();
   assert.equal(posts.length,0);
+  get("b-more").onclick();
+  state.now = {...state.now, eid:9, title:"C"};
+  await tick();
   await get("b-ban").onclick();
   assert.deepEqual(posts,[{cmd:"ban",instance:3,eid:8}]);
 });
@@ -806,4 +829,109 @@ test("a playlist search result reuses the server lookup and reports newly blocke
     {cmd:"pl_add", id:"p", url:track.url, instance:7, search_id:"lookup"}]);
   assert.match(get("pl-status").textContent, /чёрном списке/);
   assert.equal(add.disabled, false);
+});
+
+test("opening a playlist only browses, and the playing source uses its ID even with duplicate names", async () => {
+  const song = {url:"https://example.test/a", title:"A"};
+  const lists = ["a","b"].map(id => ({id, name:"Mix", tracks:[song]}));
+  const state = {instance:5, rev:7, notices:[], queue:[], active:"a",
+    now:{kind:"playlist", playlist:"Mix", playlist_id:"b", eid:9, ...song}};
+  const {get, posts, run} = await page("panel", {"/api/state":state,
+    "/api/library":{instance:5, rev:7, active:"a", lists, blacklist:[]}, "/api/cmd":{ok:true}});
+  run("let libraryReads = 0; const readFromPage = read; read = path => { if (path === '/api/library') libraryReads++; return readFromPage(path); }");
+  get("pl-chips").firstChild.onclick();
+  assert.equal(run("viewPl"),"a");
+  get("np-origin").onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(run("viewPl"),"b");
+  assert.equal(run("libraryReads"),0);
+  assert.equal(posts.length,0);
+  assert.equal(get("pl-background").classList.contains("hidden"),false);
+  await get("pl-background").onclick();
+  assert.deepEqual(posts,[{cmd:"pl_select",instance:5,id:"b"}]);
+  assert.equal(run("tab"),"lists");
+  await get("pl-listen").onclick();
+  assert.deepEqual(posts[1],{cmd:"pl_play",instance:5,id:"b",url:song.url});
+  assert.equal(run("tab"),"now");
+});
+
+test("dock additions send only a link, a search selection or a saved track identity", async () => {
+  const track = {url:"https://example.test/music.wav", title:"Test", artist:"Singer"};
+  const state = {instance:5, rev:1, notices:[], queue:[], active:"a", upcoming:[track]};
+  const data = {"/api/state":state, "/api/cmd":{ok:true}};
+  const {get, posts, tick} = await page("panel",data);
+  get("q-add").onclick();
+  assert.equal(get("menu").open,true);
+  get("q-url").value = track.url;
+  await get("q-submit").onclick();
+  assert.equal(get("q-url").value,"");
+  data["/api/cmd"] = {ok:true, instance:5, search_id:"cached", results:[track]};
+  get("q-url").value = "Singer";
+  await get("q-submit").onclick();
+  data["/api/cmd"] = {ok:true};
+  await get("q-found").firstChild.lastChild.onclick();
+  get("dismiss").onclick();
+  get("upcoming").firstChild.lastChild.firstChild.onclick();
+  await get("menu-items").children[1].onclick();
+  assert.deepEqual(posts,[
+    {cmd:"q_add",instance:5,url:track.url},
+    {cmd:"pl_search",q:"Singer"},
+    {cmd:"q_add",instance:5,url:track.url,search_id:"cached"},
+    {cmd:"q_add",instance:5,id:"a",url:track.url}
+  ]);
+  state.queue = [{kind:"manual",eid:8,title:"Test",refundable:false}];
+  await tick();
+  get("queue").firstChild.lastChild.firstChild.onclick();
+  assert.equal(get("q-label").textContent,"Очередь");
+  assert.equal(get("menu-items").lastChild.lastChild,"Убрать из очереди…");
+  get("menu-items").lastChild.onclick();
+  assert.equal(posts.length,4);
+  await get("menu-items").firstChild.onclick();
+  assert.deepEqual(posts.at(-1),{cmd:"remove",instance:5,eid:8});
+});
+
+test("upcoming drag sends the visible window, undo uses the new order, restart cancels a stale drag", async () => {
+  const tracks = ["E","F","A","B"].map(url => ({url,title:url}));
+  const state = {instance:4, rev:0, notices:[], queue:[], active:"p", upcoming:tracks};
+  const data = {"/api/state":state,"/api/cmd":{ok:true}};
+  const {get, posts, tick} = await page("panel",data);
+  const list = get("upcoming");
+  function drag() {
+    list.onpointerdown({button:0, clientY:0, target:list.firstChild});
+    list.onpointermove({clientY:100});
+  }
+  drag();
+  state.upcoming = [...tracks.slice(1),tracks[0]];
+  list.onpointerup({});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(posts[0],{cmd:"pl_move",id:"p",url:"E",target:"B",after:true,instance:4,upcoming:["E","F","A","B"]});
+  get("toasts").lastChild.lastChild.onclick();
+  assert.deepEqual(posts[1],{cmd:"pl_move",id:"p",url:"E",target:"F",after:false,instance:4,upcoming:["F","A","B","E"]});
+  await new Promise(resolve => setImmediate(resolve));
+  drag();
+  data["/api/state"] = {...state,instance:5};
+  await tick();
+  list.onpointerup({});
+  assert.equal(posts.length,2);
+  assert.equal(get("upcoming").firstChild.dataset.instance,5);
+});
+
+test("row menu survives a new arrival and rejects a vanished drag target", async () => {
+  const song = eid => ({eid,title:String(eid)});
+  const state = {instance:5, rev:0, queue:[1,2,3].map(song), notices:[]};
+  const data = {"/api/state":state,"/api/cmd":{ok:true}};
+  const {get, posts, tick} = await page("panel",data);
+  const list = get("queue");
+  list.firstChild.lastChild.firstChild.onclick();
+  data["/api/state"] = {...state,queue:[1,2,3,4].map(song)};
+  await tick();
+  await get("menu-items").children[1].onclick();
+  assert.deepEqual(posts,[{cmd:"q_move",instance:5,eid:1,target:2,after:true}]);
+  await new Promise(resolve => setImmediate(resolve));
+  list.firstChild.lastChild.firstChild.onclick();
+  data["/api/state"] = {...state,queue:[1,3,4].map(song)};
+  await tick();
+  await get("menu-items").children[1].onclick();
+  assert.equal(posts.length,1);
+  assert.match(get("toasts").lastChild.textContent,/изменилась/);
 });

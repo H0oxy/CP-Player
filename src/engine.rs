@@ -29,6 +29,7 @@ use tokio::{
 };
 
 const REFUND_BEFORE: f64 = 30.;
+const MAX_MANUAL: usize = 128;
 const RETRIES: u8 = 2;
 type Ready = Arc<OnceCell<Result<Arc<Track>, music::Unavailable>>>;
 
@@ -36,6 +37,15 @@ struct Preload {
     item: Entry,
     task: tokio::task::JoinHandle<()>,
     promoted: tokio::sync::watch::Sender<bool>,
+}
+
+// Earlier interruptions retain playback coordinates, never a decoder or PCM.
+struct PlaylistPosition {
+    pid: String,
+    at: f64,
+    heard: f64,
+    gain: Option<f64>,
+    alternative: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,6 +60,7 @@ enum Lookup {
 enum Origin {
     Playlist(String),
     Order(String),
+    Manual,
     Replay,
 }
 
@@ -86,12 +97,14 @@ impl Entry {
     fn kind(&self) -> &str {
         match self.origin {
             Origin::Order(_) => "order",
+            Origin::Manual => "manual",
             Origin::Playlist(_) => "playlist",
             Origin::Replay => "replay",
         }
     }
     fn view(&self) -> Value {
-        json!({"eid":self.id,"refundable":!self.fulfilled,"title":string(&self.meta,"title"),"artist":string(&self.meta,"artist"),
+        json!({"eid":self.id,"kind":self.kind(),"refundable":!self.fulfilled && !matches!(self.origin, Origin::Manual),
+          "title":string(&self.meta,"title"),"artist":string(&self.meta,"artist"),
           "duration":self.duration(),"thumbnail":string(&self.meta,"thumbnail"),"user":self.user})
     }
     fn audio_key(&self) -> String {
@@ -118,7 +131,7 @@ impl Entry {
                     && music::fallback::youtube(page)
                     && music::fallback::enabled(settings);
                 let proxy = string(settings, "music_proxy");
-                if (matches!(self.origin, Origin::Playlist(_) | Origin::Replay)
+                if (!matches!(self.origin, Origin::Order(_))
                     || self.meta["direct_format"].is_string())
                     && mode != Lookup::Recover
                     && let Some(track) = music::direct::playlist(page, settings).await
@@ -213,6 +226,7 @@ pub struct Engine {
     orders: VecDeque<Entry>,
     previous: VecDeque<Entry>,
     resume: Option<(Entry, f64)>,
+    earlier: HashMap<String, PlaylistPosition>,
     upcoming: Vec<Preload>,
     position: f64,
     playback: Playback,
@@ -253,6 +267,7 @@ impl Engine {
             orders: VecDeque::new(),
             previous: VecDeque::new(),
             resume: None,
+            earlier: HashMap::new(),
             upcoming: Vec::new(),
             position: 0.,
             playback: Playback::new(),
@@ -437,8 +452,12 @@ impl Engine {
             self.interrupt(0.);
             self.record("refund", &item, "Выход из Twitch");
         }
-        while let Some(item) = self.orders.pop_front() {
-            self.record("refund", &item, "Выход из Twitch");
+        for item in std::mem::take(&mut self.orders) {
+            if matches!(item.origin, Origin::Order(_)) {
+                self.record("refund", &item, "Выход из Twitch");
+            } else {
+                self.orders.push_back(item);
+            }
         }
         for (_, item) in std::mem::take(&mut self.checking) {
             self.event(&item, "rejected");
@@ -504,10 +523,26 @@ impl Engine {
         }) {
             return Some(Entry {
                 meta,
+                heard: 0.,
+                resume_at: 0.,
+                gain: None,
+                live_gain: None,
+                alternative: None,
                 ..job.item.clone()
             });
         }
         Some(self.entry(Origin::Playlist(pid.into()), meta, String::new()))
+    }
+
+    fn next_playlist_entry(&mut self, pid: &str, index: usize) -> Option<Entry> {
+        let mut item = self.playlist_entry(pid, index)?;
+        if let Some(point) = self.earlier.get(item.url()).filter(|p| p.pid == pid) {
+            item.resume_at = point.at;
+            item.heard = point.heard;
+            item.gain = point.gain;
+            item.alternative.clone_from(&point.alternative);
+        }
+        Some(item)
     }
 
     fn select_entry(&mut self, e: Entry, pos: f64) {
@@ -520,6 +555,51 @@ impl Engine {
         self.current = Some(e);
     }
 
+    pub fn enqueue_manual(&mut self, meta: Value) -> Value {
+        // The dock queue shares playback order, never the Twitch admission limit.
+        if self
+            .orders
+            .iter()
+            .chain(&self.current)
+            .filter(|e| matches!(e.origin, Origin::Manual))
+            .count()
+            >= MAX_MANUAL
+        {
+            return json!({"error":format!("В очереди уже {MAX_MANUAL} треков, добавленных вручную")});
+        }
+        if let Some(reason) = store::banned(&self.s, &meta) {
+            return json!({"error":reason});
+        }
+        let item = self.entry(Origin::Manual, meta, String::new());
+        self.orders.push_back(item);
+        self.wake();
+        json!({})
+    }
+
+    // Called after a library edit, never from the periodic playback snapshot.
+    // Moving another track ahead of a paused song keeps its position.
+    pub fn discard_stale_resume(&mut self) {
+        if self.resume.is_none() && self.earlier.is_empty() {
+            return;
+        }
+        let Some(p) = self.lib.get(&self.lib.active) else {
+            self.resume = None;
+            self.earlier.clear();
+            return;
+        };
+        if let Some((song, _)) = &self.resume
+            && (!matches!(&song.origin, Origin::Playlist(id) if id == &p.id)
+                || !p.tracks.iter().any(|t| t["url"] == song.url()))
+        {
+            self.resume = None;
+        }
+        if !self.earlier.is_empty() {
+            let urls: HashSet<_> = p.tracks.iter().map(|t| string(t, "url")).collect();
+            self.earlier
+                .retain(|url, point| point.pid == p.id && urls.contains(url.as_str()));
+        }
+    }
+
     fn take_next(&mut self) {
         if let Some(o) = self.orders.pop_front() {
             let at = o.resume_at;
@@ -527,13 +607,14 @@ impl Engine {
         } else if let Some((pl, i)) = self.lib.peek() {
             let pid = pl.id.clone();
             let url = string(&pl.tracks[i], "url");
-            if let Some((e, at)) = self.resume.take()
-                && e.url() == url
-                && matches!(&e.origin,Origin::Playlist(id) if id==&pid)
-            {
+            if let Some((e, at)) = self.resume.take_if(|(e, _)| {
+                e.url() == url && matches!(&e.origin, Origin::Playlist(id) if id == &pid)
+            }) {
                 self.select_entry(e, at);
-            } else if let Some(e) = self.playlist_entry(&pid, i) {
-                self.select_entry(e, 0.);
+            } else if let Some(e) = self.next_playlist_entry(&pid, i) {
+                self.earlier.remove(e.url());
+                let at = e.resume_at;
+                self.select_entry(e, at);
             }
         }
     }
@@ -549,30 +630,38 @@ impl Engine {
         let Some((p, i)) = self.lib.peek() else {
             return next;
         };
-        let (pid, len) = (p.id.clone(), p.tracks.len());
+        let (pid, tracks) = (p.id.clone(), Arc::clone(&p.tracks));
+        let len = tracks.len();
         for offset in 0..len.min(count - next.len()) {
             let index = (i + offset) % len;
-            if offset == 0
-                && let Some((e, _)) = &self.resume
+            if let Some((e, _)) = &self.resume
                 && matches!(&e.origin, Origin::Playlist(id) if id == &pid)
-                && e.url() == string(&self.lib.get(&pid).unwrap().tracks[index], "url")
+                && e.url() == string(&tracks[index], "url")
             {
                 next.push(e.clone());
-            } else if let Some(item) = self.playlist_entry(&pid, index) {
+            } else if let Some(item) = self.next_playlist_entry(&pid, index) {
                 next.push(item);
             }
         }
         next
     }
 
+    fn can_interrupt(&self) -> bool {
+        !self.paused
+            && self.s["orders_first"] == true
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|e| matches!(e.origin, Origin::Playlist(_) | Origin::Replay))
+    }
+
     fn immediate(&self) -> Option<&Entry> {
-        if self.paused
-            || self.s["orders_first"] != true
-            || matches!(self.current.as_ref()?.origin, Origin::Order(_))
-        {
+        if !self.can_interrupt() {
             return None;
         }
-        self.orders.front()
+        self.orders
+            .iter()
+            .find(|e| matches!(e.origin, Origin::Order(_)))
     }
 
     fn refresh_route(&mut self) {
@@ -705,7 +794,23 @@ impl Engine {
         }
     }
 
+    // The background may end before the priority decoder is ready. Carry
+    // that exact request into take_next without reordering the other entries.
+    fn keep_priority(&mut self) {
+        if let Some(id) = self.immediate().map(|e| e.id)
+            && self.orders.front().is_some_and(|e| e.id != id)
+            && let Some(request) = self.remove_queued(id)
+        {
+            self.orders.push_front(request);
+        }
+    }
+
     fn finish(&mut self, completed: bool) {
+        self.keep_priority();
+        self.finish_current(completed);
+    }
+
+    fn finish_current(&mut self, completed: bool) {
         let Some(e) = self.current.take() else { return };
         let played = e.heard + self.playback.heard();
         if completed || played > 5. {
@@ -736,6 +841,7 @@ impl Engine {
     }
 
     fn failed(&mut self, reason: &str) {
+        self.keep_priority();
         let Some(e) = self.current.take() else { return };
         self.interrupt(0.);
         if matches!(e.origin, Origin::Order(_)) {
@@ -773,28 +879,51 @@ impl Engine {
         if let Some(mut e) = self.current.take() {
             e.heard += self.playback.heard();
             match &e.origin {
-                Origin::Order(_) => {
+                Origin::Order(_) | Origin::Manual => {
                     e.resume_at = self.position + self.playback.resume_position();
                     self.orders.push_front(e)
                 }
                 Origin::Playlist(pid) => {
-                    if let Some(index) = self.lib.find(pid, e.url()) {
+                    if *pid == self.lib.active
+                        && let Some(index) = self.lib.find(pid, e.url())
+                    {
                         self.lib.set_pos(pid, index);
-                        self.resume = Some((e, if at > 3. { at - 1. } else { 0. }));
+                        let at = if at > 3. { at - 1. } else { 0. };
+                        if let Some((prior, at)) = self.resume.replace((e, at))
+                            && at > 0.
+                            && let Origin::Playlist(pid) = &prior.origin
+                            && *pid == self.lib.active
+                        {
+                            self.earlier.insert(
+                                prior.url().to_owned(),
+                                PlaylistPosition {
+                                    pid: pid.clone(),
+                                    at,
+                                    heard: prior.heard,
+                                    gain: prior.gain,
+                                    alternative: prior.alternative,
+                                },
+                            );
+                        }
                     }
                 }
                 Origin::Replay => {}
             }
         }
     }
-    fn play_now(&mut self, id: u64) {
-        if let Some(i) = self.orders.iter().position(|e| e.id == id) {
-            let next = self.orders.remove(i).unwrap();
-            self.requeue(self.elapsed());
-            self.paused = false;
-            let at = next.resume_at;
-            self.select_entry(next, at);
-        }
+    fn remove_queued(&mut self, id: u64) -> Option<Entry> {
+        let i = self.orders.iter().position(|e| e.id == id)?;
+        self.orders.remove(i)
+    }
+    fn play_now(&mut self, id: u64) -> bool {
+        let Some(next) = self.remove_queued(id) else {
+            return false;
+        };
+        self.requeue(self.elapsed());
+        self.paused = false;
+        let at = next.resume_at;
+        self.select_entry(next, at);
+        true
     }
     fn back(&mut self) {
         if self.current.is_some() && (self.elapsed() > 3. || self.previous.is_empty()) {
@@ -817,13 +946,14 @@ impl Engine {
         self.lib.select(pid);
         if matches!(
             self.current.as_ref().map(|e| &e.origin),
-            Some(Origin::Order(_))
+            Some(Origin::Order(_) | Origin::Manual)
         ) {
             self.requeue(0.);
         } else {
-            self.finish(false);
+            self.finish_current(false);
         }
         self.resume = None;
+        self.earlier.clear();
         self.paused = false;
         self.select_entry(next, 0.);
     }
@@ -843,6 +973,7 @@ impl Engine {
                 | "q_move"
                 | "remove"
                 | "pl_move"
+                | "pl_play"
         ) && (d
             .get("instance")
             .is_some_and(|instance| *instance != self.instance)
@@ -908,7 +1039,11 @@ impl Engine {
                 self.wake();
             }
             "back" => self.back(),
-            "play_now" => self.play_now(id),
+            "play_now" => {
+                if !self.play_now(id) {
+                    return Some(json!({"error":"Трека уже нет в очереди"}));
+                }
+            }
             "like" => {
                 if let Some(e) = &self.current {
                     result = self.lib.keep(&e.meta, name);
@@ -921,26 +1056,45 @@ impl Engine {
                     json!({"error":"Нет в истории"})
                 }
             }
-            "q_move" | "remove" => {
-                if let Some(i) = self.orders.iter().position(|e| e.id == id) {
-                    if cmd == "remove" {
-                        let o = self.orders.remove(i).unwrap();
-                        self.answer(&o, false, "убран из очереди");
-                    } else {
-                        let to = if let Some(target) = d.get("target") {
-                            let Some(j) = self.orders.iter().position(|e| *target == e.id) else {
-                                return Some(json!({"error":"Очередь уже изменилась"}));
-                            };
-                            move_to(i, j, d["after"] == true)
-                        } else {
-                            d["to"].as_u64()? as usize
-                        };
-                        if to < self.orders.len() {
-                            let item = self.orders.remove(i).unwrap();
-                            self.orders.insert(to, item);
-                        }
-                    }
+            "remove" => {
+                let Some(o) = self.remove_queued(id) else {
+                    return Some(json!({"error":"Трека уже нет в очереди"}));
+                };
+                self.answer(&o, false, "убран из очереди");
+            }
+            "q_move" => {
+                let Some(i) = self.orders.iter().position(|e| e.id == id) else {
+                    return Some(json!({"error":"Трека уже нет в очереди"}));
+                };
+                let to = if let Some(target) = d.get("target") {
+                    let Some(j) = self.orders.iter().position(|e| *target == e.id) else {
+                        return Some(json!({"error":"Очередь уже изменилась"}));
+                    };
+                    move_to(i, j, d["after"] == true)
+                } else {
+                    d["to"].as_u64()? as usize
+                };
+                if to >= self.orders.len() {
+                    return Some(json!({"error":"Очередь уже изменилась"}));
                 }
+                let item = self.orders.remove(i).unwrap();
+                self.orders.insert(to, item);
+            }
+            "pl_move" if d.get("upcoming").is_some() => {
+                let Some(urls) = d["upcoming"].as_array().filter(|urls| {
+                    d["id"] == self.lib.active
+                        && (2..=4).contains(&urls.len())
+                        && urls.iter().all(Value::is_string)
+                        && self.lib.upcoming().map(|t| &t["url"]).eq(urls.iter())
+                }) else {
+                    return Some(json!({"error":"Очередь плейлиста уже изменилась"}));
+                };
+                let index = |field: &str| urls.iter().position(|u| *u == d[field]);
+                let (Some(from), Some(target)) = (index("url"), index("target")) else {
+                    return Some(json!({"error":"Трека нет в очереди плейлиста"}));
+                };
+                self.lib
+                    .move_upcoming(&pid, from, move_to(from, target, d["after"] == true));
             }
             "pl_move" => {
                 let Some(from) = track_index("from") else {
@@ -994,7 +1148,6 @@ impl Engine {
                 Origin::Playlist(p) => self.lib.get(p).map(|p| p.name.as_str()).unwrap_or_default(),
                 _ => "",
             };
-            view["kind"] = json!(e.kind());
             view["elapsed"] = json!(self.elapsed());
             view["playing"] = json!(live);
             view["loading"] = json!(!self.paused && !live);
@@ -1004,6 +1157,9 @@ impl Engine {
             view["session"] = json!(self.session);
             if !panel {
                 return view;
+            }
+            if let Origin::Playlist(pid) = &e.origin {
+                view["playlist_id"] = json!(pid);
             }
             view["url"] = json!(e.url());
             view["site"] = json!(track.map(|t| t.site.as_str()).unwrap_or_default());
@@ -1028,15 +1184,28 @@ impl Engine {
 
     pub fn snapshot(&self) -> Value {
         let now = self.now(true);
-        let next = self
+        let upcoming: Vec<_> = self
             .lib
-            .peek()
-            .map(|(p, i)| string(&p.tracks[i], "title"))
+            .upcoming()
+            .map(|t| {
+                json!({"url":t["url"], "title":t["title"], "artist":t["artist"],
+                "thumbnail":t["thumbnail"], "duration":t["duration"]})
+            })
+            .collect();
+        let next = upcoming
+            .first()
+            .map(|t| string(t, "title"))
+            .unwrap_or_default();
+        let active_name = self
+            .lib
+            .get(&self.lib.active)
+            .map(|p| p.name.as_str())
             .unwrap_or_default();
         let queue: Vec<_> = self.orders.iter().map(Entry::view).collect();
         json!({"instance":self.instance,"now":now,"paused":self.paused,"added":self.added,"hist":self.log_rev,
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
             "queue":queue,"next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
+            "upcoming":upcoming, "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "stream_device":!string(&self.s,"device_stream").is_empty(),"widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})

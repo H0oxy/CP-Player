@@ -2,6 +2,310 @@ use super::*;
 use std::fs;
 
 #[test]
+fn panel_previews_only_four_playlist_tracks_without_consuming_or_exposing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, (1..=6).map(track).collect());
+    e.lib.set_pos(&pid, 4);
+    let state = e.snapshot();
+    assert_eq!(state["next"], "Song 5");
+    assert_eq!(state["active_name"], e.lib.get(&pid).unwrap().name);
+    let preview = state["upcoming"].as_array().unwrap();
+    assert_eq!(preview.len(), 4);
+    for (item, expected) in preview.iter().zip([5, 6, 1, 2]) {
+        assert_eq!(item["url"], track(expected)["url"]);
+    }
+    assert!(e.widget_snapshot().get("upcoming").is_none());
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().meta, track(5));
+    let name = e.lib.get(&pid).unwrap().name.clone();
+    e.lib.create(&name, true, "");
+    assert_eq!(e.snapshot()["now"]["playlist_id"], pid);
+    assert!(e.widget_snapshot()["now"].get("playlist_id").is_none());
+}
+
+#[test]
+fn background_ending_during_priority_preparation_keeps_the_marked_request_next() {
+    for action in ["completed", "skip", "failed", "paused", "disabled"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let mut e = app.inner.lock();
+        let pid = e.lib.active.clone();
+        e.lib.add(&pid, vec![track(1)]);
+        e.take_next();
+        e.s["orders_first"] = json!(action != "disabled");
+        e.paused = action == "paused";
+        e.enqueue_manual(track(2));
+        let manual = e.orders[0].id;
+        let first = enqueue(&mut e, 3);
+        let second = enqueue(&mut e, 4);
+        let priority = !matches!(action, "paused" | "disabled");
+        assert_eq!(
+            e.snapshot()["priority_eid"],
+            json!(priority.then_some(first))
+        );
+        match action {
+            "completed" => e.finish(true),
+            "failed" => e.failed("unavailable"),
+            _ => {
+                e.command(&json!({"cmd":"skip"}));
+            }
+        }
+        e.take_next();
+        let expected = if priority {
+            [first, manual]
+        } else {
+            [manual, first]
+        };
+        assert_eq!(e.current.as_ref().unwrap().id, expected[0], "{action}");
+        assert_eq!(e.orders[0].id, expected[1], "{action}");
+        assert_eq!(e.orders[1].id, second);
+    }
+}
+
+#[test]
+fn interrupted_song_keeps_its_position_when_another_track_moves_ahead() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, vec![track(1), track(2)]);
+    e.take_next();
+    let background = e.current.as_ref().unwrap().id;
+    e.position = 90.;
+    let order = enqueue(&mut e, 3);
+    e.play_now(order);
+    let drag = json!({"cmd":"pl_move", "id":pid, "url":track(2)["url"], "target":track(1)["url"],
+        "upcoming":[track(1)["url"],track(2)["url"]]});
+    assert_eq!(e.command(&drag), Some(json!({})));
+    e.discard_stale_resume();
+    assert_eq!(e.lookahead()[1].id, background);
+    e.finish(true);
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().meta, track(2));
+    assert_eq!(e.elapsed(), 0.);
+    assert_eq!(e.lookahead()[0].id, background);
+    e.finish(true);
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().id, background);
+    assert_eq!(e.elapsed(), 89.);
+    assert!(e.resume.is_none());
+}
+
+#[tokio::test]
+async fn nested_interruptions_resume_each_song_unless_its_position_was_cancelled() {
+    for action in ["resume", "remove", "switch", "play"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let mut e = app.inner.lock();
+        let pid = e.lib.active.clone();
+        e.lib.add(&pid, vec![track(1), track(2)]);
+        e.take_next();
+        e.position = 90.;
+        e.current.as_mut().unwrap().heard = 90.;
+        let first = enqueue(&mut e, 3);
+        e.play_now(first);
+        e.lib.move_upcoming(&pid, 1, 0);
+        e.discard_stale_resume();
+        e.finish(true);
+        e.take_next();
+        assert_eq!(e.current.as_ref().unwrap().meta, track(2));
+        e.position = 45.;
+        let second = enqueue(&mut e, 4);
+        e.play_now(second);
+        assert_eq!(e.lookahead()[1].resume_at, 89.);
+        match action {
+            "remove" => {
+                e.lib.remove(&pid, string(&track(1), "url"));
+                e.discard_stale_resume();
+                e.lib.add(&pid, vec![track(1)]);
+            }
+            "switch" => {
+                e.lib.create("Other", true, "");
+                e.discard_stale_resume();
+                e.lib.select(&pid);
+            }
+            "play" => {
+                let item = e.lookahead().remove(1);
+                assert_eq!(item.heard, 90.);
+                e.upcoming.push(Preload {
+                    item,
+                    task: tokio::spawn(async {}),
+                    promoted: tokio::sync::watch::channel(false).0,
+                });
+                e.command(&json!({"cmd":"pl_play","id":pid,"url":track(1)["url"]}));
+                assert_eq!(e.current.as_ref().unwrap().meta, track(1));
+                assert_eq!(e.elapsed(), 0.);
+                assert_eq!(e.current.as_ref().unwrap().heard, 0.);
+                assert_eq!(e.current.as_ref().unwrap().resume_at, 0.);
+                assert!(e.resume.is_none() && e.earlier.is_empty());
+                assert_eq!(e.orders[0].id, second);
+                continue;
+            }
+            _ => {}
+        }
+        e.finish(true);
+        e.take_next();
+        assert_eq!(e.current.as_ref().unwrap().meta, track(2));
+        assert_eq!(e.elapsed(), if action == "switch" { 0. } else { 44. });
+        let expected = if action == "resume" { 89. } else { 0. };
+        assert_eq!(e.lookahead()[0].resume_at, expected);
+        e.finish(true);
+        e.take_next();
+        assert_eq!(e.current.as_ref().unwrap().meta, track(1));
+        assert_eq!(e.elapsed(), expected);
+        assert!(e.resume.is_none() && e.earlier.is_empty());
+    }
+}
+
+#[test]
+fn removing_or_switching_away_from_an_interrupted_song_discards_its_position() {
+    for remove in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let mut e = app.inner.lock();
+        let pid = e.lib.active.clone();
+        let other = e.lib.create("Other", false, "");
+        e.lib.add(&pid, vec![track(1)]);
+        e.lib.add(&other, vec![track(1)]);
+        e.take_next();
+        e.position = 90.;
+        let order = enqueue(&mut e, 2);
+        e.play_now(order);
+        if remove {
+            e.lib.remove(&pid, string(&track(1), "url"));
+        } else {
+            e.lib.select(&other);
+        }
+        e.discard_stale_resume();
+        assert!(e.resume.is_none());
+        if remove {
+            e.lib.add(&pid, vec![track(1)]);
+        } else {
+            e.lib.select(&pid);
+        }
+        e.finish(true);
+        e.take_next();
+        assert_eq!(e.elapsed(), 0.);
+    }
+}
+
+#[test]
+fn upcoming_drag_wraps_during_an_order_and_rejects_stale_or_hidden_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, (1..=6).map(track).collect());
+    e.lib.set_pos(&pid, 4);
+    let order = enqueue(&mut e, 7);
+    e.take_next();
+    let urls = |nums: [u8; 4]| nums.map(|n| track(n)["url"].clone());
+    let mut drag = json!({"cmd":"pl_move","instance":e.instance,"id":pid,
+        "upcoming":urls([5,6,1,2]),"url":track(5)["url"],"target":track(1)["url"],"after":true});
+    assert_eq!(e.command(&drag), Some(json!({})));
+    let p = e.lib.get(&pid).unwrap();
+    assert_eq!(p.pos, 4);
+    assert_eq!(p.tracks.as_slice(), [5, 2, 3, 4, 6, 1].map(track));
+    assert_eq!(e.current.as_ref().unwrap().id, order);
+    let rev = e.lib.rev;
+    assert!(e.command(&drag).unwrap()["error"].is_string());
+    drag["upcoming"] = json!(urls([6, 1, 5, 2]));
+    for (field, invalid) in [
+        ("url", track(3)["url"].clone()),
+        ("target", track(4)["url"].clone()),
+        ("id", json!("other")),
+        ("upcoming", json!([track(6)["url"], track(1)["url"]])),
+        ("upcoming", Value::Null),
+    ] {
+        let mut bad = drag.clone();
+        bad[field] = invalid;
+        assert!(e.command(&bad).unwrap()["error"].is_string());
+    }
+    assert_eq!(e.lib.rev, rev);
+    assert_eq!(
+        e.lib
+            .upcoming()
+            .map(|t| t["url"].clone())
+            .collect::<Vec<_>>(),
+        urls([6, 1, 5, 2])
+    );
+    drag["target"] = track(6)["url"].clone();
+    drag["after"] = json!(false);
+    assert_eq!(e.command(&drag), Some(json!({})));
+    assert_eq!(
+        e.lib.get(&pid).unwrap().tracks.as_slice(),
+        (1..=6).map(track).collect::<Vec<_>>()
+    );
+    e.finish(false);
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().meta, track(5));
+}
+
+#[test]
+fn manual_limit_counts_the_playing_track_but_not_twitch_orders() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    for _ in 0..MAX_MANUAL - 1 {
+        assert_eq!(e.enqueue_manual(track(2)), json!({}));
+    }
+    e.take_next();
+    enqueue(&mut e, 1);
+    assert_eq!(e.enqueue_manual(track(3)), json!({}));
+    assert!(e.enqueue_manual(track(4))["error"].is_string());
+    assert_eq!(e.order_count(), 1);
+    e.finish(false);
+    assert_eq!(e.enqueue_manual(track(4)), json!({}));
+    assert_eq!(e.orders.len(), MAX_MANUAL + 1);
+    assert!(replies.try_recv().is_err());
+}
+
+#[test]
+fn manual_entries_share_queue_controls_but_never_twitch_accounting() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    e.s["orders_first"] = json!(true);
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, vec![track(1)]);
+    e.take_next();
+    e.enqueue_manual(track(2));
+    let a = e.orders[0].id;
+    assert!(e.immediate().is_none());
+    let paid = enqueue(&mut e, 3);
+    let state = e.snapshot();
+    assert_eq!(state["queue"][0]["eid"], a);
+    assert_eq!(state["priority_eid"], paid);
+    assert_eq!(e.order_count(), 1);
+    e.play_now(paid);
+    e.enqueue_manual(track(4));
+    let b = e.orders[1].id;
+    e.command(&json!({"cmd":"q_move","eid":b,"target":a,"after":false}));
+    assert_eq!(e.orders[0].id, b);
+    e.command(&json!({"cmd":"play_now","eid":b}));
+    assert_eq!(e.snapshot()["now"]["kind"], "manual");
+    assert_eq!(e.orders[0].id, paid);
+    assert!(e.immediate().is_none());
+    e.cancel_orders();
+    assert_eq!(e.order_count(), 0);
+    assert_eq!(e.current.as_ref().unwrap().id, b);
+    assert_eq!(e.orders[0].id, a);
+    assert_eq!(e.log.len(), 1);
+    e.command(&json!({"cmd":"play_now","eid":a}));
+    assert_eq!(e.orders[0].id, b);
+    e.command(&json!({"cmd":"remove","eid":b}));
+    e.finish(false);
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().meta, track(1));
+    assert!(e.orders.is_empty());
+    assert_eq!(e.log.len(), 1);
+    assert!(replies.try_recv().is_err());
+}
+
+#[test]
 fn failed_history_is_recovered_before_twitch_can_issue_a_refund() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.json");
@@ -53,6 +357,13 @@ fn stale_actions_and_stale_drop_targets_are_harmless() {
     assert!(e.s["blacklist"].as_array().unwrap().is_empty());
     assert_eq!(e.current.as_ref().unwrap().id, a);
     assert!(!e.paused && replies.try_recv().is_err());
+    for cmd in ["q_move", "remove", "play_now"] {
+        let result = e.command(&json!({"cmd":cmd,"eid":a,"target":c})).unwrap();
+        assert!(result["error"].is_string());
+    }
+    assert_eq!(e.current.as_ref().unwrap().id, a);
+    assert_eq!(e.orders.len(), 3);
+    assert!(replies.try_recv().is_err());
     let err = e
         .command(&json!({"cmd":"q_move","eid":b,"target":a,"after":true,"to":2}))
         .unwrap();
@@ -234,11 +545,12 @@ async fn failed_priority_order_leaves_the_background_and_next_order_intact() {
         let pid = e.lib.active.clone();
         e.lib.add(&pid, vec![track(1)]);
         e.take_next();
+        e.enqueue_manual(track(4));
         generation = e.generation;
         id = enqueue(&mut e, 2);
         enqueue(&mut e, 3);
         assert!(
-            e.orders[0]
+            e.orders[1]
                 .ready
                 .set(Err(music::Unavailable("blocked".into())))
                 .is_ok()
@@ -248,7 +560,9 @@ async fn failed_priority_order_leaves_the_background_and_next_order_intact() {
     let e = app.inner.lock();
     assert_eq!(e.generation, generation);
     assert_eq!(e.current.as_ref().unwrap().meta, track(1));
-    assert_eq!(e.orders[0].meta, track(3));
+    assert_eq!(e.orders[0].meta, track(4));
+    assert_eq!(e.orders[1].meta, track(3));
+    assert_eq!(e.immediate().unwrap().meta, track(3));
     assert_eq!(replies.try_recv().unwrap(), ("2".into(), false));
 }
 
@@ -315,7 +629,7 @@ async fn immediate_orders_wait_for_first_pcm_and_do_not_overtake() {
         )
         .route("/{name}", get(full));
     let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-    let (background, first) = {
+    let (background, manual, first, second) = {
         let mut e = app.inner.lock();
         e.s["music_sites"] = json!(["127.0.0.1"]);
         e.s["orders_first"] = json!(true);
@@ -337,11 +651,12 @@ async fn immediate_orders_wait_for_first_pcm_and_do_not_overtake() {
             Origin::Order("two".into()),
             format!("{base}/two.wav"),
         );
-        let ids = (bg.id, one.id);
+        let manual = local(&mut e, Origin::Manual, format!("{base}/manual.wav"));
+        let ids = (bg.id, manual.id, one.id, two.id);
         e.lib.add(&pid, vec![bg.meta.clone()]);
         e.select_entry(bg, 0.);
         e.command(&json!({"cmd":"pause"}));
-        e.orders.extend([one, two]);
+        e.orders.extend([manual, one, two]);
         assert!(e.immediate().is_none() && e.paused);
         e.command(&json!({"cmd":"pause"}));
         ids
@@ -364,11 +679,21 @@ async fn immediate_orders_wait_for_first_pcm_and_do_not_overtake() {
         .unwrap_or_else(|_| panic!("waiting for {id}, current {}", app.inner.lock().snapshot()))
     };
     wait(background).await;
-    assert_eq!(app.inner.lock().orders[0].id, first);
+    assert_eq!(app.inner.lock().snapshot()["priority_eid"], first);
     release.add_permits(1);
     wait(first).await;
-    let e = app.inner.lock();
-    assert!(e.immediate().is_none() && e.orders.len() == 1 && e.resume.is_some());
+    {
+        let mut e = app.inner.lock();
+        assert!(e.immediate().is_none() && e.orders.len() == 2 && e.resume.is_some());
+        e.command(&json!({"cmd":"skip","eid":first}));
+    }
+    wait(manual).await;
+    {
+        let mut e = app.inner.lock();
+        assert!(e.immediate().is_none() && e.orders.len() == 1 && e.resume.is_some());
+        e.command(&json!({"cmd":"skip","eid":manual}));
+    }
+    wait(second).await;
     worker.abort();
     server.abort();
 }

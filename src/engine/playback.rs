@@ -163,7 +163,7 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
             Err(Failure::Stream(err)) => err.to_string(),
             Err(Failure::StreamDevice(reason) | Failure::Rejected(reason)) => reason,
         };
-        let rejected = e.orders.pop_front().unwrap();
+        let rejected = e.remove_queued(id).unwrap();
         e.answer(&rejected, false, &reason);
         e.wake();
         return;

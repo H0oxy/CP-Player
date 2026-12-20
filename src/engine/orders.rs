@@ -44,12 +44,12 @@ impl Entry {
 impl Engine {
     pub fn order_count(&self) -> usize {
         self.checking.len()
-            + self.orders.len()
-            + usize::from(
-                self.current
-                    .as_ref()
-                    .is_some_and(|e| matches!(e.origin, Origin::Order(_))),
-            )
+            + self
+                .orders
+                .iter()
+                .chain(&self.current)
+                .filter(|e| matches!(e.origin, Origin::Order(_)))
+                .count()
     }
 
     pub(super) fn event(&mut self, entry: &Entry, status: &str) {
@@ -188,7 +188,12 @@ impl Engine {
     }
 
     fn check_for(&mut self, query: String) -> Arc<Check> {
-        let imminent = !self.paused && self.orders.len() < self.prefetch_count();
+        let imminent = !self.paused && self.orders.len() < self.prefetch_count()
+            || self.can_interrupt()
+                && self
+                    .orders
+                    .iter()
+                    .all(|e| matches!(e.origin, Origin::Manual));
         self.checks.retain(|c| c.strong_count() > 0);
         if let Some(check) = self
             .checks

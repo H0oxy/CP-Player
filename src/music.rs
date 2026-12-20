@@ -300,18 +300,24 @@ fn metadata(e: &Value) -> Value {
         "duration":e["duration"].as_f64().unwrap_or_default(),"thumbnail":thumb})
 }
 
-pub async fn listing(url: &str, proxy: &str) -> Result<(String, Vec<Value>, bool, bool)> {
-    let info = extract(
-        url,
-        proxy,
-        &[
-            "--flat-playlist",
-            "--playlist-end",
-            "501",
-            "--ignore-no-formats-error",
-        ],
-    )
-    .await?;
+pub async fn listing(
+    url: &str,
+    proxy: &str,
+    single: bool,
+) -> Result<(String, Vec<Value>, bool, bool)> {
+    // A dock add may be a watch link with a list parameter. Resolve the
+    // selected video only, and never fetch a whole list just to reject it.
+    let mut opts = vec![
+        "--flat-playlist",
+        "--ignore-no-formats-error",
+        "--playlist-end",
+    ];
+    if single {
+        opts.extend(["1", "--no-playlist"]);
+    } else {
+        opts.push("501");
+    }
+    let info = extract(url, proxy, &opts).await?;
     let entries = info["entries"].as_array();
     let many = entries.is_some();
     let list = entries

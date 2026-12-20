@@ -610,6 +610,31 @@ impl Library {
         self.save();
     }
 
+    pub fn upcoming(&self) -> impl Iterator<Item = &Value> {
+        self.peek().into_iter().flat_map(|(p, first)| {
+            (0..p.tracks.len().min(4))
+                .map(move |offset| &p.tracks[(first + offset) % p.tracks.len()])
+        })
+    }
+
+    // The preview starts at the same slot after a drag. Only adjacent
+    // tracks in the visible window move, even across the end of the list.
+    pub fn move_upcoming(&mut self, pid: &str, mut from: usize, to: usize) {
+        let Some(p) = self.get_mut(pid) else { return };
+        let n = p.tracks.len();
+        if from == to || from.max(to) >= n.min(4) {
+            return;
+        }
+        let first = p.pos % n;
+        let tracks = Arc::make_mut(&mut p.tracks);
+        while from != to {
+            let next = if from < to { from + 1 } else { from - 1 };
+            tracks.swap((first + from) % n, (first + next) % n);
+            from = next;
+        }
+        self.save();
+    }
+
     pub fn shuffle(&mut self, pid: &str) {
         if let Some(p) = self.get_mut(pid) {
             Arc::make_mut(&mut p.tracks).shuffle(&mut rand::rng());
