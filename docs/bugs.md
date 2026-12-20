@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[OBS Bridge and audio](bugs-bridge.md)
+
 [OBS canvas placement](bugs-obs-canvas.md)
 
 [Widget transitions and seeking](bugs-widgets-082.md)

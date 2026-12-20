@@ -532,6 +532,14 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
         return Ok(error(RESTARTED));
     }
     let mut changes = serde_json::Map::new();
+    if d["widget_theme"] == "glass" && !crate::bridge::available(&server.app.inner.lock()) {
+        return Ok(error(
+            "Сначала установите CP Player Bridge, перезапустите OBS и добавьте виджет в активную сцену",
+        ));
+    }
+    if d["device_self"] == crate::bridge::AUDIO || d["device_stream"] == crate::bridge::AUDIO {
+        return Ok(error("Используйте настройку виртуального кабеля"));
+    }
     if let Some(password) = d.get("obs_password") {
         let password = password
             .as_str()
@@ -650,6 +658,46 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
 async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     let cmd = d["cmd"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
     let app = &server.app;
+    if matches!(cmd, "bridge_install" | "bridge_audio" | "bridge_widget") {
+        if d["instance"] != app.inner.lock().instance {
+            return Ok(error(RESTARTED));
+        }
+        if d["confirmed"] != true {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if cmd == "bridge_install" {
+            match tokio::task::spawn_blocking(crate::bridge::install).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => return Ok(error(format!("{err:#}"))),
+                Err(_) => return Ok(error("Не удалось установить CP Player Bridge")),
+            }
+            let mut e = app.inner.lock();
+            let result = update_settings(&mut e, |s| {
+                s["obs_bridge"] = json!(true);
+                if d["canvas"] == true {
+                    s["obs_canvas"] = json!(true);
+                }
+            });
+            if result.0["ok"] == true {
+                crate::bridge::sync(&mut e);
+                e.obs.changed.notify_one();
+            }
+            return Ok(result);
+        }
+        if !crate::bridge::online(&app.inner.lock()) {
+            return Ok(error("Сначала установите Bridge и перезапустите OBS"));
+        }
+        if let Err(err) = crate::bridge::setup_source(cmd == "bridge_audio").await {
+            return Ok(error(err));
+        }
+        if cmd == "bridge_widget" {
+            return Ok(response(json!({})));
+        }
+        let mut e = app.inner.lock();
+        let result = update_settings(&mut e, |s| s["device_stream"] = json!(crate::bridge::AUDIO));
+        crate::bridge::sync(&mut e);
+        return Ok(result);
+    }
     if cmd.starts_with("tw_") {
         if d.get("instance")
             .is_some_and(|id| *id != app.inner.lock().instance)
@@ -1721,6 +1769,37 @@ mod tests {
             assert!(text(&reply["error"]).contains("player.json"));
             assert_eq!(app.inner.lock().s, before);
         }
+    }
+
+    #[tokio::test]
+    async fn bridge_needs_explicit_confirmation_and_a_live_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        let instance = app.inner.lock().instance;
+        for cmd in ["bridge_install", "bridge_audio", "bridge_widget"] {
+            let req = post_request("/api/cmd", json!({"cmd":cmd,"instance":instance}));
+            assert_eq!(
+                router.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::BAD_REQUEST
+            );
+            let stale = post_request(
+                "/api/cmd",
+                json!({"cmd":cmd,"confirmed":true,"instance":null}),
+            );
+            assert_eq!(json_response(&router, stale).await["ok"], false);
+        }
+        for patch in [
+            json!({"widget_theme":"glass"}),
+            json!({"device_stream":crate::bridge::AUDIO}),
+        ] {
+            let req = post_request("/api/settings", patch);
+            assert_eq!(json_response(&router, req).await["ok"], false);
+        }
+        let e = app.inner.lock();
+        assert_eq!(e.s["obs_bridge"], false);
+        assert_eq!(e.s["device_stream"], "");
+        assert_eq!(e.s["widget_theme"], "island");
     }
 
     #[tokio::test]

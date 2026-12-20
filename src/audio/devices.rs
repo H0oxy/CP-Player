@@ -74,7 +74,10 @@ impl Devices {
         let devices = std::mem::take(&mut *idle.lock()).upgrade()?;
         if devices.own != own
             || devices.stream != stream
-            || !devices.route.lock().attach(playback, !stream.is_empty())
+            || !devices.route.lock().attach(
+                playback,
+                !stream.is_empty() && stream != crate::bridge::AUDIO,
+            )
         {
             return None;
         }
@@ -87,6 +90,22 @@ impl Devices {
         stream: &str,
         notice: &impl Fn(String),
     ) -> Result<Arc<Self>> {
+        let cable = stream == crate::bridge::AUDIO;
+        if cable {
+            // A new playback gets a fresh stream cursor. It cannot inherit a
+            // hardware mirror or count frames still waiting for the OBS mixer.
+            let tx = crate::bridge::Sender::open();
+            if tx.is_none() {
+                let msg = "Нет связи с виртуальным кабелем OBS";
+                if playback.buffers.lock().stream_required {
+                    bail!(StreamUnavailable(msg.into()))
+                }
+                notice(msg.into());
+            }
+            let mut buffers = playback.buffers.lock();
+            buffers.reconnect_bridge = tx.is_none();
+            buffers.bridge = tx;
+        }
         if let Some(devices) = Self::checkout(playback, own, stream) {
             return Ok(devices);
         }
@@ -105,7 +124,7 @@ impl Devices {
             Err(e) => return Err(e),
         };
         let mut streams = vec![start(&route, main, false)?];
-        if !stream.is_empty() {
+        if !stream.is_empty() && !cable {
             playback.buffers.lock().mirror = Some(VecDeque::with_capacity(MAX_LAG));
             match device(stream).and_then(|d| start(&route, d, true)) {
                 Ok(s) => streams.push(s),

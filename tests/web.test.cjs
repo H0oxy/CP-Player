@@ -1386,7 +1386,7 @@ test("canvas setup saves only the changed preference and clears a pasted OBS pas
   assert.equal(port.value,"4455");
   box.checked=true;
   await box.onchange();
-  assert.ok(get("obs-setup").open);
+  assert.ok(!get("obs-setup").open);
   assert.deepEqual(posts.at(-1),{instance:7,obs_canvas:true});
   port.value="65536";
   await port.onchange();
@@ -1403,6 +1403,51 @@ test("canvas setup saves only the changed preference and clears a pasted OBS pas
   assert.equal(get("obs-setup").open,false);
   await get("obs-forget").onclick();
   assert.deepEqual(posts.at(-1),{instance:7,obs_password:""});
+});
+
+test("glass and OBS source setup wait for confirmation and recheck the player instance",async()=>{
+  const state={instance:7,widget:"mini",widget_theme:"ticket",queue:[],notices:[]};
+  const prefs={ok:true,instance:7,devices:[],music_sites:[],widget_theme:"ticket"};
+  const {get,posts,run,tick}=await page("panel",{"/api/state":state,"/api/settings":prefs,"/api/cmd":{ok:true}});
+  await run("loadSettings()");
+  const select=get("s-widget-theme"), items=get("menu-items");
+  select.value="glass";
+  await select.onchange();
+  assert.equal(select.value,"ticket");
+  assert.equal(items.children[2].textContent,"Установить Bridge");
+  assert.deepEqual(posts,[]);
+  await items.children[2].onclick();
+  assert.deepEqual(posts.at(-1),{cmd:"bridge_install",instance:7,confirmed:true,canvas:false});
+  get("menu").close();
+  state.bridge={installed:true,online:true,api:true};
+  state.obs_status="missing";
+  await tick();
+  get("bridge-install").onclick();
+  assert.equal(items.children[2].textContent,"Добавить в OBS");
+  await items.children[2].onclick();
+  assert.equal(posts.at(-1).cmd,"bridge_widget");
+  get("menu").close();
+  get("bridge-cable").onclick();
+  assert.match(items.children[1].textContent,/дублироваться/);
+  assert.equal(posts.length,2);
+  await items.children[2].onclick();
+  assert.equal(posts.at(-1).cmd,"bridge_audio");
+  get("menu").close();
+  get("bridge-cable").onclick();
+  const old=items.children[2];
+  await run("S={...S,instance:8}");
+  await old.onclick();
+  assert.equal(posts.length,3);
+});
+
+test("glass falls back until the native filter renders",async()=>{
+  const state={instance:7,widget:"mini",widget_theme:"glass",now:{eid:3,playing:true,title:"Song",duration:95}};
+  const {get,tick}=await page("widget",{"/api/state":state});
+  for (const active of [false,true,false]) {
+    state.glass_active=active;
+    await tick();
+    assert.equal(get("island").classList.contains("glass"),active);
+  }
 });
 
 test("widget applies canvas anchor to the visible area and resets when OBS disconnects", async()=>{
@@ -1423,7 +1468,7 @@ test("widget applies canvas anchor to the visible area and resets when OBS disco
   }
 });
 
-test("the dock gallery previews the same six designs without saving on hover or changing mode", async () => {
+test("the dock gallery previews all seven designs without saving on hover or changing mode", async () => {
   const state = {instance:17,rev:0,queue:[],notices:[],widget:"off",widget_theme:"island"};
   const data = {"/api/state":state,"/api/settings":{ok:true}};
   const mounted = [];
@@ -1440,7 +1485,15 @@ test("the dock gallery previews the same six designs without saving on hover or 
   assert.equal(gallery.parentElement,get("studio-pages"));
   assert.equal(run("galleryButton"),get("designs"));
   assert.equal(get("designs")["aria-expanded"],"true");
-  assert.equal(gallery.children.length,6);
+  assert.equal(gallery.children.length,7);
+  const glass=gallery.children[6];
+  assert.ok(glass.classList.contains("locked"));
+  glass.onclick();
+  assert.ok(get("menu").open);
+  assert.equal(get("menu-title").textContent,"Жидкое стекло");
+  assert.match(get("menu-items").children[1].textContent,/закрыть OBS/);
+  assert.deepEqual(posts,[]);
+  get("menu").close();
   assert.deepEqual(mounted,["vinyl","poster","orbit","ticket","cassette"]);
   const orbit=gallery.children[3];
   assert.equal(orbit["aria-label"],"Орбита");
@@ -1468,6 +1521,11 @@ test("the dock gallery previews the same six designs without saving on hover or 
   await orbit.onclick();
   assert.equal(posts.length,1);
   assert.equal(mounted.length,5);
+  state.bridge={installed:true,online:true,api:true,glass:true};
+  await tick();
+  get("designs").onclick();
+  await glass.onclick();
+  assert.deepEqual(posts.at(-1),{instance:17,widget_theme:"glass"});
   get("designs").onclick();
   data["/api/state"]={...state,instance:18};
   await tick();

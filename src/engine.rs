@@ -1410,6 +1410,9 @@ impl Engine {
         let mut state = json!({"cover_preload":self.cover_preload(),"instance":self.instance,"now":self.now(false),"paused":self.paused,
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "widget":self.s["widget_mode"],"widget_theme":self.s["widget_theme"],"expand":self.s["widget_expand"]});
+        if self.s["widget_theme"] == "glass" {
+            state["glass_active"] = json!(self.obs.bridge["drawing"] == true);
+        }
         if !self.obs.views.is_null() {
             state["canvas"] = self.obs.views.clone();
         }
@@ -1447,6 +1450,7 @@ impl Engine {
             "pending":self.pending_view(),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
+            "bridge":self.obs.bridge,"glass_active":self.obs.bridge["drawing"]==true,
             "canvas":self.obs.views,"obs_status":self.obs.status,"obs_canvas":self.s["obs_canvas"],
             "stream_device":!string(&self.s,"device_stream").is_empty(),"widget_theme":self.s["widget_theme"],
             "widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})

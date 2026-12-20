@@ -353,6 +353,21 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .design-face::before{inset:-35%;z-index:-1;background:var(--cover,none) center/cover;filter:blur(19px) saturate(1.3);opacity:.4}
 .design-face::after{inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #ffffff20}
 .design[data-design=island]{--wash:#766296}
+.design[data-design=glass]{--wash:#346d89}
+.design[data-design=glass] .design-island,.island.glass{
+  background:linear-gradient(125deg,#d9f6ff40,#202b424a 38%,#07102188);
+  backdrop-filter:blur(8px) saturate(1.45);
+  box-shadow:inset 0 1px #fff9,inset 0 -1px #fff5,inset 1px 0 5px #fff3,0 5px 14px #0003}
+.design[data-design=glass] .design-island::before,.island.glass::before{opacity:.13}
+.design[data-design=glass] .design-art{background:linear-gradient(120deg,#1d3265,#6ac1ce 42%,#9d6899 68%,#533873)}
+.design.locked .design-art::after{content:"Bridge";position:absolute;z-index:2;right:4px;top:4px;
+  color:#fff;background:#111429bd;border:1px solid #fff3;border-radius:20px;padding:2px 6px;font-size:10px}
+.bridge-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bridge-row button{color:var(--lilac);font-weight:550;font-size:13px;flex:none}
+.bridge-row .ready{color:#69d99e}
+.bridge-note,.bridge-warning{font-size:14px;line-height:1.45;color:#d0ced8;margin:0 0 14px}
+.bridge-warning{padding:10px 12px;border-radius:12px;background:#ffc37312;color:#ffdaab}
+.bridge-warning+.pbtn{width:100%;min-height:42px;border-radius:14px}
 .design[data-design=vinyl]{--wash:#a35b50}
 .design[data-design=poster]{--wash:#a96288}
 .design[data-design=orbit]{--wash:#45589b}
@@ -765,6 +780,8 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
         <div class="pref-box">
           <label class="pref-pick">Себе<select id="s-dev-self"></select></label>
           <label class="pref-pick">На стрим<select id="s-dev-stream"></select></label>
+          <div class="bridge-row"><div>Виртуальный кабель<div class="hint" id="cable-state"></div></div>
+            <button type="button" id="bridge-cable">Настроить</button></div>
           <label class="check"><input type="checkbox" id="s-norm"><span>Одинаковая громкость треков
             <small>Сглаживает разницу между тихими и громкими песнями.</small></span></label>
           <label class="pref-pick">Подготовить заранее<select id="s-prefetch">
@@ -788,21 +805,24 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
               <option value="island">Островок</option><option value="vinyl">Винил</option>
               <option value="poster">Постер</option><option value="orbit">Орбита</option>
               <option value="ticket">Билет</option><option value="cassette">Кассета</option>
+              <option value="glass">Жидкое стекло</option>
             </select></label>
             <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Анимации обложек и переходов</span></label>
             <label class="check"><input type="checkbox" id="s-music-glow"><span>Свечение в такт музыке
               <small>Цвет берётся с обложки. Каждая сторона реагирует на свой канал.</small></span></label>
+            <div class="bridge-row"><div>CP Player Bridge<div class="hint" id="bridge-state" role="status"></div></div>
+              <button type="button" id="bridge-install">Подключить</button></div>
             <label class="check"><input type="checkbox" id="s-obs-canvas" aria-controls="obs-link"><span>Учитывать положение на холсте
               <small>Внизу виджет раскрывается вверх, у края — к центру. Направление меняется при перемещении в OBS.</small></span></label>
             <div id="obs-link" class="hidden">
               <p class="hint" id="obs-state" role="status"></p>
-              <details id="obs-setup"><summary>Как подключить OBS<svg><use href="#i-right"/></svg></summary>
+              <details id="obs-setup"><summary>WebSocket вручную<svg><use href="#i-right"/></svg></summary>
                 <div id="obs-password-row" class="flex">
                   <input class="inp" id="s-obs-password" type="password" placeholder="Пароль сервера OBS" aria-label="Пароль сервера OBS" autocomplete="new-password" maxlength="128">
                   <button id="obs-forget" type="button" class="hidden">Забыть</button>
                 </div>
                 <ol class="hint">
-                  <li>В OBS 28 или новее откройте «Инструменты» → «Настройки сервера WebSocket» и включите сервер. Оставьте вход по паролю включённым.</li>
+                  <li>В OBS 28 или новее откройте «Сервис» → «Настройки сервера WebSocket» и включите сервер. Оставьте вход по паролю включённым.</li>
                   <li>Нажмите «Показать сведения о подключении». Если порт отличается, сначала измените его ниже.</li>
                   <li>Скопируйте пароль сервера и вставьте в поле выше. При ручном вводе нажмите Enter.</li>
                   <li>Добавьте виджет как источник «Браузер» прямо в активную сцену. Оставьте всю рамку 500 × 440 внутри холста.</li>
@@ -1099,7 +1119,7 @@ function makeGallery() {
     const host=h("span"), art=h("span",{class:"design-art"},host);
     const face=h("span",{class:"design-face","aria-hidden":"true"},art,h("span",{class:"design-label",text:label},icon("check")));
     const button=h("button",{type:"button",class:"design","aria-label":label,"data-design":name},face);
-    const tile={name,button,...(name==="island" ? islandSample(host) : themeSample(host,name))};
+    const tile={name,button,...(name==="island" || name==="glass" ? islandSample(host) : themeSample(host,name))};
     button.onpointermove = event => tiltTile(tile,event);
     button.onpointerleave = button.onpointercancel = () => { if (inspecting===tile) inspectTile(null); };
     button.onclick = () => chooseDesign(name);
@@ -1119,11 +1139,16 @@ function refreshGallery() {
   const name = (!edit?.error && edit?.body.widget_theme) || S?.widget_theme || "island";
   for (const tile of tiles) {
     tile.button.setAttribute("aria-pressed",String(tile.name===name));
+    if (tile.name==="glass") {
+      tile.button.classList.toggle("locked",!S?.bridge?.glass);
+      tile.button.title=S?.bridge?.glass?"Жидкое стекло":"Требуется CP Player Bridge";
+    }
     drawTile(tile,tile===inspecting);
   }
 }
 function chooseDesign(name) {
   if (S?.instance == null || !galleryButton) return;
+  if (name==="glass" && !S.bridge?.glass) return bridgePrompt("glass");
   const previous = edits.get("widget_theme");
   const saved = name !== (S.widget_theme || "island") || previous
     ? queueEdit(gallery,"widget_theme",name,0) : null;
@@ -1319,6 +1344,7 @@ function applyState(s) {
       S?.now?.eid !== s.now.eid || S?.now?.session !== s.now.session) clearMeter();
   else if (!s.music_glow && S.music_glow) previewLights();
   S = s;
+  if (tab==="set") updateBridge(s);
   if (tab==="set" && settingsInstance===s.instance && s.widget_theme && !edits.has("widget_theme"))
     $("s-widget-theme").value=s.widget_theme;
   if (tab==="set" && settingsInstance===s.instance) {
@@ -1490,6 +1516,7 @@ function renderNow(s) {
     themePreview.art(coverSrc);
     themePreview.progress(n?.elapsed || 0, n?.duration || 0);
   }
+  $("island").classList.toggle("glass",s.widget_theme==="glass" && !!s.glass_active);
   $("island").classList.toggle("hidden", s.widget === "off" || !!themed);
   if (s.widget !== lastMode) {
     const off = s.widget === "off";
@@ -2384,12 +2411,13 @@ async function loadSettings() {
   const fill = (sel, first, cur) => {
     const names = s.devices.includes(cur) || !cur ? s.devices : [cur, ...s.devices];
     sel.replaceChildren(h("option", {value: "", text: first}),
-      ...names.map(n => h("option", {value: n, text: n + (s.devices.includes(n) ? "" : " — не найдено")})));
+      ...names.map(n => h("option", {value: n, text: n + (s.devices.includes(n) || n==="CP Player Bridge" ? "" : " — не найдено")})));
     sel.value = cur;
     sel.title = sel.selectedOptions?.[0]?.textContent || "";
   };
   fill($("s-dev-self"), "Системное по умолчанию", s.device_self);
   fill($("s-dev-stream"), "Нет — один выход на всё", s.device_stream);
+  updateBridge(S);
   const cable = s.devices.find(n => /cable input/i.test(n));
   if (cable && !s.device_stream) $("s-dev-stream").options[0].textContent = "Нет — один выход (есть " + cable + ")";
   if (!edits.has("client_id")) $("s-client-id").value = s.client_id || "";
@@ -2520,6 +2548,10 @@ for (const [id,key] of Object.entries({
   const number = ["views","likes","max"].includes(id);
   const change = delay => {
     const v = String(field.value).trim();
+    if (key==="widget_theme" && v==="glass" && !S?.bridge?.glass) {
+      field.value=S?.widget_theme || "island";
+      return bridgePrompt("glass");
+    }
     if (key.startsWith("device_")) field.title = field.selectedOptions?.[0]?.textContent || "";
     const value = ["first","norm","cover-transition","music-glow"].includes(id) ? field.checked
       : number || id === "prefetch" ? +v : id === "sites" ? v.split("\n").map(x => x.trim()).filter(Boolean) : v;
@@ -2538,18 +2570,94 @@ for (const [id,key] of Object.entries({
     field.onchange = () => { if (edits.has(key)) return change(0); };
   } else field.onchange = () => change(0);
 }
+function bridgeInfo(s=S) {
+  const b=s?.bridge || {};
+  if (!b.installed) return "Автоматическое подключение к OBS 33 без пароля и отдельного сервера.";
+  if (s.obs_status==="busy") return "Bridge подключён к другому экземпляру плеера.";
+  if (!b.online) return "Запустите OBS заново. Если Bridge не появился, проверьте его в менеджере плагинов.";
+  if (!b.api) return "Проверьте, включён ли встроенный плагин obs-websocket в OBS.";
+  if (!b.shader) return "Связь установлена, но видеокарта не запустила эффект стекла.";
+  if (s.obs_status==="hidden") return "Включите видимость виджета в активной сцене OBS.";
+  if (s.obs_status==="missing") return "Нет виджета в активной сцене. Если он уже добавлен, проверьте видимость и вынесите его из группы.";
+  if (!b.glass) return "Поместите виджет целиком на холст без группы, поворота и обрезки. Оставьте одну копию каждого размера.";
+  if (s.widget_theme==="glass" && !b.drawing) return "Жду кадр виджета. Проверьте, что источник полностью внутри холста.";
+  return "Подключено к OBS · без ввода пароля";
+}
+
+function updateBridge(s) {
+  const b=s?.bridge || {};
+  text("bridge-state",bridgeInfo(s));
+  const missing=b.api && s.obs_status==="missing";
+  $("bridge-install").classList.toggle("hidden",!!b.online && !missing);
+  text("bridge-install",missing?"Добавить виджет":b.installed?"Проверить":"Подключить");
+  $("bridge-state").classList.toggle("ready",!!b.online && !!b.api);
+  $("obs-setup").classList.toggle("hidden",!!b.installed);
+  text("cable-state",b.audio ? b.receiving ? "Отдельный источник OBS готов принимать музыку." :
+    "Источник недоступен. Проверьте активную сцену и звук в микшере." :
+    "Передаёт музыку прямо в OBS с отдельной громкостью. Драйвер не нужен.");
+  text("bridge-cable",b.audio?"Проверить":"Настроить");
+  $("cable-state").classList.toggle("ready",!!b.audio && !!b.receiving);
+}
+
+function bridgePrompt(purpose) {
+  const b=S?.bridge || {};
+  const cable=purpose==="audio";
+  const setup=cable && b.online;
+  const widget=!cable && b.api && S.obs_status==="missing";
+  const blocked=S?.obs_status==="busy" || !cable && !widget && b.online;
+  const title=widget?"Добавить виджет":setup?"Виртуальный кабель":purpose==="glass"?"Жидкое стекло":"CP Player Bridge";
+  const details=widget?
+    "Добавим в текущую сцену OBS источник «CP Player · Виджет» размером 500 × 440. Его можно переместить в любой угол холста.":
+    setup?
+    "Добавим «CP Player · Музыка» в текущую сцену OBS и выберем отдельный выход плеера со следующего трека. Остальные источники останутся как есть.":
+    blocked?bridgeInfo():
+    "Установим локальный плагин CP Player Bridge для OBS Studio 33 (Windows x64). Он подключит плеер к OBS без пароля. Станут доступны преломление фона и виртуальный кабель.";
+  const warning=widget?"Если виджет уже есть, сначала проверьте его видимость и вынесите из группы. Настройка доступна вне эфира и записи.":
+    setup?"Если OBS уже захватывает звук ваших наушников, музыка может дублироваться. Проверьте микшер перед эфиром.":
+    S?.obs_status==="busy"?"Закройте второй плеер. Подключение восстановится автоматически.":
+    blocked?"Стекло станет доступно после проверки плагина и источника.":
+    "После установки нужно полностью закрыть OBS и запустить снова. Эфир не прервётся автоматически.";
+  const instance=S?.instance;
+  const note=h("p",{class:"bridge-note",text:details});
+  const alert=h("p",{class:"bridge-warning",text:warning});
+  const accept=h("button",{class:"pbtn",text:blocked?"Понятно":widget?"Добавить в OBS":setup?"Настроить в OBS":"Установить Bridge"});
+  accept.onclick=async()=>{
+    if (blocked) return menu.close();
+    if (instance==null || instance!==S?.instance || accept.disabled) return;
+    accept.disabled=true;
+    accept.textContent=setup || widget?"Настраиваю…":"Устанавливаю…";
+    const result=await post("/api/cmd",{cmd:widget?"bridge_widget":setup?"bridge_audio":"bridge_install",instance,confirmed:true,canvas:purpose==="canvas"});
+    if (menu.open && accept.parentNode===$("menu-items")) {
+      text("menu-title",result.ok ? widget?"Виджет добавлен":setup?"Кабель подключён":"Bridge установлен" : "Не удалось подключить");
+      note.textContent=result.ok ? widget?"Расположите виджет в OBS и выберите его оформление в галерее.":setup?"Громкость для зрителей регулируется отдельно в разделе «На стрим». Новый выход заработает со следующего трека.":
+        "Перезапустите OBS после эфира. "+(cable?"Затем нажмите «Настроить» у виртуального кабеля.":purpose==="glass"?"Затем выберите «Жидкое стекло» в галерее.":"Плеер подключится автоматически.") : result.error;
+      alert.classList.add("hidden");
+      accept.textContent="Понятно";
+      accept.disabled=false;
+      accept.onclick=()=>menu.close();
+    }
+    await tick();
+    if (tab==="set") loadSettings();
+  };
+  openMenu(title,[note,alert,accept]);
+}
+$("bridge-install").onclick=()=>bridgePrompt("canvas");
+$("bridge-cable").onclick=()=>bridgePrompt("audio");
+
 function obsStatus(status) {
   $("obs-link").classList.toggle("hidden",!$("s-obs-canvas").checked);
   const label={
     offline:"Нет связи с OBS. Проверьте сервер и порт. Повторим автоматически.",
     password:"OBS запрашивает пароль сервера. Вставьте его ниже.",
     rejected:"OBS отклонил пароль. Проверьте данные подключения.",
+    busy:"Bridge подключён к другому экземпляру плеера.",
+    hidden:"Виджет скрыт в активной сцене OBS.",
     missing:"OBS подключён. Не вижу виджет в активной сцене. Проверьте адрес и вынесите источник из группы.",
     multiple:"В сцене несколько копий виджета. Оставьте одну видимую копию каждого размера.",
     unsupported:"Не могу определить границы. Уберите поворот, отражение и ограничивающую рамку в OBS.",
     ready:"OBS подключён · направление выбирается автоматически"
   }[status] || "Подключаюсь к OBS…";
-  text("obs-state",label);
+  text("obs-state",S?.bridge?.installed && status==="offline" ? "Жду подключения Bridge…" : label);
   $("obs-state").classList.toggle("ready",status==="ready");
   const setup=$("obs-setup");
   if (status && status!==setup.dataset.status) {
@@ -2561,8 +2669,7 @@ function obsStatus(status) {
 }
 $("s-obs-canvas").onchange = () => {
   const box=$("s-obs-canvas");
-  if (box.checked) $("obs-setup").open = true;
-  else $("s-obs-password").value="";
+  if (!box.checked) $("s-obs-password").value="";
   obsStatus("");
   return queueEdit(box,"obs_canvas",box.checked,0);
 };

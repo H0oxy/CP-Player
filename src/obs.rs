@@ -19,6 +19,7 @@ pub struct Canvas {
     pub changed: Arc<Notify>,
     pub status: &'static str,
     pub views: Value,
+    pub bridge: Value,
 }
 
 pub fn credential(e: &Engine) -> PathBuf {
@@ -39,6 +40,14 @@ fn publish(shared: &Shared, status: &'static str, views: Value) {
 pub async fn run(shared: Shared) {
     let signal = shared.lock().obs.changed.clone();
     loop {
+        if shared.lock().s["obs_bridge"] == true {
+            crate::bridge::sync(&mut shared.lock());
+            tokio::select! {
+                _=signal.notified()=>{},
+                _=sleep(Duration::from_millis(75))=>{}
+            }
+            continue;
+        }
         let config = {
             let e = shared.lock();
             (e.s["obs_canvas"] == true).then(|| {

@@ -1,0 +1,52 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d scene;
+uniform float2 pixel;
+sampler_state glassSampler {
+    Filter = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+struct Vertex {
+    float4 pos : POSITION;
+    float2 uv : TEXCOORD0;
+};
+Vertex VS(Vertex v)
+{
+    v.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+    return v;
+}
+float mask(float2 uv)
+{
+    return smoothstep(0.20, 0.41, image.Sample(glassSampler, uv).a);
+}
+float4 PS(Vertex v) : TARGET
+{
+    float2 uv = v.uv;
+    float4 face = image.Sample(glassSampler, uv);
+    if (face.a < 0.18 || face.a > 0.995)
+        return face;
+    // The alpha contour follows the actual browser animation, even mid-turn.
+    float2 dx = float2(1.0, 0.0) * pixel;
+    float2 dy = float2(0.0, 1.0) * pixel;
+    float2 normal = float2(mask(uv + dx*8.0) - mask(uv - dx*8.0),
+                           mask(uv + dy*8.0) - mask(uv - dy*8.0));
+    normal += 0.48 * float2(mask(uv + dx*16.0) - mask(uv - dx*16.0),
+                           mask(uv + dy*16.0) - mask(uv - dy*16.0));
+    float2 bent = uv + normal * pixel * 5.2;
+    float3 bg = scene.Sample(glassSampler, bent).rgb * 0.32;
+    bg += (scene.Sample(glassSampler, bent + (dx+dy)*2.1).rgb +
+           scene.Sample(glassSampler, bent - (dx+dy)*2.1).rgb +
+           scene.Sample(glassSampler, bent + (dx-dy)*2.1).rgb +
+           scene.Sample(glassSampler, bent - (dx-dy)*2.1).rgb) * 0.17;
+    float light = max(0.0, dot(normal, float2(0.36, 0.64)));
+    float strength = smoothstep(0.20, 0.41, face.a);
+    float amount = strength * (1.0 - face.a);
+    return float4(face.rgb + amount * (bg + light*light*0.16), face.a + amount);
+}
+technique Draw {
+    pass {
+        vertex_shader = VS(v);
+        pixel_shader = PS(v);
+    }
+}

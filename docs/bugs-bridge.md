@@ -1,0 +1,64 @@
+# CP Player Bridge in 0.8.4
+
+## Setup and compatibility
+
+Use the Connect action under OBS Widget in the player settings, or open
+Liquid Glass or Virtual Cable. Confirm installation, finish any broadcast,
+exit OBS completely and reopen it. The player never restarts OBS. The
+automatic installer targets a registered OBS Studio 33 Windows x64 install
+with the bundled obs-websocket module. It stages the embedded DLL under
+the [OBS plugin directory](https://obsproject.com/kb/legacy-plugin-developer-info)
+and verifies the installed bytes. Portable OBS with a portable marker in
+the registered folder uses its local plugins directory.
+
+Bridge calls GetVideoSettings through the in-process obs-websocket API.
+It leaves the network server, port, authentication and credentials alone.
+[Manual canvas tracking](bugs-obs-canvas.md) is available without Bridge.
+The two processes must share the same Windows session. Run one OBS instance
+and one player with Bridge enabled.
+
+## Plugin appears offline when the player starts first
+
+A test with a helper process holding the shared mapping open worked, but
+two standalone processes could lose the mapping name. Each peer now holds
+its own Windows mapping handle for its lifetime. Heartbeats expire and
+the player rechecks the active scene after a restart. A second player
+with another port reports a busy connection.
+
+Verified with a separate OBS 33.0.3 portable profile, a temporary player
+and a local track. Starting OBS after playback began and restarting it
+during the same track restored both audio and the filter.
+
+## Glass looks opaque or the source is missing
+
+The browser cannot sample the scene behind it. The native filter copies
+the source region from the current GPU render target and bends that image
+along the animated alpha contour. Both the gallery and settings require
+a connected plugin, a working effect and an eligible source. The browser
+keeps the normal island until a frame has rendered.
+
+Use one visible browser source per density directly in the program scene.
+Keep it entirely inside the canvas without rotation, mirroring or cropping.
+If missing, the dock offers to create a 500 by 440 browser source. A hidden
+source must be made visible in OBS. Source creation requires confirmation
+and is blocked during recording and streaming.
+
+Verified the installation prompt in a narrow dock, rejection before setup,
+repeated setup, automatic source creation, refraction over a striped
+background, a test order and switching back to the standard island.
+
+## Music is missing or appears twice
+
+The optional cable adds a stereo source to the current program scene.
+Repeat the action in other scenes to reuse it. The player changes outputs
+at the next track and sends the stream mix independently of headphone
+volume. Existing desktop capture can also include the headphone mix.
+Check for duplication before broadcasting. Bridge leaves other sources
+and track assignments untouched. No system audio driver is installed.
+
+A 44.1 kHz stereo ring separates the audio callback from OBS. Playlist
+playback rejoins the current block when OBS returns. Requests use the
+stream failure path if the output is unavailable. Tests check channel
+packing, cursor wrap and mixer acknowledgements. A local recording with
+monitor volume at zero contained stereo music at the OBS project rate
+of 48 kHz through a transition from a playlist to a test request.

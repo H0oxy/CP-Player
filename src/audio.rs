@@ -86,6 +86,9 @@ pub fn filter(gain: f64) -> Option<String> {
 struct Buffers {
     pcm: VecDeque<u8>,
     mirror: Option<VecDeque<[i16; 2]>>,
+    bridge: Option<crate::bridge::Sender>,
+    reconnect_bridge: bool,
+    bridge_offset: u64,
     tail: VecDeque<[i16; 2]>,
     frames: u64,
     stream_required: bool,
@@ -110,6 +113,9 @@ impl Default for Buffers {
         Self {
             pcm: VecDeque::with_capacity(CAPACITY),
             mirror: None,
+            bridge: None,
+            reconnect_bridge: false,
+            bridge_offset: 0,
             tail: VecDeque::with_capacity(WINDOW),
             frames: 0,
             stream_required: false,
@@ -161,6 +167,9 @@ impl Buffers {
                     copy.drain(..MAX_LAG - KEEP);
                 }
                 copy.push_back(frame);
+            }
+            if let Some(bridge) = &mut self.bridge {
+                bridge.send(scale(frame, self.volume[1]));
             }
             *pair = scale(frame, self.volume[0]);
         }
@@ -300,11 +309,34 @@ impl Playback {
             } else {
                 b.frames == 0
             };
+        // A playlist may already be playing when OBS opens or the scene returns.
+        // Rejoin at the current block. Requests use the strict error path below.
+        if b.reconnect_bridge
+            && let Some(tx) = crate::bridge::Sender::open()
+        {
+            b.bridge_offset = b.frames;
+            b.bridge = Some(tx);
+            b.reconnect_bridge = false;
+        }
         let n = if mirror {
             b.render_mirror(out)
         } else {
             b.render(out)
         };
+        let mut ack = false;
+        if let Some(bridge) = &b.bridge {
+            if let Some(heard) = bridge.flush() {
+                ack = heard > 0 && b.stream_frames == 0;
+                b.stream_frames = heard;
+                b.stream_position = b.bridge_offset + heard;
+            } else {
+                b.bridge = None;
+                b.reconnect_bridge = !b.stream_required;
+                b.warning = Some(
+                    "Кабель OBS недоступен. Проверьте активную сцену и источник музыки".into(),
+                );
+            }
+        }
         #[cfg(test)]
         if n > 0 {
             let now = Instant::now();
@@ -332,7 +364,7 @@ impl Playback {
             *end = None;
         }
         drop(b);
-        if first && n > 0 {
+        if (first && n > 0) || ack {
             self.first.notify_one();
         }
         if !mirror || copied || drained {
@@ -422,10 +454,13 @@ impl Output {
             {
                 let buf = self.playback.buffers.lock();
                 ensure!(buf.pcm.is_empty(), "Неполный кадр PCM");
-                let mirror_done = buf
-                    .mirror
-                    .as_ref()
-                    .map_or(!buf.stream_required, VecDeque::is_empty);
+                let mirror_done = if buf.bridge.is_some() {
+                    buf.stream_position == buf.frames
+                } else {
+                    buf.mirror
+                        .as_ref()
+                        .map_or(!buf.stream_required, VecDeque::is_empty)
+                };
                 // Reused devices keep playing already-submitted frames during
                 // the handoff. A one-shot output must wait before closing.
                 if mirror_done && (keep_open || buf.pending == [None; 2]) {
@@ -458,6 +493,8 @@ impl Drop for Output {
         let mut buf = self.playback.buffers.lock();
         buf.pcm.clear();
         buf.mirror = None;
+        buf.bridge = None;
+        buf.reconnect_bridge = false;
         buf.last_frame = None;
         buf.tail.clear();
     }

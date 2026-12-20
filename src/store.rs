@@ -74,7 +74,7 @@ pub fn widget_mode(value: &Value) -> bool {
 pub fn widget_theme(value: &Value) -> bool {
     matches!(
         value.as_str(),
-        Some("island" | "vinyl" | "poster" | "orbit" | "ticket" | "cassette")
+        Some("island" | "glass" | "vinyl" | "poster" | "orbit" | "ticket" | "cassette")
     )
 }
 
@@ -95,7 +95,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
         "music_sites": ["youtube.com", "youtu.be", "rutube.ru", "vk.com", "vkvideo.ru", "soundcloud.com"],
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
         "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": false,
-        "obs_canvas": false, "obs_port": 4455,
+        "obs_bridge": false, "obs_canvas": false, "obs_port": 4455,
         "cover_transition": true, "music_glow": false, "prefetch_count": 5,
         "blacklist": [], "rewards": []
     });
