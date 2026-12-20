@@ -1505,7 +1505,11 @@ test("DonateX shows the player's own callback and keeps OAuth and personal keys 
   dx.field.value="client-123";
   await dx.connect.onclick();
   assert.deepEqual(posts.at(-1),{instance:8,action:"oauth",provider:"donatex",client_id:"client-123"});
+  assert.match(dx.result.textContent,/ID2051.+Оповещения и вебхуки/);
+  assert.match(dx.result.textContent,/ID2052.+Client ID/);
+  assert.equal(dx.field.value,"client-123");
   dx.alternate.onclick();
+  assert.equal(dx.result.textContent,"");
   assert.equal(dx.field.value,"");
   dx.field.value="mock-personal-key";
   await dx.connect.onclick();

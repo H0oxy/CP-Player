@@ -2,8 +2,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{Hub, Link};
-use crate::vault;
+use super::{Hub, Link, credentials};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use parking_lot::Mutex;
@@ -109,8 +108,8 @@ impl Session {
             self.generation == generation,
             "Подключение DonateX изменилось. Повторите вход"
         );
-        vault::write(&link.path, &json!(grant))
-            .context("Не удалось сохранить доступ DonateX в Windows")?;
+        credentials::write(&link.path, &json!(grant))
+            .map_err(|e| anyhow::anyhow!("Не удалось сохранить доступ DonateX в Windows. {e}"))?;
         *link.status.lock() = "waiting";
         link.key.send_replace(Some(grant.access_token.clone()));
         self.grant = Some(grant);

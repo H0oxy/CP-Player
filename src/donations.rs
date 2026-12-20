@@ -1,4 +1,5 @@
 //! Only host-selected, authenticated donation feeds can submit music requests.
+mod credentials;
 mod donatex;
 mod live;
 mod rules;
@@ -7,7 +8,7 @@ mod tests;
 use rules::Payment;
 pub use rules::Rules;
 
-use crate::{Shared, engine, store, vault};
+use crate::{Shared, engine, store};
 use anyhow::{Context, Result, ensure};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -78,7 +79,7 @@ impl Hub {
             .into_iter()
             .map(|(provider, _)| {
                 let path = dir.join(format!("donations-{provider}"));
-                let (token, status) = match vault::read(&path) {
+                let (token, status) = match credentials::read(&path) {
                     Ok(Some(v)) if provider == "donatex" && v.is_object() => match dx.restore(v) {
                         Ok(key) => (Some(key), "waiting"),
                         Err(_) => (None, "vault"),
@@ -264,7 +265,7 @@ impl Hub {
         }
         let dx = (provider == "donatex").then(|| self.dx.lock());
         if action == "disconnect" {
-            vault::delete(&link.path).context("Не удалось удалить ключ из Windows")?;
+            credentials::delete(&link.path).context("Не удалось удалить ключ из Windows")?;
             link.key.send_replace(None);
             *link.status.lock() = "off";
         } else {
@@ -283,7 +284,7 @@ impl Hub {
                 provider != "local" || token.len() >= 32,
                 "Для бота нужен ключ от 32 символов"
             );
-            vault::write(&link.path, &json!(token))
+            credentials::write(&link.path, &json!(token))
                 .context("Не удалось сохранить ключ в Windows")?;
             *link.status.lock() = "waiting";
             link.key.send_replace(Some(token.to_owned()));

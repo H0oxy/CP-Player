@@ -31,6 +31,19 @@ prompt after disconnect. With no saved credential, only a vault failure
 overrides the disconnected status. Local callback and browser tests cover
 both login methods, refresh, disconnect, and recovery after restart.
 
+A browser error before consent can indicate a missing subscription permission
+(ID2051) or an invalid Client ID (ID2052). The panel now explains both while
+sign-in is pending. The masked public ID stays available for retries until
+the user closes the form, changes method, or connects.
+
+After consent a large OAuth grant could exceed the Windows Credential
+Manager [2560-byte limit](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw).
+The previous test store had no size limit. It now enforces the Windows limit.
+Large grants use separate entries with an index written last. A Windows
+check with temporary synthetic credentials reproduced the failure at
+4475 bytes and verified round trips at 2560, 4475, and 13205 bytes after
+the change. Tests cover a failed replacement, restart and disconnect.
+
 ## Music sources
 
 The old site list only gated viewer requests. The two switches now control

@@ -126,6 +126,10 @@ mod backend {
             !path.with_extension("blocked").exists(),
             "Test credential store unavailable"
         );
+        anyhow::ensure!(
+            serde_json::to_vec(token)?.len() <= 5 * 512,
+            "Test credential exceeds the Windows blob limit"
+        );
         MOCK.lock().insert(path.to_owned(), token.clone());
         Ok(())
     }

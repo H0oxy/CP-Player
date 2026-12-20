@@ -55,8 +55,11 @@ accepting requests.
   payment directly with the platform before forwarding it. Do not expose
   the local player port to the internet.
 
-Windows Credential Manager stores one key per service and installation path.
-Use the same folder for upgrades. A moved folder, expired grant or revoked
+Windows Credential Manager scopes credentials to the service and installation
+path. A DonateX grant larger than 2560 bytes uses multiple protected entries.
+The player stages the new pair separately and updates its index last.
+Disconnecting removes both active and staged entries. Existing single-entry
+credentials remain readable. Use the same folder for upgrades. A moved folder, expired grant or revoked
 credential can require reconnection. There is no shared application secret.
 
 ## Local bot

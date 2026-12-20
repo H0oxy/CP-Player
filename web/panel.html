@@ -2905,11 +2905,16 @@ for (const [provider,name,color,help,url] of providers){
     }
     connect.disabled=disconnect.disabled=true;
     if(alternate)alternate.disabled=true;
-    field.value="";
+    // Keep only the masked public ID available for a retry while this form is open.
+    if(!dx || action!=="oauth")field.value="";
     const r=await post("/api/donations",{instance:settingsInstance,action,provider,...(action==="disconnect"?{}:oauth?{client_id:value}:{token:value})});
     connect.disabled=disconnect.disabled=false;
     if(alternate)alternate.disabled=false;
-    result.textContent=r.ok?(action==="oauth"?"Подтвердите доступ в браузере.":""):r.error;
+    result.textContent=r.ok?"":r.error;
+    if(r.ok && action==="oauth"){
+      result.textContent="Подтвердите доступ в браузере.";
+      if(dx)result.textContent+=" При ID2051 включите «Оповещения и вебхуки» в приложении DonateX. При ID2052 скопируйте актуальный Client ID. Затем повторите вход.";
+    }
     if(dx && action==="disconnect" && r.ok){oauth=true;showMethod();}
     await refreshFeeds();
   };
@@ -2935,6 +2940,7 @@ async function refreshFeeds(){
     const {status,address,form,disconnect,result}=controls;
     status.textContent=labels[src.status]||"";
     status.classList.toggle("online",src.status==="online");
+    if(src.saved)controls.field.value="";
     form.classList.toggle("hidden",src.saved);
     disconnect.classList.toggle("hidden",!src.saved);
     if(name==="donationalerts")address.textContent=data.redirect;

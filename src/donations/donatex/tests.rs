@@ -130,3 +130,54 @@ fn old_logins_and_late_replies_cannot_replace_the_selected_account() {
     *link.status.lock() = "vault";
     assert_eq!(hub.summary()["sources"]["donatex"]["status"], "vault");
 }
+
+#[test]
+fn large_grants_survive_rotation_restart_and_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let hub = &app.donations;
+    let link = &hub.links["donatex"];
+    let files = || {
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = files();
+    let grant = |ch: &str| Grant {
+        access_token: ch.repeat(2900),
+        refresh_token: ch.repeat(3700),
+        expires_at: now() + 3600,
+        client_id: "public".into(),
+    };
+    let restart = || App::new(dir.path()).0;
+    let verify = |ch: &str| {
+        let copy = restart();
+        let dx = copy.donations.dx.lock();
+        let saved = dx.grant.as_ref().unwrap();
+        assert!(saved.access_token == grant(ch).access_token);
+        assert!(saved.refresh_token == grant(ch).refresh_token);
+    };
+    hub.dx.lock().save(link, 0, grant("x")).unwrap();
+    verify("x");
+    let blocked = link.path.with_extension("blocked");
+    std::fs::write(&blocked, []).unwrap();
+    assert!(hub.dx.lock().save(link, 0, grant("y")).is_err());
+    verify("x");
+    std::fs::remove_file(blocked).unwrap();
+    hub.dx.lock().save(link, 0, grant("z")).unwrap();
+    verify("z");
+    // Simulate interruption while writing the next pair, before publishing it.
+    vault::write(&link.path.with_extension("1-0.part"), &json!("staged")).unwrap();
+    verify("z");
+    hub.configure(&json!({"provider":"donatex","action":"disconnect"}))
+        .unwrap();
+    assert!(restart().donations.links["donatex"].key.borrow().is_none());
+    assert_eq!(files(), before);
+    for slot in 0..=1 {
+        for i in 0..4 {
+            let part = link.path.with_extension(format!("{slot}-{i}.part"));
+            assert!(vault::read(&part).unwrap().is_none());
+        }
+    }
+}
