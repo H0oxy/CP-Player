@@ -34,3 +34,19 @@ notice in the browser across six themes and three visible layouts.
 A saved Spectrum selection would otherwise fail validation and revert to the
 default theme. Migrate it to Ticket when loading settings. The settings test
 also checks that new writes cannot select the retired theme.
+
+## Compact title alignment and dock preview
+
+The title used to grow to fill the gap between artwork and bars, so even a
+short title started at the left. Auto inline margins now split the free space.
+When a title overflows, those margins collapse and the existing viewer marquee
+and dock ellipsis keep their original starting point.
+
+The dock preview shared its click handler with the settings button. It now
+opens the same gallery as the grid button. Move focus to that button before
+the preview becomes inert so the close control remains keyboard accessible.
+
+Edge checks covered short and overflowing titles, a track change during a
+scroll, expansion and collapse, and dock widths of 340, 392 and 540 px.
+Clicking the Island and Poster previews kept the current tab and mode.
+Escape closed the gallery and the sliders still opened widget settings.

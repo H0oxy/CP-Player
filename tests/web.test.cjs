@@ -1389,7 +1389,10 @@ test("the dock gallery previews the same six designs without saving on hover or 
   const options = source.split('id="s-widget-theme">')[1].split("</select>")[0];
   select.options = Array.from(options.matchAll(/<option value="(\w+)">([^<]+)<\/option>/g),
     ([,value,textContent])=>({value,textContent}));
-  get("designs").onclick();
+  get("preview").onclick();
+  assert.equal(gallery.parentElement,get("studio-pages"));
+  assert.equal(run("galleryButton"),get("designs"));
+  assert.equal(get("designs")["aria-expanded"],"true");
   assert.equal(gallery.children.length,6);
   assert.deepEqual(mounted,["vinyl","poster","orbit","ticket","cassette"]);
   const orbit=gallery.children[3];
@@ -1403,8 +1406,9 @@ test("the dock gallery previews the same six designs without saving on hover or 
   orbit.onpointermove({pointerType:"touch",clientX:50,clientY:3});
   assert.ok(!orbit.classList.contains("inspecting"));
   get("designs").onclick();
+  assert.equal(get("designs")["aria-expanded"],"false");
   assert.deepEqual(posts,[]);
-  get("designs").onclick();
+  get("preview").onclick();
   await orbit.onclick();
   assert.deepEqual(posts,[{instance:17,widget_theme:"orbit"}]);
   assert.ok(gallery.classList.contains("hidden"));

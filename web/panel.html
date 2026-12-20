@@ -58,7 +58,7 @@ input[type=range]:hover::-webkit-slider-thumb{transform:scale(1.22)}
 .following{margin-top:24px}.following h2{font-size:20px}.following button{max-width:65%}.mixer,.studio{padding-left:clamp(22px,2.4vw,36px);border-left:1px solid var(--line);min-width:0}
 .mixer h2,.studio h2{font-size:21px}.mixpanel{padding:9px 0 16px}.sliderbox{display:grid;grid-template-areas:"icon label number" "range range range";grid-template-columns:auto 1fr auto;align-items:center;column-gap:9px;row-gap:7px}.sliderbox+.sliderbox{margin-top:16px}.sliderbox .icon{grid-area:icon;width:27px;height:27px;margin-left:-3px;color:#c7c5d1}.sliderbox label{grid-area:label;font-size:15px;font-weight:510}.sliderbox small{grid-area:number;font-weight:520;font-size:14px;color:#c7c4d2}.sliderbox input[type=range]{grid-area:range;--empty:#fff2;--knob:15px;--fill:#c4acfb}
 .studio{padding-top:14px}.studio .barHead{border-top:1px solid var(--line);padding-top:20px;margin-bottom:14px}.preview{height:clamp(102px,13.2vh,150px);width:100%;border-radius:17px;overflow:hidden;isolation:isolate;position:relative;background:#24242b;box-shadow:inset 0 0 0 1px #ffffff18;display:grid;place-items:center}.preview::before{filter:blur(19px) saturate(1.3);inset:-32%;background-position:34% 72%;opacity:.85}
-.preview.off::before{opacity:0}.preview.off{color:var(--mute);font-size:14px}.preview.clip::before{filter:brightness(.7);background-position:50% 50%}.island{background:radial-gradient(ellipse 42% 130% at 12% 66%,rgb(var(--art) / var(--left,0)),transparent 80%),radial-gradient(ellipse 39% 124% at 87% 35%,rgb(var(--art) / var(--right,0)),transparent 82%),#07070a;display:flex;align-items:center;gap:11px;width:84%;max-width:320px;height:46px;padding:7px 15px 7px 8px;border-radius:27px;box-shadow:0 4px 17px #0006,0 0 0 1px #ffffff17;color:#fff}.island img{height:32px;width:32px;border-radius:50%}.island strong{flex:1;text-align:left;font-size:13.5px;font-weight:560;letter-spacing:-.02em}.island .wave{height:22px}
+.preview.off::before{opacity:0}.preview.off{color:var(--mute);font-size:14px}.preview.clip::before{filter:brightness(.7);background-position:50% 50%}.island{background:radial-gradient(ellipse 42% 130% at 12% 66%,rgb(var(--art) / var(--left,0)),transparent 80%),radial-gradient(ellipse 39% 124% at 87% 35%,rgb(var(--art) / var(--right,0)),transparent 82%),#07070a;display:flex;align-items:center;gap:11px;width:84%;max-width:320px;height:46px;padding:7px 15px 7px 8px;border-radius:27px;box-shadow:0 4px 17px #0006,0 0 0 1px #ffffff17;color:#fff}.island img{flex:none;height:32px;width:32px;border-radius:50%}.island strong{margin-inline:auto;text-align:left;font-size:13.5px;font-weight:560;letter-spacing:-.02em}.island .wave{height:22px}
 .segment{background:#ffffff0d;display:flex;padding:3px;border-radius:12px;gap:1px;margin-top:13px}.segment button{flex:1;min-height:32px;border-radius:9px;color:#bdbcc5;font-size:13px;font-weight:540;white-space:nowrap}.segment button.on{background:#ffffff24;box-shadow:0 1px 3px #0002,inset 0 0 0 1px #ffffff0e;color:white}.segment button:hover{color:white}
 .phead{display:flex;align-items:center;justify-content:space-between;gap:13px;margin-bottom:29px;flex-wrap:wrap}.page{padding-top:clamp(26px,5vh,58px);padding-bottom:126px;animation:open .24s}.page .barHead{margin-top:27px}.grid{display:grid;gap:28px 20px;grid-template-columns:repeat(auto-fill,minmax(168px,1fr))}.tile{display:block;text-align:left}.tile .cover{display:block;border-radius:14px;aspect-ratio:1;overflow:hidden;box-shadow:0 3px 16px #0004;transition:transform .22s}.tile img{width:100%;height:100%;object-fit:cover}.tile:hover .cover{transform:translateY(-3px)}.tile b{margin:12px 0 4px;font-size:16px}
 
@@ -605,7 +605,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       </div></div>
       <div id="studio-pages" class="design-pages">
         <div id="studio-controls">
-          <button id="preview" class="preview" title="Параметры виджета">
+          <button id="preview" class="preview" aria-controls="widget-gallery" title="Открыть галерею дизайнов" aria-label="Открыть галерею дизайнов">
             <span id="theme-preview" data-preview hidden></span>
             <span class="island" id="island"><img id="widget-art" alt=""><strong class="cut" id="widget-title"></strong><span class="wave" id="preview-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
             <span class="hidden" id="widget-off">Виджет скрыт</span>
@@ -1003,7 +1003,7 @@ document.addEventListener("click", e => {
   if (g) go(g.dataset.goto);
 });
 $("devices").onclick = () => go("set");
-$("looks").onclick = $("preview").onclick = () => {
+$("looks").onclick = () => {
   go("set"); $("look-heading").scrollIntoView({block:"start"});
 };
 // Один набор образцов для дока и настроек. У каждого своя разметка, звук и обложка общие.
@@ -1150,6 +1150,11 @@ function showGallery(button) {
   }
 }
 for (const b of [$("designs"),$("s-designs")]) b.onclick=()=>showGallery(galleryButton ? null : b);
+$("preview").onclick = () => {
+  const designs = $("designs");
+  designs.focus({preventScroll:true});
+  showGallery(designs);
+};
 document.addEventListener("keydown",event=>{
   if (event.key==="Escape" && galleryButton && !menu.open) showGallery(null);
 });
