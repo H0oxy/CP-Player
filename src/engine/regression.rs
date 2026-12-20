@@ -2,6 +2,56 @@ use super::*;
 use std::fs;
 
 #[test]
+fn repeated_next_does_not_refund_an_unheard_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, (1..=4).map(track).collect());
+    e.take_next();
+    let first = enqueue(&mut e, 5);
+    let second = enqueue(&mut e, 6);
+    assert!(e.skip_live());
+    assert!(e.skip_live());
+    assert_eq!(e.orders.len(), 2);
+    assert_eq!(e.snapshot()["pending"]["eid"], second);
+    assert_eq!(e.orders[0].id, first);
+    assert!(e.log.is_empty() && replies.try_recv().is_err());
+    e.finish(true);
+    assert_eq!(e.current.as_ref().unwrap().id, second);
+    assert_eq!(e.orders[0].id, first);
+    assert!(replies.try_recv().is_err());
+}
+
+#[test]
+fn rapid_next_can_reach_the_playlist_past_a_stalled_queue_without_losing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, (1..=4).map(track).collect());
+    e.take_next();
+    let order = enqueue(&mut e, 5);
+    for title in ["Song 5", "Song 2", "Song 3"] {
+        assert!(e.skip_live());
+        let state = e.snapshot();
+        assert_eq!(state["pending"]["title"], title);
+        assert_eq!(state["queue"][0]["eid"], order);
+        assert_eq!(state["now"]["title"], "Song 1");
+    }
+    e.finish(true);
+    assert_eq!(e.current.as_ref().unwrap().meta, track(3));
+    assert_eq!(e.orders[0].id, order);
+    assert!(replies.try_recv().is_err());
+    e.s["orders_first"] = json!(true);
+    assert!(e.skip_live());
+    let token = e.target();
+    assert!(e.skip_live());
+    assert_eq!(e.target(), token);
+    assert_eq!(e.snapshot()["pending"]["eid"], order);
+}
+
+#[test]
 fn rapid_skips_advance_once_and_pending_selection_can_be_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     let (app, mut replies) = App::new(dir.path());
@@ -14,6 +64,13 @@ fn rapid_skips_advance_once_and_pending_selection_can_be_cancelled() {
     assert_eq!(e.selection.as_ref().unwrap().item.meta, track(2));
     assert!(e.skip_live());
     assert_ne!(token, e.target());
+    assert_eq!(
+        e.snapshot()["next"],
+        "Song 2",
+        "pending skip moved the actual playlist"
+    );
+    assert_eq!(e.snapshot()["pending"]["title"], "Song 3");
+    assert!(e.widget_snapshot().get("pending").is_none());
     assert_eq!(e.selection.as_ref().unwrap().item.meta, track(3));
     assert_eq!(e.current.as_ref().unwrap().meta, track(1));
     e.finish(true); // the old song ran out while the new decoder was starting

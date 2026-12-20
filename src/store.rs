@@ -92,7 +92,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
         "music_sites": ["youtube.com", "youtu.be", "rutube.ru", "vk.com", "vkvideo.ru", "soundcloud.com"],
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
         "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": false,
-        "cover_transition": true, "music_glow": true, "prefetch_count": 5,
+        "cover_transition": true, "music_glow": false, "prefetch_count": 5,
         "blacklist": [], "rewards": []
     });
     // Only a genuinely new installation can start with empty settings.

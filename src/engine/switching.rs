@@ -365,10 +365,393 @@ async fn manual_handoff_latency() {
                     * 1000.,
             );
             worker.abort();
-            server.abort();
             let _ = worker.await;
+            app.inner.lock().cache.retain_jobs(&HashSet::new());
+            server.abort();
         }
         latency::report(&format!("{mode}-{delay} action"), &mut actions);
         latency::report(&format!("{mode}-{delay} interval"), &mut gaps);
+    }
+}
+
+// The first stream can already be warm while all five full-file transfers
+// are unfinished. Exercise actual Next commands against the same engine.
+#[tokio::test]
+#[ignore = "Requires FFmpeg and muted Windows output"]
+async fn burst_handoffs() {
+    let count = std::env::var("CP_PLAYER_SWITCH_SAMPLES")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 12);
+    // Distinct audio fingerprints catch a stale decoder even if the UI and
+    // queue report the correct URL. The meter reads PCM before muting.
+    let tones = Arc::new([86., 323., 992., 3000., 9022.].map(|hz| {
+        let mut data = wav(44100 * 3);
+        for (i, frame) in data[44..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = (12000. * (std::f32::consts::TAU * hz * i as f32 / 44100.).sin()) as i16;
+            frame[..2].copy_from_slice(&v.to_le_bytes());
+        }
+        data
+    }));
+    for slow in [true, false] {
+        let mut actions = Vec::new();
+        let mut intervals = Vec::new();
+        for _ in 0..count {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, _) = App::new(dir.path());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let urls: Vec<_> = (0..=5).map(|i| format!("{base}/{i}.wav")).collect();
+            let opens = Arc::new(AtomicUsize::new(0));
+            let started = opens.clone();
+            let tracks = tones.clone();
+            let routes = Router::new().route("/0.wav", get(full)).route(
+                "/{name}",
+                get(
+                    move |axum::extract::Path(name): axum::extract::Path<String>,
+                          headers: axum::http::HeaderMap| {
+                        let tracks = tracks.clone();
+                        let index =
+                            name.strip_suffix(".wav").unwrap().parse::<usize>().unwrap() - 1;
+                        if !headers.contains_key("range") {
+                            started.fetch_add(1, Ordering::SeqCst);
+                        }
+                        async move {
+                            if slow {
+                                // FFmpeg asks for a range when copying to disk. The
+                                // sequential WAV decoder needs only the stream start.
+                                let copy = headers.contains_key("range");
+                                sleep(Duration::from_millis(if copy { 4000 } else { 220 })).await;
+                            }
+                            wav_response(headers, &tracks[index])
+                        }
+                    },
+                ),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+            {
+                let mut e = app.inner.lock();
+                e.s["volume_self"] = json!(0.);
+                e.s["volume_stream"] = json!(0.);
+                e.s["normalize"] = json!(false);
+                let song = regression::local(&mut e, Origin::Replay, urls[0].clone());
+                e.select_entry(song, 0.);
+                for url in &urls[1..] {
+                    let next = regression::local(&mut e, Origin::Manual, url.clone());
+                    e.orders.push_back(next);
+                }
+            }
+            let worker = tokio::spawn(run(app.inner.clone()));
+            let mut before = live(&app.inner, &urls[0]).await;
+            sleep(Duration::from_millis(700)).await;
+            if slow {
+                // Check the lookahead itself, independent of OS callback timing.
+                timeout(Duration::from_secs(2), async {
+                    while opens.load(Ordering::SeqCst) < 5 {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("all five streams should open before the first click");
+            }
+            sleep(Duration::from_millis(65)).await;
+            for (i, url) in urls[1..].iter().enumerate() {
+                let start = Instant::now();
+                {
+                    let mut e = app.inner.lock();
+                    let eid = e.current.as_ref().unwrap().id;
+                    assert_eq!(e.command(&json!({"cmd":"skip","eid":eid})), Some(json!({})));
+                }
+                let after = live(&app.inner, url).await;
+                let first = after.callback_times(false).0;
+                let action = first.duration_since(start).as_secs_f64() * 1000.;
+                actions.push(action);
+                intervals.push(
+                    first
+                        .duration_since(before.callback_times(false).1)
+                        .as_secs_f64()
+                        * 1000.,
+                );
+                sleep(Duration::from_millis(65)).await;
+                let spectrum = after.levels();
+                assert_eq!(spectrum.len(), 7);
+                assert!(
+                    spectrum[i] > -24. && spectrum[6] < -90.,
+                    "wrong audio for {url}: {spectrum:?}"
+                );
+                assert_eq!(app.inner.lock().orders.len(), 4 - i);
+                if slow {
+                    assert_eq!(opens.load(Ordering::SeqCst), 5, "a stream opened twice");
+                }
+                before = after;
+            }
+            worker.abort();
+            let _ = worker.await;
+            app.inner.lock().cache.retain_jobs(&HashSet::new());
+            server.abort();
+        }
+        let label = if slow { "stream" } else { "cached" };
+        latency::report(&format!("burst-{label} action"), &mut actions);
+        latency::report(&format!("burst-{label} interval"), &mut intervals);
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires FFmpeg and muted Windows output"]
+async fn finished_download_replaces_a_stalled_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/late.wav", listener.local_addr().unwrap());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let gate = release.clone();
+    let router = Router::new().route(
+        "/late.wav",
+        get(move |headers: axum::http::HeaderMap| {
+            let gate = gate.clone();
+            let tx = tx.clone();
+            async move {
+                if headers.contains_key("range") {
+                    if headers["range"] == "bytes=0-" {
+                        gate.notified().await;
+                    }
+                } else {
+                    let _ = tx.send(());
+                    std::future::pending::<()>().await;
+                }
+                full(headers).await
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let cache = {
+        let mut e = app.inner.lock();
+        e.s["volume_self"] = json!(0.);
+        e.s["volume_stream"] = json!(0.);
+        e.s["normalize"] = json!(false);
+        let item = regression::local(&mut e, Origin::Manual, url.clone());
+        e.cache
+            .fetch(item.key(), item.track().unwrap().clone(), 3., false);
+        e.select_entry(item, 0.);
+        e.cache.clone()
+    };
+    let worker = tokio::spawn(run(app.inner.clone()));
+    timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let start = Instant::now();
+    release.notify_one();
+    let result = timeout(Duration::from_secs(2), live(&app.inner, &url)).await;
+    worker.abort();
+    let _ = worker.await;
+    server.abort();
+    assert!(cache.file(&url_key(&url)).is_some());
+    assert!(
+        result.is_ok(),
+        "completed cache entry was ignored while the decoder waited"
+    );
+    println!("late copy to first callback {:?}", start.elapsed());
+}
+
+#[tokio::test]
+#[ignore = "Requires FFmpeg and muted Windows output"]
+async fn pending_priority_order_survives_fast_next_and_returns_to_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let urls = ["a", "b", "c", "d"].map(|name| format!("{base}/{name}.wav"));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let gate = release.clone();
+    let routes = Router::new()
+        .route(
+            "/b.wav",
+            get(move |headers: axum::http::HeaderMap| {
+                let gate = gate.clone();
+                if !headers.contains_key("range") {
+                    let _ = tx.send(());
+                }
+                async move {
+                    drop(gate.acquire().await.unwrap());
+                    full(headers).await
+                }
+            }),
+        )
+        .route("/{name}", get(full));
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    {
+        let mut e = app.inner.lock();
+        e.s["volume_self"] = json!(0.);
+        e.s["volume_stream"] = json!(0.);
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        e.s["orders_first"] = json!(true);
+        e.s["normalize"] = json!(false);
+        let pid = e.lib.active.clone();
+        let song = regression::local(&mut e, Origin::Playlist(pid.clone()), urls[0].clone());
+        let next = regression::local(&mut e, Origin::Playlist(pid.clone()), urls[3].clone());
+        e.lib.add(&pid, vec![song.meta.clone(), next.meta.clone()]);
+        e.select_entry(song, 0.);
+        e.cache
+            .fetch(next.key(), next.track().unwrap().clone(), 3., false);
+    }
+    let worker = tokio::spawn(run(app.inner.clone()));
+    let before = live(&app.inner, &urls[0]).await;
+    let (a, b, c) = {
+        let mut e = app.inner.lock();
+        let one = regression::local(&mut e, Origin::Order("one".into()), urls[1].clone());
+        let two = regression::local(&mut e, Origin::Order("two".into()), urls[2].clone());
+        let ids = (e.current.as_ref().unwrap().id, one.id, two.id);
+        e.orders.extend([one, two]);
+        e.wake();
+        ids
+    };
+    timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let skip = |id| {
+        assert_eq!(
+            app.inner.lock().command(&json!({"cmd":"skip","eid":id})),
+            Some(json!({}))
+        );
+    };
+    skip(a);
+    {
+        let e = app.inner.lock();
+        assert_eq!(e.target(), Some(b), "a click replaced the active decoder");
+        assert_eq!(e.snapshot()["pending"]["eid"], b);
+    }
+    let pos = before.played();
+    sleep(Duration::from_millis(90)).await;
+    assert!(before.played() > pos);
+    assert!(rx.try_recv().is_err(), "duplicate HTTP request");
+    skip(a);
+    live(&app.inner, &urls[2]).await;
+    {
+        let e = app.inner.lock();
+        assert_eq!(e.current.as_ref().unwrap().id, c);
+        assert_eq!(e.orders[0].id, b);
+        assert!(e.log.is_empty() && replies.try_recv().is_err());
+    }
+    skip(c);
+    release.add_permits(1);
+    live(&app.inner, &urls[1]).await;
+    assert_eq!(replies.try_recv().unwrap(), ("two".into(), false));
+    skip(b);
+    live(&app.inner, &urls[3]).await;
+    assert_eq!(replies.try_recv().unwrap(), ("one".into(), false));
+    assert!(replies.try_recv().is_err());
+    assert_eq!(
+        app.inner.lock().history()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    worker.abort();
+    let _ = worker.await;
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "Requires FFmpeg and muted Windows output"]
+async fn an_order_opening_at_the_end_of_a_song_keeps_its_connection() {
+    for cancel in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (a, b) = (format!("{base}/a.wav"), format!("{base}/b.wav"));
+        let opens = Arc::new(AtomicUsize::new(0));
+        let started = opens.clone();
+        let routes = Router::new().route("/a.wav", get(full)).route(
+            "/b.wav",
+            get(move |headers: axum::http::HeaderMap| {
+                let copy = headers.contains_key("range");
+                if !copy {
+                    started.fetch_add(1, Ordering::SeqCst);
+                }
+                async move {
+                    if !copy {
+                        if cancel {
+                            std::future::pending::<()>().await;
+                        }
+                        sleep(Duration::from_millis(800)).await;
+                    }
+                    full(headers).await
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        {
+            let mut e = app.inner.lock();
+            e.s["volume_self"] = json!(0.);
+            e.s["volume_stream"] = json!(0.);
+            e.s["music_sites"] = json!(["127.0.0.1"]);
+            e.s["orders_first"] = json!(true);
+            let song = regression::local(&mut e, Origin::Replay, a.clone());
+            e.select_entry(song, 2.4);
+        }
+        let worker = tokio::spawn(run(app.inner.clone()));
+        let before = live(&app.inner, &a).await;
+        let start = Instant::now();
+        {
+            let mut e = app.inner.lock();
+            let one = regression::local(&mut e, Origin::Order("one".into()), b.clone());
+            e.orders.push_back(one);
+            e.wake();
+        }
+        if cancel {
+            // Wait for the previous song to end without letting the order
+            // through. Cancelling it must also drop its blocked preparation.
+            timeout(Duration::from_secs(2), async {
+                while !app
+                    .inner
+                    .lock()
+                    .current
+                    .as_ref()
+                    .is_some_and(|e| e.url() == b)
+                {
+                    sleep(Duration::from_millis(4)).await;
+                }
+            })
+            .await
+            .unwrap();
+            {
+                let mut e = app.inner.lock();
+                assert_eq!(e.playback.heard(), 0.);
+                let next = regression::local(&mut e, Origin::Manual, a.clone());
+                e.orders.push_back(next);
+                e.external_status("one", false);
+            }
+            timeout(Duration::from_secs(2), live(&app.inner, &a))
+                .await
+                .unwrap();
+            let e = app.inner.lock();
+            assert_eq!(e.history()["items"][0]["status"], "refund");
+            assert!(e.prepared.is_none());
+        } else {
+            let after = live(&app.inner, &b).await;
+            println!(
+                "overlap elapsed {:?}, interval {:?}",
+                after.callback_times(false).0.duration_since(start),
+                after
+                    .callback_times(false)
+                    .0
+                    .duration_since(before.callback_times(false).1)
+            );
+        }
+        worker.abort();
+        let _ = worker.await;
+        server.abort();
+        assert_eq!(
+            opens.load(Ordering::SeqCst),
+            1,
+            "old track ending restarted the next one"
+        );
     }
 }

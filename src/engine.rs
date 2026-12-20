@@ -630,6 +630,18 @@ impl Engine {
         self.s["prefetch_count"].as_u64().unwrap_or(5).clamp(3, 5) as usize
     }
 
+    fn predict_song(&mut self, pid: &str, index: usize) -> Option<Entry> {
+        if let Some((song, at)) = &self.resume
+            && matches!(&song.origin, Origin::Playlist(id) if id == pid)
+            && song.url() == string(self.lib.get(pid)?.tracks.get(index)?, "url")
+        {
+            let mut item = song.clone();
+            item.resume_at = *at;
+            return Some(item);
+        }
+        self.next_playlist_entry(pid, index)
+    }
+
     // Predict take_next without advancing a playlist or consuming an order.
     fn lookahead(&mut self) -> Vec<Entry> {
         let count = self.prefetch_count();
@@ -637,16 +649,9 @@ impl Engine {
         let Some((p, i)) = self.lib.peek() else {
             return next;
         };
-        let (pid, tracks) = (p.id.clone(), Arc::clone(&p.tracks));
-        let len = tracks.len();
+        let (pid, len) = (p.id.clone(), p.tracks.len());
         for offset in 0..len.min(count - next.len()) {
-            let index = (i + offset) % len;
-            if let Some((e, _)) = &self.resume
-                && matches!(&e.origin, Origin::Playlist(id) if id == &pid)
-                && e.url() == string(&tracks[index], "url")
-            {
-                next.push(e.clone());
-            } else if let Some(item) = self.next_playlist_entry(&pid, index) {
+            if let Some(item) = self.predict_song(&pid, (i + offset) % len) {
                 next.push(item);
             }
         }
@@ -676,7 +681,7 @@ impl Engine {
         }
         self.proxy = proxy.to_owned();
         self.selection = None;
-        self.cache.prime(None);
+        self.cache.prime(Vec::new());
         for job in self.upcoming.drain(..) {
             job.task.abort();
         }
@@ -715,6 +720,10 @@ impl Engine {
         }
         let immediate = self.immediate().map(|e| e.id);
         let mut wanted = HashSet::new();
+        if let Some(head) = self.immediate() {
+            wanted.insert(head.audio_key());
+            wanted.insert(head.key());
+        }
         if let Some(current) = &self.current {
             wanted.insert(current.audio_key());
             wanted.insert(current.key());
@@ -726,43 +735,52 @@ impl Engine {
         } else {
             self.lookahead()
         };
-        self.cache
-            .prioritize(next.first().map(Entry::audio_key).unwrap_or_default());
-        // Wait until the current decoder has claimed its slot. A priority
-        // request can reuse the same file even under a different entry ID.
+        self.cache.prioritize(
+            self.immediate()
+                .or_else(|| next.first())
+                .map(Entry::audio_key)
+                .unwrap_or_default(),
+        );
+        // Begin opening the next stream during a cold start too. Leave
+        // an existing standby for the current song intact until it is claimed.
         if self.current.is_none() || self.reconnecting {
-            self.cache.prime(None);
-        } else if immediate.is_none() && self.playback.live() {
-            self.cache.prime(next.first().map(|item| {
-                let at = self
-                    .resume
+            self.cache.prime(Vec::new());
+        } else if immediate.is_none()
+            && (self.playback.live()
+                || !self
+                    .current
                     .as_ref()
-                    .filter(|(e, _)| e.id == item.id)
-                    .map_or(item.resume_at, |(_, at)| *at);
-                let gain = item
-                    .gain
-                    .or_else(|| (self.s["normalize"] != true).then_some(0.));
-                let remote = item
-                    .track()
-                    .filter(|t| {
-                        t.proxy == self.proxy
-                            && (self.draining || !wanted.contains(&item.audio_key()))
+                    .is_some_and(|item| self.cache.has_start(&item.audio_key())))
+        {
+            self.cache.prime(
+                next.iter()
+                    .map(|item| {
+                        let gain = item
+                            .gain
+                            .or_else(|| (self.s["normalize"] != true).then_some(0.));
+                        let remote = item
+                            .track()
+                            .filter(|t| {
+                                t.proxy == self.proxy
+                                    && (self.draining || !wanted.contains(&item.audio_key()))
+                            })
+                            .map(|t| {
+                                let duration = t.meta["duration"]
+                                    .as_f64()
+                                    .filter(|v| *v > 0.)
+                                    .unwrap_or(item.duration());
+                                (t.clone(), duration)
+                            });
+                        crate::media::Next {
+                            key: item.audio_key(),
+                            position: item.resume_at,
+                            gain,
+                            remote,
+                            draining: self.draining,
+                        }
                     })
-                    .map(|t| {
-                        let duration = t.meta["duration"]
-                            .as_f64()
-                            .filter(|v| *v > 0.)
-                            .unwrap_or(item.duration());
-                        (t.clone(), duration)
-                    });
-                crate::media::Next {
-                    key: item.audio_key(),
-                    position: at,
-                    gain,
-                    remote,
-                    draining: self.draining,
-                }
-            }));
+                    .collect(),
+            );
         }
         next.retain(|e| {
             let fresh = wanted.insert(e.key());
@@ -1095,7 +1113,10 @@ impl Engine {
                     }
                     self.notice(format!("«{title}» в чёрном списке"));
                 }
-                if cmd == "skip" && self.playback.live() && self.skip_live() {
+                if cmd == "skip"
+                    && (self.playback.live() || self.selection.is_some())
+                    && self.skip_live()
+                {
                     return Some(result);
                 }
                 self.finish(false);
@@ -1305,6 +1326,7 @@ impl Engine {
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
             "queue":queue,"next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
             "upcoming":upcoming, "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
+            "pending":self.pending_view(),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "stream_device":!string(&self.s,"device_stream").is_empty(),"widget_theme":self.s["widget_theme"],
@@ -1417,7 +1439,7 @@ pub async fn run(inner: Shared) {
                 e.prefetch_next();
             } else {
                 e.cache.prioritize(String::new());
-                e.cache.prime(None);
+                e.cache.prime(Vec::new());
             }
             (!e.paused && e.current.is_some()).then_some(e.generation)
         };
@@ -1452,7 +1474,16 @@ pub async fn run(inner: Shared) {
                     if e.generation != generation {break}
                     e.prefetch_next();
                 },
-                _=&mut play=>break,
+                ended=&mut play=>{
+                    if let Some((token, next_generation)) = ended
+                        && let Some((id, proxy)) = candidate
+                        && id == token
+                        && let Some(pending) = preparing
+                    {
+                        playback::continue_open(&inner, &changed, next_generation, &proxy, pending).await;
+                    }
+                    break;
+                },
                 _=async {preparing.as_mut().unwrap().await}, if preparing.is_some()=>{
                     preparing=None;
                     candidate=None;

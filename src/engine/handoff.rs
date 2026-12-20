@@ -25,33 +25,79 @@ impl Engine {
     }
 
     pub(super) fn arm(&mut self, mode: Mode, item: Entry) {
-        self.selection = Some(Selection {
-            token: self.id(),
-            item,
-            mode,
-        });
+        // The commit policy may change from automatic to manual while the
+        // same request is opening. Keep polling its existing preparation.
+        let token = if let Some(s) = &self.selection
+            && s.item.id == item.id
+            && s.item.resume_at == item.resume_at
+            && s.item.gain == item.gain
+        {
+            s.token
+        } else if self.immediate().is_some_and(|head| head.id == item.id) {
+            item.id
+        } else {
+            self.id()
+        };
+        self.selection = Some(Selection { token, item, mode });
         self.wake();
     }
 
-    // A second Next skips the pending choice, not the song still on the output.
+    // A click moves a private cursor. The playlist position, queue ownership
+    // and redemption decisions change only when the chosen audio can start.
     pub(super) fn skip_live(&mut self) -> bool {
-        if let Some(s) = self.selection.take()
-            && s.mode == Mode::Next
-        {
-            self.discard_choice(&s.item, "пропущен стримером");
-        }
-        let Some(mut item) = self
-            .immediate()
-            .cloned()
-            .or_else(|| self.lookahead().into_iter().next())
-        else {
-            return false;
+        let cursor = self.selection.as_ref().filter(|s| {
+            matches!(s.mode, Mode::Next | Mode::Queue | Mode::Playlist) && self.valid_choice(s)
+        });
+        let priority = self.immediate().is_some();
+        let previous = cursor.map(|s| &s.item);
+        let mut queue = self.orders.iter().filter(|e| !priority || e.is_request());
+        let first = queue.clone().next();
+        let queued = match previous {
+            Some(item) if matches!(item.origin, Origin::Playlist(_)) && !priority => None,
+            Some(item) if queue.any(|e| e.id == item.id) => queue.next(),
+            _ => first,
         };
-        if let Some((_, at)) = self.resume.as_ref().filter(|(song, _)| song.id == item.id) {
-            item.resume_at = *at;
-        }
+        // At the end of the queue, allow browsing the playlist as well.
+        // A priority request would interrupt that playlist immediately.
+        let stay = self.s["orders_first"] == true && self.orders.iter().any(Entry::is_request)
+            || self.lib.peek().is_none();
+        let next = if let Some(item) = queued.or_else(|| first.filter(|_| stay)) {
+            if previous.is_some_and(|p| p.id == item.id) {
+                return true;
+            }
+            Some(item.clone())
+        } else if let Some((pl, i)) = self.lib.peek() {
+            let index = previous
+                .and_then(|item| match &item.origin {
+                    Origin::Playlist(pid) if pid == &pl.id => self.lib.find(pid, item.url()),
+                    _ => None,
+                })
+                .map_or(i, |at| (at + 1) % pl.tracks.len());
+            let pid = pl.id.clone();
+            self.predict_song(&pid, index)
+        } else {
+            None
+        };
+        let Some(item) = next else { return false };
         self.arm(Mode::Next, item);
         true
+    }
+
+    pub(super) fn pending_view(&self) -> Option<Value> {
+        let item = if let Some(choice) = &self.selection {
+            if !self.valid_choice(choice) {
+                return None;
+            }
+            &choice.item
+        } else {
+            self.immediate()?
+        };
+        let mut view = item.view();
+        if let Origin::Playlist(pid) = &item.origin {
+            view["playlist_id"] = json!(pid);
+            view["url"] = json!(item.url());
+        }
+        Some(view)
     }
 
     fn discard_choice(&mut self, item: &Entry, reason: &str) {

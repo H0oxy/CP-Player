@@ -48,6 +48,9 @@ async function page(name, data, globals = {}) {
   const html = readFileSync(join(__dirname, "../web", name + ".html"), "utf8");
   const waves = [...html.matchAll(/<div class="bars">(.*?)<\/div>/g)]
     .map(match => ({children: Array.from(match[1].matchAll(/<i>/g), element)}));
+  for (const [,id,htmlBars] of html.matchAll(/<span class="wave" id="([^"]+)"[^>]*>(.*?)<\/span>/g)) {
+    get(id).replaceChildren(...Array.from(htmlBars.matchAll(/<i>/g), element));
+  }
   const context = vm.createContext({
     document: {
       body: element(), getElementById: get, createElement: element, createElementNS: element,
@@ -65,6 +68,7 @@ async function page(name, data, globals = {}) {
     },
     ...globals
   });
+  vm.runInContext(readFileSync(join(__dirname,"../web/music-meter.js"),"utf8"),context);
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
   await new Promise(resolve => setImmediate(resolve));
   return {get, timers, posts, tick: context.tick, run: expr => vm.runInContext(expr, context)};
@@ -227,11 +231,15 @@ test("the two six-bar waves follow bass, melody and cymbals without pinning at t
   }
   const quiet = sample(steady(-38));
   const kick = sample([-8,-38,-38,-38,-38]);
-  assert.ok(kick[2] > 86 && kick[2] > quiet[2]+25);
-  assert.ok(kick[1] > quiet[1]+10 && kick[1] < kick[2]-20);
-  assert.ok(kick[0] < kick[1] && Math.abs(kick[5]-quiet[5])<1);
+  // A single short kick starts in the first frame and keeps moving
+  // after the signal returns to its baseline. The shoulder follows later.
+  assert.ok(kick[2] > quiet[2]+15 && kick[2] < 80);
+  const crest = sample(steady(-38));
+  assert.ok(crest[2] > kick[2]+8 && crest[2] > quiet[2]+30);
+  assert.ok(crest[1] > kick[1]+2 && crest[1] < crest[2]-20);
+  assert.ok(crest[0] < crest[1] && Math.abs(crest[5]-quiet[5])<1);
   const decay = sample(steady(-38));
-  assert.ok(kick[2]>decay[2] && decay[2]>quiet[2]+10);
+  assert.ok(crest[2]>decay[2] && decay[2]>quiet[2]+10);
   const melody = sample([-38,-38,-8,-38,-38], 66);
   assert.ok(melody[3] > melody[2] && melody[4] > quiet[4]+10);
   const hat = sample([-38,-38,-38,-38,-9], 66);
@@ -250,9 +258,9 @@ test("the two six-bar waves follow bass, melody and cymbals without pinning at t
   assert.ok(bars.every(group => group.every(bar => bar.style.height==="")));
 });
 
-test("a split attack moves the wave and its light together, then releases and resets", async () => {
+test("a split attack drives the wave quickly and the light gently, then releases and resets", async () => {
   for (const [band, center, light] of [[0, 2, "bass-light"], [2, 3, "melody-light"]]) {
-    const state = {instance:1, widget:"cover", expand:0,
+    const state = {music_glow:true,instance:1, widget:"cover", expand:0,
       now:{eid:1, session:1, playing:true, elapsed:0, title:"Test"}};
     const {get, run, tick} = await page("widget", {"/api/state":state});
     const draw = run("drawLevels"), bars = run("bars");
@@ -270,14 +278,17 @@ test("a split attack moves the wave and its light together, then releases and re
     const quiet = frame(-40);
     frame(-34, 13);
     frame(-24, 16);
-    const peak = frame(-10, 18);
-    assert.ok(peak[0] > 80 && peak[1] > .6, peak.join(","));
-    // Saturated bars can take several frames to leave the height cap.
+    const attack = frame(-10, 18);
+    assert.ok(attack[0] > quiet[0]+18 && attack[1] > quiet[1] && attack[1]-quiet[1] < .01);
+    frame(-40);
+    const crest = frame(-40);
+    assert.ok(crest[0] > 85 && crest[0] > attack[0]);
     for (let i=0; i<4; ++i) frame(-40);
-    const decay = frame(-40);
-    for (let i=0; i<2; ++i) {
-      assert.ok(quiet[i] < decay[i] && decay[i] < peak[i], JSON.stringify({quiet, peak, decay}));
-    }
+    const tail = frame(-40);
+    assert.ok(tail[0] < crest[0] && tail[0] > quiet[0]);
+    assert.ok(tail[1] > crest[1] && tail[1] < .1);
+    for (let i=0; i<30; ++i) frame(-40);
+    assert.ok(frame(-40)[1] < tail[1]);
     state.now.session++;
     await tick();
     assert.equal(+get(light).style.opacity, 0);
@@ -307,8 +318,11 @@ test("sustained mids keep the crest through small bass fluctuations but yield to
       assert.equal(h[3], Math.max(...h));
       assert.ok(h[3] - h[2] > 12 && h[3] - Math.min(...h) > 40, h.join(","));
     }
-    const kick = sample(-1);
-    assert.ok(kick[2] > 85 && kick[2] > kick[3]);
+    const attack = sample(-1);
+    // Compare the same 66 ms note at all three sample rates.
+    let kick = attack;
+    for (let elapsed=step; elapsed<66; elapsed+=step) kick=sample(-1);
+    assert.ok(kick[2] > 85 && kick[2] > kick[3], kick.join(","));
     state.now.session++;
     await tick();
     assert.deepEqual(sample(-23), initial);
@@ -340,6 +354,7 @@ test("artwork waits for the next image and ignores stale loads, missing covers a
   assert.equal(get("clipbox").style.backgroundImage, art());
   const count = images.length;
   state.cover_transition = false;
+  state.music_glow = true;
   await tick();
   assert.equal(images.length, count);
   assert.ok(!has("cover-motion") && has("music-glow"));
@@ -363,7 +378,7 @@ test("artwork waits for the next image and ignores stale loads, missing covers a
 
 test("glow follows the live bands in both layouts without changing any wave height", async () => {
   for (const expand of [0, 8]) {
-    const state = {instance: 1, widget: "cover", expand,
+    const state = {music_glow:true,instance: 1, widget: "cover", expand,
       now: {eid: 1, session: 1, playing: true, elapsed: 0, title: "Test"}};
     const {get, tick, run} = await page("widget", {"/api/state":state});
     const unlit = await page("widget", {"/api/state":{...state, music_glow:false}});
@@ -387,6 +402,8 @@ test("glow follows the live bands in both layouts without changing any wave heig
     sample([-38,-38,-4,-38,-38]);
     assert.ok(opacity("melody-light") > melody);
     sample(Array(5).fill(-120));
+    assert.ok(opacity("halo") > 0);
+    for (let i=0; i<36; i++) sample(Array(5).fill(-120));
     dark();
     sample([-4,-38,-38,-38,-38]);
     assert.ok(opacity("halo") > 0);
@@ -473,7 +490,7 @@ test("settings save independent OBS effects and numeric prefetch depth, and reco
   assert.ok(!get("np-bar").classList.contains("loading"));
   await run("loadSettings()");
   const transition = get("s-cover-transition"), glow = get("s-music-glow"), depth = get("s-prefetch");
-  assert.ok(transition.checked && glow.checked);
+  assert.ok(transition.checked && !glow.checked);
   assert.equal(depth.value, "5");
   assert.equal(get("s-widget-theme").value,"island");
   get("s-widget-theme").value = "vinyl";
@@ -684,7 +701,7 @@ test("the state stream wins over an older poll, suppresses HTTP while healthy an
     const {get,run,tick} = await page(name,data,{EventSource,setInterval(fn,ms){ intervals.set(ms,fn); }});
     const title = () => get(name === "panel" ? "np-title" : "sub").textContent;
     assert.equal(title(),"Track1");
-    assert.match(source.url,name === "panel" ? /updates$/ : /orders.*updates=true/);
+    assert.match(source.url,name === "panel" ? /updates\?stereo=true$/ : /orders.*updates=true/);
     run("let complete, calls = 0; const original = fetch; fetch = () => new Promise(resolve => {calls++; complete = resolve})");
     const pending = tick();
     source.onstate({data:JSON.stringify(track(2))});
@@ -694,10 +711,13 @@ test("the state stream wins over an older poll, suppresses HTTP while healthy an
     assert.equal(title(),"Track2");
     const check = intervals.get(name === "panel" ? 700 : 300);
     check();
+    source.onlevels({data:"[-40,-35,-42,-23,-60]"});
     if (name === "widget") {
-      source.onlevels({data:"[-40,-35,-42,-23,-60]"});
       assert.equal(get("island").classList.contains("live"),true);
       await run("levels()");
+    } else {
+      assert.equal(get("now-wave").children.length, 6);
+      assert.ok(get("now-wave").children.every(b => parseFloat(b.style.height) > 10));
     }
     assert.equal(run("calls"),1);
     run("fetch = original");
@@ -707,6 +727,42 @@ test("the state stream wins over an older poll, suppresses HTTP while healthy an
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(title(),"Track3");
   }
+});
+
+test("the dock and its preview follow exactly the same live levels as the viewer", async () => {
+  let source, now=0;
+  class EventSource {
+    constructor() { source=this; }
+    addEventListener(name,fn) { this[name]=fn; }
+  }
+  const state={instance:1,widget:"cover",music_glow:true,rev:0,queue:[],notices:[],
+    now:{eid:1,session:1,title:"A",playing:true}};
+  const dock=await page("panel",{"/api/state":state},{EventSource,performance:{now:()=>now}});
+  const widget=await page("widget",{"/api/state":state});
+  const draw=widget.run("drawLevels"), bars=widget.run("bars[0]");
+  const heights=group=>Array.from(group,b=>b.style.height);
+  const a=dock.get("now-wave").children,b=dock.get("preview-wave").children;
+  for(let i=0;i<60;i++){
+    const lv=[i%20<4?-9:-34,-28,-20,-35,i%12===0?-14:-44,-10,-110];
+    now+=[14,20,16,18][i%4];
+    source.levels({data:JSON.stringify(lv)});
+    draw(lv,now);
+    assert.deepEqual(heights(a),heights(bars));
+    assert.deepEqual(heights(b),heights(a));
+  }
+  const light=side=>+dock.get("island").style.getPropertyValue("--"+side);
+  assert.ok(light("left")>.07 && light("right")===0);
+  source.state({data:JSON.stringify({...state,music_glow:false})});
+  assert.equal(light("left"),0);
+  source.error();
+  assert.ok([...a,...b].every(bar=>bar.style.height===""));
+  source.levels({data:"[-10,-20,-30,-40,-50]"});
+  assert.ok(a.every(bar=>parseFloat(bar.style.height)>10));
+  source.state({data:JSON.stringify({...state,now:{...state.now,session:2}})});
+  assert.ok(a.every(bar=>bar.style.height===""));
+  source.state({data:JSON.stringify({...state,paused:true})});
+  source.levels({data:"[-10,-20,-30,-40,-50]"});
+  assert.ok(b.every(bar=>bar.style.height===""));
 });
 
 test("history ignores a response superseded by a newer revision", async () => {
@@ -1096,7 +1152,7 @@ test("a prepared transition does not show network loading and a long wait does",
 });
 
 test("stereo lights follow the correct side, release smoothly and keep mono centered", async () => {
-  const state = {instance:1,widget:"cover",now:{eid:1,session:1,title:"A",playing:true}};
+  const state = {music_glow:true,instance:1,widget:"cover",now:{eid:1,session:1,title:"A",playing:true}};
   const {get,run} = await page("widget",{"/api/state":state});
   const draw=run("drawLevels");
   let t=0;
@@ -1104,11 +1160,15 @@ test("stereo lights follow the correct side, release smoothly and keep mono cent
   const levels=()=>["bass-light","melody-light"].map(id=>+get(id).style.opacity);
   for (let i=0;i<30;i++) sample(-8,-120);
   const peak=levels();
-  assert.ok(peak[0]>.4 && peak[1]===0);
+  assert.ok(peak[0]>.1 && peak[0]<=.23 && peak[1]===0);
   sample(-120,-8);
-  assert.ok(levels()[0]<peak[0] && levels()[0]>peak[0]*.7 && levels()[1]>0);
-  for (let i=0;i<80;i++) sample(-120,-8);
-  assert.ok(levels()[0]===0 && levels()[1]>.4);
+  assert.ok(Math.abs(levels()[0]-peak[0])<.003 && levels()[1]>0 && levels()[1]<.003);
+  for (let i=0;i<80;i++) {
+    const last=levels();
+    sample(-120,-8);
+    assert.ok(levels().every((v,j)=>v<=.23 && Math.abs(v-last[j])<.009));
+  }
+  assert.ok(levels()[0]===0 && levels()[1]>.1);
   for (let i=0;i<90;i++) sample(-15,-15);
   assert.equal(levels()[0],levels()[1]);
   draw([1,2],t+=17);
@@ -1124,7 +1184,13 @@ test("snare and cymbal transients move their outside bars under a louder bass", 
     for(let i=0;i<100;i++)draw(db,i*17);
     const before=h();
     db[band]=-29;draw(db,1700);
-    assert.ok(h()>before+20, String(h()-before));
+    const rise=h();
+    assert.ok(rise>before+5 && rise<before+15);
+    db[band]=-39;
+    for(let i=1;i<=3;i++)draw(db,1700+17*i);
+    assert.ok(h()>before+20 && h()>rise);
+    for(let i=4;i<=25;i++)draw(db,1700+17*i);
+    assert.ok(h()<before+2);
   }
 });
 
@@ -1211,7 +1277,7 @@ test("an ineligible channel offers a local order and an explicit retry", async (
 });
 
 test("a kick and a treble attack move opposite highlights over steady loud audio", async () => {
-  const {run,get}=await page("widget",{"/api/state":{instance:1,widget:"mini",now:{eid:1,playing:true,title:"A"}}});
+  const {run,get}=await page("widget",{"/api/state":{music_glow:true,instance:1,widget:"mini",now:{eid:1,playing:true,title:"A"}}});
   const draw=run("drawLevels"), halo=get("halo").style;
   let t=0;
   const sample=(bass,high)=>draw([bass,-23,-24,high,-31,-8,-8],t+=17);
@@ -1219,9 +1285,44 @@ test("a kick and a treble attack move opposite highlights over steady loud audio
   const x=key=>parseFloat(halo.getPropertyValue(key));
   const l=x("--lx"), r=x("--rx"), dim=+halo.opacity;
   sample(-10,-29);
-  assert.ok(+halo.opacity > dim+.3 && x("--lx")>l+8 && x("--rx")===r);
+  assert.ok(+halo.opacity < dim+.003 && x("--lx")>l+.8 && Math.abs(x("--rx")-r)<.2);
   sample(-19,-19);
-  assert.ok(x("--rx")<r-8);
+  assert.ok(x("--rx")<r-.5);
+  for(let i=0;i<8;i++)sample(-19,-29);
+  assert.ok(+halo.opacity > dim+.004 && +halo.opacity < dim+.015);
   for(let i=0;i<90;i++)sample(-19,-29);
-  assert.equal(+halo.opacity,dim);
+  assert.ok(Math.abs(+halo.opacity-dim)<.003);
+});
+
+test("the dock marks a delayed selection without hiding or replacing the playing song", async () => {
+  const song={eid:2,title:"Second",kind:"manual",artist:"B"};
+  const playlist={title:"Third",artist:"C",url:"https://example.test/3"};
+  const state={instance:1,rev:0,queue:[song],active:"abc",upcoming:[playlist],notices:[],
+    now:{eid:1,playing:true,title:"First",artist:"A",elapsed:6,duration:50}};
+  const {get,tick}=await page("panel",{"/api/state":state});
+  state.pending=song;
+  await tick();
+  const row=get("queue").children[0];
+  assert.ok(row.classList.contains("switching"));
+  assert.equal(get("np-title").textContent,"First");
+  assert.match(get("state").textContent,/Включаю.*Second/);
+  assert.match(get("mini-artist").textContent,/Second/);
+  assert.ok(!get("np-bar").classList.contains("loading"));
+  state.pending={...playlist,eid:3,playlist_id:"abc"};
+  await tick();
+  assert.ok(!row.classList.contains("switching"));
+  assert.ok(get("upcoming").children[0].classList.contains("switching"));
+  assert.match(get("state").textContent,/Third/);
+  state.pending=null;
+  await tick();
+  assert.equal(get("state").textContent,"Сейчас играет");
+  assert.equal(get("mini-artist").textContent,"A");
+  assert.ok(!get("upcoming").children[0].classList.contains("switching"));
+});
+
+test("music light is opt-in even on a legacy snapshot",async()=>{
+  const {get,run}=await page("widget",{"/api/state":{instance:1,widget:"mini",now:{eid:2,playing:true,title:"A"}}});
+  for(let i=0;i<30;i++)run("drawLevels([-10,-19,-22,-20,-26,-8,-9],"+(i*17)+")");
+  assert.equal(+get("halo").style.opacity,0);
+  assert.ok(!get("island").classList.contains("music-glow"));
 });

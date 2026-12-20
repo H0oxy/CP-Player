@@ -192,6 +192,8 @@ pub fn router(app: App) -> Router {
                     concat!(
                         include_str!("../web/artwork.js"),
                         "\n",
+                        include_str!("../web/music-meter.js"),
+                        "\n",
                         include_str!("../web/widget-motion.js"),
                         "\n",
                         include_str!("../web/widget-themes.js")
@@ -277,8 +279,8 @@ fn snapshot(server: &Server, widget: bool) -> Value {
     state
 }
 
-async fn updates(State(server): State<Server>) -> Response {
-    Sse::new(state_events(server, false, false)).into_response()
+async fn updates(State(server): State<Server>, Query(query): Query<Cursor>) -> Response {
+    Sse::new(state_events(server, false, query.stereo)).into_response()
 }
 
 // Keep one connection per page. Periodic snapshots correct the playback clock,
@@ -308,7 +310,12 @@ fn state_events(
                 }
             }
             let data = snapshot(&server, widget);
-            let meters = widget && data["widget"] != "off" && data["now"]["playing"] == true;
+            let show_meter = if widget {
+                data["widget"] != "off"
+            } else {
+                stereo
+            };
+            let meters = show_meter && data["now"]["playing"] == true;
             let event = Event::default().event("state").data(data.to_string());
             Some((
                 Ok(event),
@@ -1674,6 +1681,7 @@ mod tests {
         let (app, _) = App::new(dir.path());
         let router = router(app.clone());
         assert_eq!(app.inner.lock().s["prefetch_count"], 5);
+        assert_eq!(app.inner.lock().s["music_glow"], false);
         let mini = post_request("/api/cmd", json!({"cmd":"widget","mode":"mini"}));
         assert_eq!(json_response(&router, mini).await["ok"], true);
         assert_eq!(store::settings(dir.path())["widget_mode"], "mini");

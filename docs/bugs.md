@@ -1,12 +1,14 @@
 # Bugs and pitfalls
 
+[0.8.8 track changes and visualizer](bugs-0.8.8.md)
+
 [0.8.7 playback, Twitch and lighting](bugs-0.8.7.md)
 
 [0.8.6 dock and widget](bugs-0.8.6.md)
 
 [0.8.5 widget fixes](bugs-0.8.5.md)
 
-[0.8.4 dock fixes](bugs-0.8.4.md) cover queue identity, playlist wraparound, manual entries and narrow layouts.
+[0.8.4 dock fixes](bugs-0.8.4.md)
 
 [0.8.3 fixes](bugs-0.8.3.md) cover settings, playlist edits, playback, Twitch reconciliation, catalogue reuse and concurrent notifications.
 

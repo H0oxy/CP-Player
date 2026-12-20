@@ -149,6 +149,10 @@ async fn portable_with_bundled_tools() -> Result<()> {
         let content = get(page).send().await?.bytes().await?;
         ensure!(content.as_ref() == original, "{page} bytes differ");
     }
+    let scripts = get("widget-themes.js").send().await?.text().await?;
+    ensure!(scripts.contains("class MusicMeter"));
+    let initial = get("api/state").send().await?.json::<Value>().await?;
+    ensure!(initial["music_glow"] == false);
     let add = cmd(json!({"cmd":"pl_add","url":url}))
         .send()
         .await?
@@ -183,6 +187,32 @@ async fn portable_with_bundled_tools() -> Result<()> {
         stereo.len() == 7 && stereo[5..].iter().any(|v| *v > -80.),
         "{stereo:?}"
     );
+    // The dock receives live samples on its existing stream, including
+    // when the local output is muted. HTTP chunks may split an SSE event.
+    let mut dock = get("api/updates?stereo=true")
+        .send()
+        .await?
+        .error_for_status()?;
+    let frame = timeout(Duration::from_secs(2), async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = dock.chunk().await? {
+            bytes.extend_from_slice(&chunk);
+            let text = String::from_utf8_lossy(&bytes);
+            if let Some((_, tail)) = text.split_once("event: levels\ndata: ")
+                && let Some((json, _)) = tail.split_once('\n')
+            {
+                return Ok::<Vec<f32>, anyhow::Error>(serde_json::from_str(json)?);
+            }
+        }
+        anyhow::bail!("dock stream ended before the first sound sample")
+    })
+    .await
+    .context("no live audio levels in the dock")??;
+    ensure!(
+        frame.len() == 7 && frame[5..].iter().all(|v| *v > -80.),
+        "{frame:?}"
+    );
+    drop(dock);
     ensure!(now["clip"] == true, "{now}");
     let clip = get(&format!("clip?eid={}&t=0", now["eid"]))
         .send()

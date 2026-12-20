@@ -228,6 +228,24 @@ impl Source {
 }
 
 impl Prepared {
+    // A parked remote decoder may have lost its connection. Before
+    // switching away from live audio, require another block of PCM and
+    // keep the bytes for playback. Never wait for a normal network timeout.
+    async fn still_readable(&mut self) -> bool {
+        match self.child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(status)) => return status.success(),
+            Err(_) => return false,
+        }
+        let Some(stdout) = self.child.stdout.as_mut() else {
+            return false;
+        };
+        matches!(
+            timeout(Duration::from_millis(20), stdout.read_buf(&mut self.bytes)).await,
+            Ok(Ok(n)) if n > 0
+        )
+    }
+
     // The direct-file probe has already verified the container duration.
     // Keep reading this decoder from the exact first frame it produced.
     pub async fn from_probe(
@@ -323,11 +341,12 @@ struct Data {
     ready: VecDeque<Cached>,
     busy: HashMap<String, tokio::task::AbortHandle>,
     gains: Value,
-    next: Option<Next>,
-    decoder: Option<Standby>,
+    next: Vec<Next>,
+    decoders: HashMap<String, Standby>,
+    openings: Arc<Semaphore>,
 }
 
-// Keep just one decoder ahead. A verified local copy can wait indefinitely.
+// Prepare one start per distinct recording in the bounded lookahead window.
 // A short head start lets fast cache writes avoid a second remote connection.
 pub struct Next {
     pub key: String,
@@ -352,6 +371,37 @@ impl Drop for Standby {
 }
 
 impl Standby {
+    fn spawn(source: Source, seek: f64, openings: Arc<Semaphore>, delay: Option<Duration>) -> Self {
+        let (promote, start) = tokio::sync::oneshot::channel();
+        Self {
+            source: source.clone(),
+            created: std::time::Instant::now(),
+            seek,
+            promote: Some(promote),
+            task: tokio::spawn(async move {
+                // A manual selection bypasses both the grace period for a
+                // finishing download and the limit on speculative opens.
+                let _opening = if let Some(delay) = delay {
+                    tokio::select! {
+                        biased;
+                        _ = start => None,
+                        slot = async {
+                            tokio::time::sleep(delay).await;
+                            openings.acquire().await
+                        } => Some(slot?),
+                    }
+                } else {
+                    None
+                };
+                source.prepare(seek).await
+            }),
+        }
+    }
+
+    fn check_stream(&self) -> bool {
+        self.source.local.is_none() && self.created.elapsed() >= Duration::from_secs(3)
+    }
+
     fn matches(&self, source: &Source, seek: f64) -> bool {
         self.seek == seek
             && self.source.gain == source.gain
@@ -360,7 +410,7 @@ impl Standby {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => {
                     Arc::ptr_eq(&self.source.track, &source.track)
-                        && self.created.elapsed() < Duration::from_secs(3)
+                        && (self.task.is_finished() || !self.check_stream())
                 }
                 _ => false,
             }
@@ -369,55 +419,53 @@ impl Standby {
 
 impl Data {
     fn prime(&mut self) {
-        let Some(next) = &self.next else {
-            self.decoder = None;
-            return;
-        };
-        let (track, local, expected, seek) =
-            if let Some(c) = self.ready.iter().find(|c| c.key == next.key) {
-                (
-                    c.track.clone(),
-                    Some(c.path.clone()),
-                    c.seconds,
-                    next.position.min((c.seconds - 0.5).max(0.)),
-                )
-            } else if let Some((track, duration)) = &next.remote {
-                (track.clone(), None, *duration, next.position)
-            } else {
-                self.decoder = None;
-                return;
+        let mut old = std::mem::take(&mut self.decoders);
+        for (index, next) in self.next.iter().enumerate() {
+            if self.decoders.contains_key(&next.key) {
+                continue;
+            }
+            let (track, local, expected, seek) =
+                if let Some(c) = self.ready.iter().find(|c| c.key == next.key) {
+                    (
+                        c.track.clone(),
+                        Some(c.path.clone()),
+                        c.seconds,
+                        next.position.min((c.seconds - 0.5).max(0.)),
+                    )
+                } else if let Some((track, duration)) = &next.remote {
+                    (track.clone(), None, *duration, next.position)
+                } else {
+                    continue;
+                };
+            let gain = next
+                .gain
+                .unwrap_or_else(|| self.gains[&next.key].as_f64().unwrap_or_default());
+            let source = Source {
+                track,
+                local,
+                gain,
+                expected,
             };
-        let gain = next
-            .gain
-            .unwrap_or_else(|| self.gains[&next.key].as_f64().unwrap_or_default());
-        let source = Source {
-            track,
-            local,
-            gain,
-            expected,
-        };
-        if self
-            .decoder
-            .as_ref()
-            .is_some_and(|d| d.matches(&source, seek))
-        {
-            return;
-        }
-        let (promote, start) = tokio::sync::oneshot::channel();
-        let wait_for_copy = source.local.is_none() && !next.draining;
-        self.decoder = Some(Standby {
-            source: source.clone(),
-            created: std::time::Instant::now(),
-            seek,
-            promote: Some(promote),
-            task: tokio::spawn(async move {
-                if wait_for_copy {
-                    // A click during the grace period claims the decoder immediately.
-                    let _ = timeout(Duration::from_millis(45), start).await;
+            let draining = index == 0 && next.draining;
+            if let Some(mut pending) = old.remove(&next.key).filter(|p| p.matches(&source, seek)) {
+                if draining {
+                    drop(pending.promote.take());
                 }
-                source.prepare(seek).await
-            }),
-        });
+                self.decoders.insert(next.key.clone(), pending);
+                continue;
+            }
+            // The very next song may be selected before the first output
+            // of the current one. Later slots give the file copy a longer lead.
+            let delay = (!draining && source.local.is_none()).then(|| {
+                Duration::from_millis(if index == 0 {
+                    14
+                } else {
+                    45 + index as u64 * 12
+                })
+            });
+            let decoder = Standby::spawn(source, seek, self.openings.clone(), delay);
+            self.decoders.insert(next.key.clone(), decoder);
+        }
     }
 }
 
@@ -426,6 +474,7 @@ pub struct Cache {
     slots: Semaphore,
     priority_slot: Semaphore,
     priority: watch::Sender<String>,
+    downloaded: tokio::sync::Notify,
     analysis: Arc<Semaphore>,
     bytes: Arc<Semaphore>,
     gains: PathBuf,
@@ -443,12 +492,14 @@ impl Cache {
                 ready: VecDeque::new(),
                 busy: HashMap::new(),
                 gains: levels,
-                next: None,
-                decoder: None,
+                next: Vec::new(),
+                decoders: HashMap::new(),
+                openings: Arc::new(Semaphore::new(2)),
             }),
             slots: Semaphore::new(2),
             priority_slot: Semaphore::new(1),
             priority: watch::channel(String::new()).0,
+            downloaded: tokio::sync::Notify::new(),
             analysis: Arc::new(Semaphore::new(1)),
             bytes: Arc::new(Semaphore::new(CACHE_BYTES)),
             gains,
@@ -490,30 +541,43 @@ impl Cache {
             .find(|item| item.key == key)
             .cloned()
     }
+    pub async fn wait_for_file(&self, key: &str) -> Cached {
+        loop {
+            // Register before looking under the lock so completion cannot be missed.
+            let changed = self.downloaded.notified();
+            if let Some(copy) = self.file(key) {
+                return copy;
+            }
+            changed.await;
+        }
+    }
+
     pub fn invalidate(&self, key: &str) {
         let mut d = self.data.lock();
         d.ready.retain(|item| item.key != key);
         d.prime();
     }
-    pub fn prime(&self, next: Option<Next>) {
+    pub fn has_start(&self, key: &str) -> bool {
+        self.data.lock().decoders.contains_key(key)
+    }
+
+    pub fn prime(&self, next: Vec<Next>) {
         let mut d = self.data.lock();
         d.next = next;
         d.prime();
     }
 
-    pub async fn prepare(&self, source: &Source, seek: f64) -> Result<Prepared> {
+    pub async fn prepare(&self, key: &str, source: &Source, seek: f64) -> Result<Prepared> {
         let pending = {
             let mut d = self.data.lock();
-            if d.decoder.as_ref().is_some_and(|p| p.matches(source, seek)) {
-                d.next = None;
-                d.decoder.take()
-            } else {
-                None
-            }
+            d.next.retain(|n| n.key != key);
+            d.decoders.remove(key).filter(|p| p.matches(source, seek))
         };
         if let Some(mut pending) = pending {
             drop(pending.promote.take());
-            if let Ok(Ok(ready)) = (&mut pending.task).await {
+            if let Ok(Ok(mut ready)) = (&mut pending.task).await
+                && (!pending.check_stream() || ready.still_readable().await)
+            {
                 return Ok(ready);
             }
         }
@@ -593,6 +657,8 @@ impl Cache {
                             d.ready.pop_front();
                         }
                         d.prime();
+                        drop(d);
+                        cache.downloaded.notify_waiters();
                         Some(path)
                     }
                     Err(e) => {
@@ -783,6 +849,38 @@ mod tests {
         })
     }
 
+    #[tokio::test]
+    async fn reordering_the_lookahead_reuses_matching_starts_and_drops_other_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path());
+        let sources =
+            ["one", "two", "three"].map(|key| track(format!("https://example.test/{key}"), 3));
+        let next = |i: usize, position| Next {
+            key: i.to_string(),
+            position,
+            gain: Some(0.),
+            remote: Some((sources[i].clone(), 3.)),
+            draining: false,
+        };
+        cache.prime(vec![next(0, 0.), next(1, 0.), next(2, 0.), next(0, 2.)]);
+        let ids = {
+            let data = cache.data.lock();
+            assert_eq!(data.decoders.len(), 3);
+            assert_eq!(data.decoders["0"].seek, 0.);
+            ["0", "1", "2"].map(|k| data.decoders[k].task.id())
+        };
+        cache.prime(vec![next(2, 0.), next(0, 1.)]);
+        {
+            let data = cache.data.lock();
+            assert_eq!(data.decoders.len(), 2);
+            assert_eq!(data.decoders["2"].task.id(), ids[2]);
+            assert_ne!(data.decoders["0"].task.id(), ids[0]);
+            assert!(!data.decoders.contains_key("1"));
+        }
+        cache.prime(Vec::new());
+        assert!(cache.data.lock().decoders.is_empty());
+    }
+
     #[test]
     fn quick_analysis_is_limited_to_known_audio_paths() {
         assert!(fast_probe("https://cdn.test/music.WAV?signature=x"));
@@ -888,7 +986,59 @@ mod tests {
             file.path.metadata().unwrap().len() as usize,
             file.bytes.num_permits()
         );
+        // An older stream that can still deliver PCM must remain usable
+        // even after the server stops accepting new connections.
+        let remote = Source {
+            track: source.clone(),
+            local: None,
+            gain: 0.,
+            expected: 2.,
+        };
+        cache.prime(vec![Next {
+            key: "long".into(),
+            position: 0.,
+            gain: Some(0.),
+            remote: Some((source.clone(), 2.)),
+            draining: false,
+        }]);
+        timeout(Duration::from_secs(3), async {
+            while !cache.data.lock().decoders["long"].task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
         server.abort();
+        let _ = server.await;
+        {
+            let mut d = cache.data.lock();
+            let held = d.decoders.get_mut("long").unwrap();
+            let task = held.task.id();
+            held.created -= Duration::from_secs(6);
+            d.prime();
+            assert_eq!(
+                d.decoders["long"].task.id(),
+                task,
+                "discarded healthy audio by age"
+            );
+        }
+        let mut streamed = cache.prepare("long", &remote, 0.).await.unwrap();
+        streamed
+            .child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut streamed.bytes)
+            .await
+            .unwrap();
+        assert_eq!(
+            streamed.bytes.len(),
+            44100 * 4 * 2,
+            "the readiness check must not consume samples"
+        );
+        assert!(streamed.child.wait().await.unwrap().success());
+        assert!(streamed.errors.await.unwrap().unwrap().is_empty());
+
         let local = Source {
             track: source,
             local: Some(Arc::new(file)),
@@ -902,10 +1052,10 @@ mod tests {
             remote: None,
             draining: false,
         };
-        cache.prime(Some(next(None)));
+        cache.prime(vec![next(None)]);
         {
             let mut data = cache.data.lock();
-            assert!(data.decoder.is_none());
+            assert!(data.decoders.is_empty());
             data.ready.push_back(Cached {
                 key: "test".into(),
                 path: local.local.clone().unwrap(),
@@ -913,16 +1063,16 @@ mod tests {
                 seconds,
             });
             data.prime();
-            let decoder = data.decoder.as_ref().unwrap();
+            let decoder = &data.decoders["test"];
             assert!(decoder.matches(&local, 1.));
             assert!(!decoder.matches(&local, 0.));
             data.gains["test"] = json!(2.);
             data.prime();
-            assert!(!data.decoder.as_ref().unwrap().matches(&local, 1.));
+            assert!(!data.decoders["test"].matches(&local, 1.));
         }
-        cache.prime(Some(next(Some(0.))));
-        let mut prepared = cache.prepare(&local, 1.).await.unwrap();
-        assert!(cache.data.lock().decoder.is_none());
+        cache.prime(vec![next(Some(0.))]);
+        let mut prepared = cache.prepare("test", &local, 1.).await.unwrap();
+        assert!(cache.data.lock().decoders.is_empty());
         let mut pcm = prepared.bytes;
         prepared
             .child

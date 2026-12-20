@@ -27,22 +27,16 @@
   #island[data-state="hidden"]{transition-duration:.45s,.45s,.45s,.3s,.45s,.3s}
   .surface{position:absolute;inset:0;border-radius:inherit;overflow:hidden;background:#000}
 
-  /* Узкая кайма остаётся внутри отступов источника OBS. Свет лежит за текстом и видео. */
-  .light{position:absolute;inset:0;border-radius:inherit;opacity:0;pointer-events:none;transition:opacity 18ms linear}
-  /* Два коротких блика. Низ идёт по нижней дуге, тарелки подхватывают верхнюю. */
-  #halo{inset:-1px;--lx:10%;--rx:90%;
-    background:
-      radial-gradient(ellipse 20% 75% at var(--lx) 100%,rgba(var(--spark),var(--left)) 0%,rgba(var(--flare),var(--left)) 35%,transparent),
-      radial-gradient(ellipse 20% 75% at var(--rx) 0%,rgba(var(--spark),var(--right)) 0%,rgba(var(--flare),var(--right)) 35%,transparent)}
-  #halo::before,#halo::after{content:"";position:absolute;inset:-4px;border-radius:inherit;filter:blur(3px);
-    background:radial-gradient(ellipse 24% 54% at var(--lx) 100%,rgb(var(--flare)),transparent);
-    opacity:var(--left,0)}
-  #halo::after{background:radial-gradient(ellipse 23% 54% at var(--rx) 0%,rgb(var(--flare)),transparent);
-    opacity:var(--right,0)}
-  #bass-light{background:radial-gradient(circle 62px at 26px 56%,rgba(var(--flare),.85),rgba(var(--flare),.36) 45%,transparent)}
-  #melody-light{background:radial-gradient(ellipse 25% 94% at 89% 0%,rgba(var(--flare),.33),transparent)}
-  #island:not([data-state="compact"]) #bass-light{background:radial-gradient(circle 110px at 54px 38%,rgba(var(--flare),.72),transparent)}
-  #island[data-state="clip"] #bass-light,#island[data-state="clip"] #melody-light{top:64%}
+  /* Рассеянный свет под обложкой и волной. Внешний край остаётся мягким. */
+  .light{position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0}
+  #halo::before,#halo::after{content:"";position:absolute;inset:-4px 52% -5px -5px;
+    background:radial-gradient(ellipse at 29% 56%,rgba(var(--flare),.85) 12%,transparent 73%);
+    filter:blur(6px);opacity:var(--left,0);transform:translateX(var(--lx,0))}
+  #halo::after{inset:-5px -5px -4px 52%;opacity:var(--right,0);
+    transform:translateX(var(--rx,0)) scaleX(-1)}
+  #bass-light{background:radial-gradient(ellipse 42% 130% at 12% 66%,rgb(var(--flare)),transparent 80%)}
+  #melody-light{background:radial-gradient(ellipse 39% 124% at 87% 35%,rgba(var(--flare),.78),transparent 82%)}
+  #island[data-state="clip"] .light{top:64%}
   #island:not(.music-glow) .light{display:none}
 
   /* содержимое проявляется, когда форма почти готова, и гаснет раньше неё */
@@ -142,7 +136,7 @@
     background-image:linear-gradient(var(--wave-top,#f0cbff),transparent 85%);
     background-size:100% 32px;background-position:center;
     transition:height 115ms ease-out}
-  .live:not(.still) .bars i{transition:height 18ms cubic-bezier(.2,.6,.35,1)}
+  .live:not(.still) .bars i{transition:height 17ms linear}
   .expanded .bars{height:40px;align-self:flex-start}
   .expanded .bars i{background-size:100% 40px}
   @media (prefers-reduced-motion:reduce){
@@ -279,7 +273,6 @@ function paintTint(rgb, top, artLevel) {
   const peak = Math.max(...rgb), contrast = Math.min(3, 215 / Math.max(1,peak-Math.min(...rgb)));
   const flare = rgb.map(c => Math.round(255 - (peak-c)*contrast));
   document.documentElement.style.setProperty("--flare", flare.join(","));
-  document.documentElement.style.setProperty("--spark", flare.map(c => Math.round(155 + c*.39)).join(","));
   document.documentElement.style.setProperty("--rgb", v);
   document.documentElement.style.setProperty("--tint", `rgb(${v})`);
   themes?.tint(`rgb(${v})`);
@@ -669,8 +662,8 @@ function applyState(s, pushed) {
   }
   themed = themes?.select(s.widget_theme) ?? false;
   I.hidden = themed;
-  I.classList.toggle("music-glow", s.music_glow !== false);
-  if (s.music_glow === false) dimLights();
+  I.classList.toggle("music-glow", s.music_glow === true);
+  if (s.music_glow !== true) dimLights();
   if (s.widget !== mode) { mode = s.widget; stopClip(); if (mode === "off") clearNotices(); }
   if (!pushed && s.orders_seq > cursor) recoverOrders();
   const n = s.now;
@@ -730,53 +723,34 @@ function progress() {  // 4 раза в секунду, а не каждый к�
 
 // Пять частотных диапазонов дают шесть точек волны в обоих размерах островка.
 const bassLight = $("bass-light"), melodyLight = $("melody-light"), halo = $("halo");
-let leftLight = 0, rightLight = 0, lowFlash = 0, highFlash = 0;
+const meter = new MusicMeter();
 function dimLights() {
-  leftLight = rightLight = lowFlash = highFlash = 0;
   bassLight.style.opacity = melodyLight.style.opacity = halo.style.opacity = "0";
   if (themed) themes.lights?.(0,0);
 }
-function pulseLights(loudest, lv, dt) {
+function pulseLights({left,right,low,high}) {
   if (!I.classList.contains("music-glow") || !barsVisible()) return;
-  const stereo = lv.length === 7;
-  const gate = fade(-80,-57,loudest);
-  if (!stereo && !gate) return dimLights();
-  const peak = stereo ? Math.max(lv[5],lv[6]) : loudest;
-  const smooth = (prev, target, release) =>
-    prev + (target-prev) * (1-Math.exp(-dt/(target > prev ? 16 : release)));
-  const low = Math.max(meters[0].hit,meters[1].hit);
-  const high = Math.max(meters[2].hit,meters[3].hit,meters[4].hit);
-  lowFlash = smooth(lowFlash,low,175);
-  highFlash = smooth(highFlash,high,130);
-  const strength = gate * (.43 * fade(-45,-8,peak) + .57 * Math.max(low,high));
-  const side = db => stereo ? fade(-78,-55,db) * 10 ** ((db-peak)/11) : 1;
-  leftLight = smooth(leftLight,strength * side(lv[5]),115);
-  rightLight = smooth(rightLight,strength * side(lv[6]),115);
-  if (themed) return themes.lights?.(leftLight,rightLight);
-  bassLight.style.opacity = leftLight.toFixed(3);
-  melodyLight.style.opacity = rightLight.toFixed(3);
-  const max = Math.max(leftLight,rightLight);
-  // Квадратичная яркость оставляет на ровном звуке только тонкий контур.
-  halo.style.opacity = (max*max).toFixed(3);
-  halo.style.setProperty("--left",max ? leftLight/max : 0);
-  halo.style.setProperty("--right",max ? rightLight/max : 0);
-  halo.style.setProperty("--lx",(6+22*lowFlash).toFixed(1)+"%");
-  halo.style.setProperty("--rx",(94-19*highFlash).toFixed(1)+"%");
+  if (themed) return themes.lights?.(left,right);
+  bassLight.style.opacity = left.toFixed(3);
+  melodyLight.style.opacity = right.toFixed(3);
+  const max = Math.max(left,right);
+  halo.style.opacity = max.toFixed(3);
+  halo.style.setProperty("--left",max ? left/max : 0);
+  halo.style.setProperty("--right",max ? right/max : 0);
+  halo.style.setProperty("--lx",(38*low).toFixed(1)+"px");
+  halo.style.setProperty("--rx",(-38*high).toFixed(1)+"px");
 }
-const meters = Array.from({length:5}, () => ({mean:null, spread:3, db:-100, base:null, value:0}));
 const bars = [...document.querySelectorAll(".bars")].map(b => [...b.children]);
 const barsVisible = () => moving && state !== "hidden" && state !== "pill" && state !== "notice";
-let meterKey = null, meterTime = null, midFocus = 0;
+let meterKey = null;
 function resetBars(key = null) {
   dimLights();
   if (themed) themes.sound();
   meterKey = key;
-  meterTime = null;
-  midFocus = 0;
+  meter.reset();
   if (!I.classList.contains("live")) return;
   I.classList.remove("live");
-  for (const group of bars) for (const bar of group) bar.style.height = "";
-  for (const m of meters) { m.mean = null; m.spread = 3; m.db = -100; m.base = null; m.value = 0; }
+  MusicMeter.paint(bars);
 }
 async function levels() {  // резерв при разрыве EventSource
   if (liveUpdates() && performance.now() - lastLevels < 500 && barsVisible()) {
@@ -800,70 +774,14 @@ function fade(low, high, value) {
   const t = Math.max(0, Math.min(1, (value - low) / (high - low)));
   return t * t * (3 - 2 * t);
 }
-function waveShape([bass, low, mid, high, air], dt) {
-  // Пока середина выделяется над верхними частотами, вершина держится на мелодии.
-  const contrast = fade(4, 10, meters[2].db - meters[3].db) - .35;
-  const tau = contrast > midFocus ? 160 : 360;
-  if (Math.max(meters[2].db, meters[3].db) <= -80) midFocus = 0;
-  else midFocus += (contrast - midFocus) * (1 - Math.exp(-dt / tau));
-
-  // Сильный удар сразу перехватывает акцент. Слабые колебания не раскачивают центр.
-  const a = .86 * bass + .14 * low, b = .92 * mid + .08 * high;
-  const hold = midFocus * (1 - fade(.54, .75, Math.max(a, b)));
-  const balance = .25 * Math.tanh(3 * (a - b - hold));
-  const left = Math.min(1, a + Math.max(0, balance) * fade(.18, .64, a));
-  const right = Math.min(1, b + Math.max(0, -balance) * fade(.12, .48, b));
-  // Два внешних столбика ловят атаку малого барабана и тарелок независимо от центра.
-  const edge = x => Math.min(1, .14*x + .85*x**2.35);
-  const first = edge(high), last = edge(air);
-  return [first, .34*left + .48*first + .18*low, left, right, .46*right + .54*last, last];
-}
 function drawLevels(lv, now = performance.now()) {
-  if (!Array.isArray(lv) || ![5,7].includes(lv.length) || !lv.every(Number.isFinite)) return resetBars(meterKey);
-  const dt = meterTime === null ? 33 : Math.max(1, Math.min(120, now - meterTime));
-  meterTime = now;
+  const frame = meter.sample(lv, now);
+  if (!frame) return resetBars(meterKey);
   I.classList.add("live");
-  const loudest = Math.max(...lv.slice(0,5));
-  const values = meters.map((m, i) => {
-    const db = lv[i];
-    // Плавно гасим шум и слабые призвуки. Тишина не сдвигает опорный уровень.
-    const presence = fade(-80,-57,db) * fade(-52,-32,db - loudest);
-    let target = 0;
-    if (presence > 0) {
-      const rise = m.mean === null ? 0 : fade(1,12,db - m.db);
-      m.mean ??= db;
-      const delta = db - m.mean;
-      const swing = Math.tanh(delta / (3 + 1.25 * m.spread));
-      target = presence * (.46 + .42 * swing + .11 * rise);
-      m.mean += delta * (1 - Math.exp(-dt / (delta > 0 ? 620 : 1300)));
-      m.spread += (Math.min(12, Math.abs(delta)) - m.spread) * (1 - Math.exp(-dt / 950));
-    }
-    // Фронт ноты может прийти за несколько кадров. Опорный уровень
-    // сразу следует за спадом и догоняет нарастание за несколько десятков мс.
-    m.base ??= db;
-    const jump = db - m.base;
-    m.base += jump * (jump < 0 ? 1 : 1 - Math.exp(-dt / 36));
-    const hit = i === 0 ? fade(7, 17, jump)
-      : i >= 3 ? fade(2, 8, jump) * fade(-38,-19,db-loudest)
-      : fade(8, 17, jump) * fade(-20, -4, db - loudest);
-    // На плотной записи удары заметно тише. Подчёркиваем только ведущую полосу.
-    const beat = i === 0 || i === 2 ? fade(2.5, 7, jump) * fade(-9, -1, db - loudest) : 0;
-    m.hit = presence * fade(-32,-12,db-loudest) * fade(1,7,jump);
-    const attack = i >= 3 ? 78 - 68*hit : Math.min(170 / (1 + 2 * beat), 170 - 160*hit);
-    m.db = db;
-    const release = loudest <= -80 ? 75 : i >= 3 ? 114 : 250;
-    const rate = 1 - Math.exp(-dt / (target > m.value ? attack : release));
-    const step = (target - m.value) * Math.min(.8, rate);
-    m.value += step;
-    return m.value;
-  });
-  pulseLights(loudest, lv, dt);
-  const wave = waveShape(values, dt);
+  pulseLights(frame);
+  const wave = frame.wave;
   if (themed) return themes.sound(wave);
-  wave.forEach((value, i) => {
-    const height = (10 + 87.5 * value).toFixed(1) + "%";
-    for (const group of bars) group[i].style.height = height;
-  });
+  MusicMeter.paint(bars, wave);
 }
 setInterval(() => { if (!liveUpdates()) tick(); }, 300);
 tick(); setInterval(progress, 250); levels();

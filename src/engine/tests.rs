@@ -343,8 +343,11 @@ fn wav(frames: u32) -> Vec<u8> {
 }
 
 async fn full(headers: axum::http::HeaderMap) -> axum::response::Response {
+    wav_response(headers, &wav(44100 * 3))
+}
+
+fn wav_response(headers: axum::http::HeaderMap, data: &[u8]) -> axum::response::Response {
     use axum::http::header;
-    let data = wav(44100 * 3);
     let mut response = axum::response::Response::builder()
         .header(header::CONTENT_TYPE, "audio/wav")
         .header(header::ACCEPT_RANGES, "bytes");

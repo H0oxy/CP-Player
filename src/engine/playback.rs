@@ -54,7 +54,8 @@ async fn prepare(
         let e = inner.lock();
         (e.cache.clone(), e.s.clone())
     };
-    let cached = cache.file(&item.audio_key());
+    let original_key = item.audio_key();
+    let cached = cache.file(&original_key);
     let track = if let Some(c) = &cached {
         let _ = item.ready.set(Ok(c.track.clone()));
         c.track.clone()
@@ -66,61 +67,85 @@ async fn prepare(
         } else {
             Lookup::Start
         };
-        let result = music::URGENT
-            .scope(item.trace(), item.resolve(&settings, mode))
-            .await;
-        result.map_err(Failure::Stream)?
+        tokio::select! {
+            biased;
+            result = music::URGENT.scope(item.trace(), item.resolve(&settings, mode)) =>
+                result.map_err(Failure::Stream)?,
+            copy = cache.wait_for_file(&original_key) => {
+                let _ = item.ready.set(Ok(copy.track.clone()));
+                copy.track
+            }
+        }
     };
     let key = item.audio_key();
-    let cached = cached.or_else(|| cache.file(&key));
-    let local = cached.is_some();
-    let expected = cached.as_ref().map(|c| c.seconds).unwrap_or_else(|| {
-        track.meta["duration"]
-            .as_f64()
-            .filter(|d| *d > 0.)
-            .unwrap_or(item.duration())
-    });
-    policy(item, &track, expected, &settings)?;
-    let seek = cached
-        .as_ref()
-        .map_or(requested, |c| requested.min((c.seconds - 0.5).max(0.)));
-    // Keep the gain mode across seeks, order interruptions and reconnects.
-    // A measured zero is different from a missing measurement.
-    let (gain, live_gain) = if let Some(gain) = item.gain {
-        (gain, item.live_gain.clone())
-    } else if settings["normalize"] != true {
-        (0., None)
-    } else if let Some(gain) = cache.gain(&key) {
-        (gain, None)
-    } else {
-        (0., Some(crate::audio::LiveGain::default()))
-    };
-    let source = Source {
-        track: track.clone(),
-        local: cached.map(|c| c.path),
-        gain,
-        expected,
-    };
-    let pcm = cache.prepare(&source, seek).await.map_err(|err| {
-        if local && seek == 0. {
-            cache.invalidate(&key);
+    let mut cached = cached.or_else(|| cache.file(&key));
+    loop {
+        let track = cached
+            .as_ref()
+            .map_or_else(|| track.clone(), |c| c.track.clone());
+        let local = cached.is_some();
+        let expected = cached.as_ref().map(|c| c.seconds).unwrap_or_else(|| {
+            track.meta["duration"]
+                .as_f64()
+                .filter(|d| *d > 0.)
+                .unwrap_or(item.duration())
+        });
+        policy(item, &track, expected, &settings)?;
+        let seek = cached
+            .as_ref()
+            .map_or(requested, |c| requested.min((c.seconds - 0.5).max(0.)));
+        // Keep the gain mode across seeks, order interruptions and reconnects.
+        // A measured zero is different from a missing measurement.
+        let (gain, live_gain) = if let Some(gain) = item.gain {
+            (gain, item.live_gain.clone())
+        } else if settings["normalize"] != true {
+            (0., None)
+        } else if let Some(gain) = cache.gain(&key) {
+            (gain, None)
+        } else {
+            (0., Some(crate::audio::LiveGain::default()))
+        };
+        let source = Source {
+            track: track.clone(),
+            local: cached.map(|c| c.path),
+            gain,
+            expected,
+        };
+        // A speculative connection can stall even after the independent
+        // download succeeds. Switch to the verified file without a retry delay.
+        let pcm = tokio::select! {
+            biased;
+            result = cache.prepare(&key, &source, seek) => result,
+            copy = cache.wait_for_file(&key), if !local => {
+                cached = Some(copy);
+                continue;
+            }
         }
-        Failure::Stream(err)
-    })?;
-    timing(item.trace(), "first_pcm");
-    Ok(Start {
-        pcm,
-        track,
-        key,
-        local,
-        expected,
-        gain,
-        live_gain,
-        seek,
-    })
+        .map_err(|err| {
+            if local && seek == 0. {
+                cache.invalidate(&key);
+            }
+            Failure::Stream(err)
+        })?;
+        timing(item.trace(), "first_pcm");
+        return Ok(Start {
+            pcm,
+            track,
+            key,
+            local,
+            expected,
+            gain,
+            live_gain,
+            seek,
+        });
+    }
 }
 
-pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
+pub(super) async fn prepare_head(
+    inner: &Shared,
+    generation: u64,
+    id: u64,
+) -> Option<(Entry, Start)> {
     for number in 0..=RETRIES {
         if number > 0 {
             sleep(retry_delay(number)).await;
@@ -128,7 +153,7 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
         let (mut item, proxy) = {
             let e = inner.lock();
             if e.generation != generation || e.target() != Some(id) {
-                return;
+                return None;
             }
             let head = if let Some(choice) = &e.selection {
                 &choice.item
@@ -142,11 +167,16 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
         }
         let result = prepare(inner, &item, item.resume_at, number == RETRIES).await;
         let mut e = inner.lock();
-        if e.generation != generation
-            || e.target() != Some(id)
-            || proxy != string(&e.s, "music_proxy")
-        {
-            return;
+        if proxy != string(&e.s, "music_proxy") {
+            return None;
+        }
+        // The current song may have reached EOF while the request was in
+        // flight. Only the run loop knows whether it promoted this exact item.
+        if e.generation != generation {
+            return result.ok().map(|start| (item, start));
+        }
+        if e.target() != Some(id) {
+            return None;
         }
         let result = result.and_then(|start| {
             policy(&item, &start.track, start.expected, &e.s)?;
@@ -157,7 +187,7 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
                 if let Some(choice) = e.selection.take() {
                     if !e.valid_choice(&choice) {
                         e.wake();
-                        return;
+                        return None;
                     }
                     e.activate(choice, false);
                 } else {
@@ -165,7 +195,7 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
                 }
                 e.current.as_mut().unwrap().ready = item.ready;
                 e.prepared = Some(start);
-                return;
+                return None;
             }
             Err(Failure::Stream(err)) if number < RETRIES && !err.is::<music::Unavailable>() => {
                 continue;
@@ -175,7 +205,7 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
         };
         if e.selection.is_some() {
             e.fail_choice(&reason);
-            return;
+            return None;
         }
         let rejected = e.remove_queued(id).unwrap();
         if matches!(rejected.origin, Origin::Test) {
@@ -184,7 +214,35 @@ pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
             e.answer(&rejected, false, &reason);
         }
         e.wake();
-        return;
+        return None;
+    }
+    None
+}
+
+// EOF promoted the candidate while its stream was opening. Reuse that
+// exact open, but do not hold up a later command or a route change.
+pub(super) async fn continue_open(
+    inner: &Shared,
+    changed: &Notify,
+    generation: u64,
+    proxy: &str,
+    mut pending: impl Future<Output = Option<(Entry, Start)>> + Unpin,
+) {
+    let valid = |e: &Engine| e.generation == generation && string(&e.s, "music_proxy") == proxy;
+    let ready = loop {
+        tokio::select! {
+            _ = changed.notified() => if !valid(&inner.lock()) { return },
+            result = &mut pending => break result,
+        }
+    };
+    let mut e = inner.lock();
+    if let Some((item, start)) = ready
+        && valid(&e)
+        && let Some(current) = &mut e.current
+        && current.id == item.id
+    {
+        current.ready = item.ready;
+        e.prepared = Some(start);
     }
 }
 
@@ -350,7 +408,7 @@ fn retry_delay(number: u8) -> Duration {
     })
 }
 
-pub(super) async fn play_current(inner: &Shared, generation: u64) {
+pub(super) async fn play_current(inner: &Shared, generation: u64) -> Option<(u64, u64)> {
     let mut number = 0;
     loop {
         if number > 0 {
@@ -361,7 +419,7 @@ pub(super) async fn play_current(inner: &Shared, generation: u64) {
         let item = {
             let mut e = inner.lock();
             if e.generation != generation {
-                return;
+                return None;
             }
             // The cache may have finished during the retry delay. Keep its stream
             // metadata for offline playback. Otherwise obtain a fresh signed URL.
@@ -382,10 +440,21 @@ pub(super) async fn play_current(inner: &Shared, generation: u64) {
         {
             let mut e = inner.lock();
             if e.generation != generation {
-                return;
+                return None;
             }
             match outcome {
-                Ok(()) => e.finish(true),
+                Ok(()) => {
+                    let target = e
+                        .target()
+                        .filter(|_| e.selection.as_ref().is_none_or(|s| e.valid_choice(s)));
+                    e.finish(true);
+                    if let Some(token) = target {
+                        if e.current.is_none() {
+                            e.take_next();
+                        }
+                        return Some((token, e.generation));
+                    }
+                }
                 Err(Failure::Rejected(reason)) => e.failed(&reason),
                 Err(Failure::StreamDevice(error)) => {
                     let pos = e.position + e.playback.resume_position();
@@ -406,7 +475,7 @@ pub(super) async fn play_current(inner: &Shared, generation: u64) {
                 }
             }
         }
-        return;
+        return None;
     }
 }
 
