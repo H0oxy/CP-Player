@@ -1,121 +1,119 @@
 # <img src="web/icon.png" width="40" height="40" align="absmiddle" alt=""> CP Player
 
-[**На русском ↓**](#ru)
+**[На русском](#ru)** · [Portable ZIP][zip] · [Windows installer][exe] · [Гайд на русском][guide] · [Release notes][release]
 
-A Windows music player for Twitch streamers. Viewers request songs with Channel Points, your playlists fill the gaps, and an animated OBS widget shows what's playing.
+Play your music between viewer requests, control the queue from OBS and show the current song on stream. CP Player runs on **Windows x64**. Its interface is in Russian. You can listen without a Twitch account.
 
-[**Download Portable ZIP**](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Portable_0.7.2.zip) · [Windows installer](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Setup_0.7.2.exe) · [All releases](https://github.com/H0oxy/CP-Player/releases) · [Russian setup guide](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Guide_RU.html)
-
-![The OBS widget displays track details, folds into a compact bar, fades out and opens again](docs/images/widget.gif)
-
-The widget opens with the first sound of a track, then shrinks to a compact bar. Pick the delay, switch between cover art and muted video, or hide the widget. Six bars follow the music in both sizes. The moonlit backgrounds are part of these demos. The OBS source is transparent.
+![The playback panel with two viewer requests, a playlist, independent volume controls and the OBS preview](docs/images/now-playing.png)
 
 ## Start listening
 
-1. **Portable** — extract the entire ZIP into a writable folder and run `CP_Player\CP_Player.exe`. Keep the `tools` folder next to it. Open `Гайд.html` for the offline guide. **Installer** — run the setup EXE for a per-user installation with Start menu integration and an optional desktop shortcut.
-2. Click the tray icon to open the [local panel](http://127.0.0.1:8735/panel). The interface is in Russian. On first launch the Twitch tab opens automatically.
-3. Open Playlists to search by title, paste a link or import a playlist. You can play music without signing in to Twitch. Drag tracks to reorder them.
+1. **Portable** — [download the ZIP][zip] and extract the entire folder to a writable location. Run `CP_Player\CP_Player.exe`. **Installer** — [run the EXE][exe] for a per-user installation with a Start menu shortcut.
+2. Open the [control panel](http://127.0.0.1:8735/panel) from the tray icon. In **Плейлисты**, paste a link, search by title or import a playlist. Drag tracks into order.
+3. In **Настройки → Звук**, choose your output devices and how many tracks to prepare. The player prepares three to five tracks in parallel, prioritizing viewer requests. If the next song needs more time, the dock shows which song is loading while the current one keeps playing.
 
-| Playback and viewer queue | Playlists |
-| :---: | :---: |
-| ![Now playing with separate headphone and stream volume controls](docs/images/now-playing.png) | ![Playlist editor showing the active playlist and the next song](docs/images/playlists.png) |
+**Updating from 0.7.2?** Quit from the tray and back up your settings, playlists and history first. Replace the whole program including `tools\_internal`. Keep your local data and never share `player_token.json`. Choose **Авто** to have the cover fold away on a timer. **Обложка** now stays open.
 
-**Updating** — quit the player from the tray first. Keep your settings, playlists, history and Twitch credentials next to the executable. Never share `player_token.json` or redistribute a folder you've used to sign in.
+## Put the player in OBS
+
+Start CP Player, then add these items in OBS. The addresses below use the default port.
+
+| OBS item | Local URL | Purpose |
+| --- | --- | --- |
+| Custom Browser Dock | `http://127.0.0.1:8735/panel` | Control playback, playlists and settings |
+| Browser Source | `http://127.0.0.1:8735/widget` | Show the viewer widget at **500 × 440** |
+
+<p align="center"><img src="docs/images/widget.gif" width="616" alt="The artwork opens, folds into a compact bar and opens again as six bars follow the music"></p>
+
+In **Сейчас → Виджет OBS**, use the four-square button to preview all six designs. Hover to enlarge a tile and click to apply it. The same source URL works for every design. The backgrounds in the animations are for demonstration. The widget is transparent in OBS.
+
+| Playback dock | Theme gallery | Settings |
+| :---: | :---: | :---: |
+| [![Playback and viewer requests](docs/images/dock.png)](docs/images/dock.png) | ![Opening the gallery, tilting the Vinyl and Orbit tiles and applying Orbit](docs/images/gallery.gif) | ![Sound settings and optional effects](docs/images/settings.png) |
+
+| Mode | On stream |
+| --- | --- |
+| Авто | Start with artwork. Show the muted clip when movement is detected, or fold into Mini on the timer. |
+| Обложка | Keep the large artwork and progress bar visible. |
+| Мини | Keep the compact player visible between notifications. |
+| Клип | Show any available video, even a still image. Fall back to the cover if unavailable. |
+| Скрыт | Hide the player and request notifications. Playback continues. |
+
+Auto checks small samples of the same video stream. It stops loading a still video after about eight seconds without motion. A looping cover may look like a clip, and a long still opening may hide a real clip. Choose a fixed mode to override the decision.
+
+<details>
+<summary><strong>Send separate mixes to headphones and OBS</strong></summary>
+
+The widget is silent. Install [VB-CABLE](https://vb-audio.com/Cable/) separately for two mixes. Select your headphones under **Себе** and **CABLE Input** under **На стрим**. In OBS, add **Audio Input Capture → CABLE Output**. Check the mixer for duplicate audio from Desktop Audio and keep monitoring off if you already hear the song.
+
+</details>
 
 ## Take requests on Twitch
 
-![A new viewer request temporarily replaces the compact track bar and then fades back to the current song](docs/images/request.gif)
+<p align="center"><img src="docs/images/request.gif" width="616" alt="Two viewer requests roll into view in sequence before the player returns to the current track"></p>
 
-1. Register a public application in the [Twitch developer console](https://dev.twitch.tv/console/apps) with `http://localhost` as its redirect URL.
-2. Paste the Client ID into the Twitch tab, sign in with the device code and create the music rewards in the panel. CP Player manages only the rewards it creates.
-3. Set duration limits, allowed domains, minimum views and likes, or block words, patterns and links. Viewer requests normally wait for the playing track to finish. Immediate requests interrupt background music and resume it afterwards.
+1. Register a **Public** application in the [Twitch developer console](https://dev.twitch.tv/console/apps) with `http://localhost` as its redirect URL.
+2. Enter the Client ID on the Twitch tab and sign in with the channel owner's account. Create a Channel Points reward in the player. CP Player manages the rewards it creates.
+3. Set allowed sites, duration, views, likes and the stop list. Enable **Заказ играет сразу** to interrupt the playlist for requests and resume it afterwards. New requests wait for earlier requests.
 
-Skipping a request before 30 seconds of rendered audio asks Twitch for a refund. Removed, rejected and unfinished requests are canceled. Pending decisions stay in history until Twitch confirms them.
+If the channel has no points, use **Тестовый заказ**. It plays a real track and shows an OBS notification without spending points or sending chat messages. For live rewards, the player requests refunds for rejected or removed orders and for manual skips before 30 seconds of rendered audio.
 
-## Connect OBS Studio
+<details>
+<summary><strong>Playback recovery and troubleshooting</strong></summary>
 
-Start CP Player first. Add these URLs to OBS using the default local port.
+- A YouTube recording that cannot start may be matched on SoundCloud by artist, title and available duration. Remove `soundcloud.com` from allowed sites to disable this search.
+- During an interruption, the player attempts to continue the same recording. A prepared copy may take over. If a stream device disappears, reconnect it or choose another output.
+- Settings save automatically. If a write fails, keep the player open, correct the problem and retry. The [illustrated Russian guide][guide] is also bundled as `Гайд.html`.
 
-| OBS item | URL | Size |
-| --- | --- | --- |
-| Browser Source | `http://127.0.0.1:8735/widget` | 500 × 170 for artwork or 500 × 440 for video |
-| Custom Browser Dock | `http://127.0.0.1:8735/panel` | Resizable controls |
-
-The widget is silent. For independent headphone and stream mixes, install [VB-CABLE](https://vb-audio.com/Cable/) separately.
-
-1. In CP Player, select your headphones for personal listening and **CABLE Input** as the stream device.
-2. In OBS, add an **Audio Input Capture** source and select **CABLE Output**.
-3. Play a song and check the OBS mixer. Keep monitoring off for that source if you already hear the player in your headphones. Avoid capturing the cable twice or mixing in a second copy through Desktop Audio.
-
-## How the next track is chosen
-
-CP Player prepares up to two tracks ahead. Viewer requests take priority, and the active playlist fills any remaining slots. Moving a request or switching playlists updates the selection while the current song plays.
-
-If a YouTube track cannot start, the player looks for a matching recording on SoundCloud. It checks the artist, title and available duration data. Remove `soundcloud.com` from the allowed sites to disable this search. Once playback starts, recovery stays on the same recording.
-
-## If playback stops
-
-- **Interrupted track** — the player retries twice from the position reached by the output device. If neither attempt succeeds after playback has started, it pauses and keeps the queue in place. Press Play to retry or Skip to advance.
-- **Missing stream device** — restore the device in Windows or select another stream output, then press Play. A viewer request requires the configured stream device to accept audio.
-- **Playlist save error** — leave the player open, fix the storage or permissions problem and retry saving from the panel.
-
-## Build and test
-
-CP Player is written in Rust and embeds the panel and widget. See [development and testing](docs/development.md) for the Windows x64 toolchain, build scripts and tests. [Playback and integration notes](docs/bugs.md) document fixes and remaining edge cases.
-
-See the [post-review fixes report](docs/review-fixes.md) for the verified changes, regression coverage and remaining limitations in 0.7.1.
-
-Both 0.7.2 downloads include [yt-dlp 2026.10.26](https://github.com/yt-dlp/yt-dlp/tree/2026.10.26), [Deno 2.9.8](https://github.com/denoland/deno/tree/v2.9.8) and the [Gyan Windows build](https://www.gyan.dev/ffmpeg/builds/) of [FFmpeg 9.0.2](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2). See each upstream project for source code and license terms. No separate Python, Rust or JavaScript runtime is required to run the player.
-
----
+</details>
 
 <a name="ru"></a>
 
 ## На русском
 
-**CP Плеер** — музыкальный плеер для стримов на Twitch под Windows x64. Зрители заказывают треки за баллы канала. Когда очередь заканчивается, плеер возвращается к вашему плейлисту. Громкость в наушниках и на трансляции регулируется отдельно.
+**CP Плеер для Windows x64** управляет музыкой прямо в OBS. Зрители заказывают треки за баллы Twitch. Когда очередь заканчивается, плеер возвращается к вашему плейлисту. Для обычного прослушивания вход в Twitch не нужен.
 
-С первым звуком трека [виджет в OBS](docs/images/widget.gif) раскрывается и показывает обложку, название, исполнителя и ник зрителя. Через несколько секунд он сворачивается в капсулу. Когда приходит [новый заказ](docs/images/request.gif), виджет ненадолго показывает его и возвращается к текущему треку. Лунный пейзаж виден только в демонстрациях, в OBS фон прозрачный.
+**[Скачать Portable][zip]** · [Установщик][exe] · [Гайд с иллюстрациями][guide] · [Что изменилось и замеры скорости][release]
 
-### Скачать и запустить
+### Как запустить
 
-- **[Portable ZIP](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Portable_0.7.2.zip)** — распакуйте архив целиком в папку, где можно сохранять файлы. Запустите `CP_Player.exe`. Оставьте папку `tools` рядом с программой.
-- **[Установщик EXE](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Setup_0.7.2.exe)** — установите плеер для текущего пользователя. Ярлык появится в меню «Пуск». При желании можно добавить его и на рабочий стол.
-- **[Гайд на русском](https://github.com/H0oxy/CP-Player/releases/download/v0.7.2/CP_Player_Guide_RU.html)** — скачайте HTML-файл и откройте его в браузере. Внутри пошаговые инструкции по настройке плеера, Twitch, OBS и VB-CABLE. В Portable он уже есть под именем `Гайд.html`.
+1. Распакуйте ZIP целиком и запустите `CP_Player\CP_Player.exe` или установите программу через EXE.
+2. Нажмите значок в трее, чтобы открыть [панель управления](http://127.0.0.1:8735/panel). В разделе «Плейлисты» найдите трек по названию, вставьте ссылку или импортируйте плейлист. Меняйте порядок перетаскиванием.
+3. В «Настройки → Звук» выберите устройства и глубину предзагрузки от трёх до пяти треков. При необходимости включите выравнивание громкости. Настройки сохраняются автоматически.
 
-Нажмите на значок плеера в трее, чтобы открыть [панель управления](http://127.0.0.1:8735/panel). Во вкладке «Плейлисты» найдите трек по названию, вставьте ссылку или импортируйте целый плейлист. Для этого вход в Twitch не нужен.
+**При обновлении с 0.7.2** закройте плеер через трей и сохраните копию настроек, плейлистов и истории. Обновите программу вместе с папкой `tools`, включая `_internal`. Не передавайте никому `player_token.json`.
 
-Перед обновлением закройте плеер через трей. Сохраните настройки, плейлисты и историю рядом с программой. Никому не передавайте файл `player_token.json` или папку, из которой вы входили в Twitch.
+### Как добавить в OBS
 
-### Заказы за баллы Twitch
-
-1. В [консоли разработчика Twitch](https://dev.twitch.tv/console/apps) зарегистрируйте приложение с типом клиента `Public`. В поле OAuth Redirect URL укажите `http://localhost`.
-2. Во вкладке «Twitch» вставьте Client ID, нажмите «Сохранить», затем «Войти через Twitch». Подтвердите вход от имени владельца канала и создайте награду за заказ музыки в плеере.
-3. Настройте ограничения по длительности и сайтам, добавьте нежелательные слова или ссылки в стоп-лист. По умолчанию заказ ждёт окончания трека. Если включить «Заказ играет сразу», плеер прервёт фоновую музыку и продолжит её после заказа.
-
-Если вы пропустите заказ до того, как прозвучат 30 секунд музыки, плеер запросит возврат баллов. Статус можно проверить во вкладке «История».
-
-### Подключение к OBS и VB-CABLE
-
-Запустите плеер и добавьте в OBS нужные элементы. Адреса ниже работают с портом по умолчанию.
-
-| Что добавить в OBS | Адрес | Размер |
+| Что добавить | Адрес | Что увидите |
 | --- | --- | --- |
-| Источник «Браузер» для зрителей | `http://127.0.0.1:8735/widget` | 500 × 170 для обложки или 500 × 440 для клипа |
-| Пользовательская док-панель браузера для управления | `http://127.0.0.1:8735/panel` | На ваше усмотрение |
+| Пользовательская док-панель браузера | `http://127.0.0.1:8735/panel` | [Очередь и громкость](docs/images/dock.png), [плейлисты](docs/images/playlists.png) и [настройки](docs/images/settings.png) |
+| Источник «Браузер», 500 × 440 | `http://127.0.0.1:8735/widget` | [Виджет на прозрачном фоне](docs/images/widget.gif) и [уведомления о заказах](docs/images/request.gif) |
 
-Виджет показывает графику и клипы без звука. Чтобы управлять громкостью для себя и зрителей отдельно, установите [VB-CABLE](https://vb-audio.com/Cable/).
+В блоке «Виджет OBS» нажмите кнопку с четырьмя квадратами. В [галерее](docs/images/gallery.gif) доступны «Островок», «Винил», «Постер», «Орбита», «Спектр» и «Кассета». Наведите мышь на плитку, чтобы рассмотреть оформление. Нажмите, чтобы применить его без смены адреса в OBS.
 
-1. В настройках плеера выберите свои наушники в поле «Себе» и **CABLE Input** в поле «На стрим».
-2. В OBS добавьте источник «Захват входного аудиопотока» и выберите **CABLE Output**. Если уже слышите плеер в наушниках, оставьте мониторинг этого источника выключенным.
-3. Включите музыку и убавьте «Себе» до нуля. В наушниках станет тихо, а индикатор в микшере OBS должен продолжать двигаться. Верните громкость. Если в записи слышно эхо, проверьте, не попадает ли музыка в эфир ещё и через «Звук рабочего стола».
+**«Авто»** сначала показывает обложку. Если в видео есть движение, включается клип без звука. Иначе карточка сворачивается по таймеру «До „Мини“». После восьми секунд неподвижного изображения плеер закрывает видеопоток. Анимированная обложка иногда выглядит как клип. Для длинной статичной заставки можно включить «Клип» вручную.
 
-### Как плеер выбирает следующий трек
+**«Обложка»** теперь остаётся раскрытой весь трек. **«Мини»** оставляет компактную карточку. **«Скрыт»** убирает виджет и уведомления. Музыка продолжает играть.
 
-Плеер заранее готовит до двух треков. Сначала он берёт заказы зрителей, затем дополняет очередь треками из активного плейлиста. Если переставить заказ или сменить плейлист, плеер сразу обновит выбор.
+<details>
+<summary><strong>Раздельная громкость и заказы Twitch</strong></summary>
 
-Если трек с YouTube не запускается, плеер ищет на SoundCloud запись с тем же исполнителем и названием. Если известна длительность, он сверяет и её. Чтобы отключить поиск, уберите `soundcloud.com` из разрешённых сайтов. Если музыка уже заиграла, плеер восстанавливает ту же запись.
+Сам виджет беззвучный. Для раздельной громкости установите [VB-CABLE](https://vb-audio.com/Cable/). В плеере выберите наушники для себя и **CABLE Input** для стрима. В OBS добавьте «Захват входного аудиопотока» и выберите **CABLE Output**. Проверьте, что музыка не дублируется через звук рабочего стола.
 
-### Если трек оборвался
+Для заказов зарегистрируйте публичное приложение в [консоли Twitch](https://dev.twitch.tv/console/apps) с адресом перенаправления `http://localhost`. Вставьте Client ID на вкладке Twitch, войдите от имени владельца канала и создайте награду. Если баллы недоступны, попробуйте «Тестовый заказ». Трек и уведомление попадут в эфир, баллы не спишутся.
 
-Плеер дважды пытается продолжить трек с места остановки. Если обе попытки не удались, он ставит воспроизведение на паузу и сохраняет очередь. Если пропал выход «На стрим», подключите устройство заново или выберите другое. Нажмите ▶, чтобы продолжить, или переключитесь на следующий трек вручную.
+Включите «Заказ играет сразу», чтобы прерывать плейлист. Следующий заказ дождётся предыдущего. За отклонённый или удалённый заказ плеер запросит возврат баллов. При ручном пропуске возврат действует, пока прозвучало меньше 30 секунд.
+
+</details>
+
+## Development
+
+[Build and test on Windows](docs/development.md) · [Release benchmarks](docs/release-0.8.0.md) · [Playback and integration notes](docs/bugs.md) · [All releases](https://github.com/H0oxy/CP-Player/releases)
+
+Both downloads include [yt-dlp 2026.12.12](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12), [Deno 2.9.8](https://github.com/denoland/deno/tree/v2.9.8) and the [Gyan build](https://www.gyan.dev/ffmpeg/builds/) of [FFmpeg 9.0.2](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2). See each project for source code and license terms.
+
+[zip]: https://github.com/H0oxy/CP-Player/releases/download/v0.8.0/CP_Player_Portable_0.8.0.zip
+[exe]: https://github.com/H0oxy/CP-Player/releases/download/v0.8.0/CP_Player_Setup_0.8.0.exe
+[guide]: https://github.com/H0oxy/CP-Player/releases/download/v0.8.0/CP_Player_Guide_RU.html
+[release]: https://github.com/H0oxy/CP-Player/releases/tag/v0.8.0
