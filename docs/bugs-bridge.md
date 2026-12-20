@@ -73,6 +73,10 @@ background, a test order and switching back to the standard island.
   accent gradient and draw the stereo halo outside the glass outline.
   Use subtle shadows for the bars and small text on bright backgrounds.
   The thumbnail, meter motion and ordinary island are unchanged.
+- **Adjustment in 0.8.6** At 5% the album tint was barely visible. Raise
+  the artwork opacity cap to 9% while retaining brightness compensation.
+  Increase the accent gradient and preview tint without changing the glass
+  base, refraction or stereo lighting.
 - **Verification** Compared compact and expanded captures in OBS with
   the same cover, music and striped backdrop. Checked a split black and
   white background for title and artist legibility.
