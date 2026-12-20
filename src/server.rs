@@ -218,6 +218,12 @@ pub fn router(app: App) -> Router {
         .route("/api/levels", get(levels))
         .route("/api/library", get(library))
         .route("/api/twitch", get(twitch))
+        .route("/api/donations", get(donation_state).post(donation_setup))
+        .route("/api/donations/incoming", post(donation_incoming))
+        .route(
+            "/donations/auth",
+            get(async || Html(include_str!("../web/donation-auth.html"))),
+        )
         .route("/api/history", get(history))
         .route("/api/settings", get(get_settings).post(post_settings))
         .route("/api/cmd", post(command))
@@ -464,6 +470,7 @@ async fn get_settings(State(server): State<Server>) -> Json<Value> {
         "music_min_likes",
         "music_max_minutes",
         "music_sites",
+        "donation_rules",
         "music_proxy",
         "device_self",
         "device_stream",
@@ -520,6 +527,40 @@ fn update_settings(e: &mut Engine, apply: impl FnOnce(&mut Value)) -> Json<Value
     }
     e.wake();
     response(json!({}))
+}
+
+async fn donation_state(State(server): State<Server>) -> Json<Value> {
+    response(server.app.donations.summary())
+}
+
+async fn donation_setup(State(server): State<Server>, Json(d): Json<Value>) -> Json<Value> {
+    let hub = &server.app.donations;
+    if d["action"] != "callback" && d["instance"] != server.app.inner.lock().instance {
+        return error(RESTARTED);
+    }
+    let result = if d["action"] == "preview" {
+        hub.preview(&d)
+    } else {
+        hub.configure(&d)
+    };
+    result.map(response).unwrap_or_else(error)
+}
+
+async fn donation_incoming(
+    State(server): State<Server>,
+    headers: HeaderMap,
+    Json(d): Json<Value>,
+) -> Json<Value> {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    server
+        .app
+        .donations
+        .local(auth, &d)
+        .map(response)
+        .unwrap_or_else(error)
 }
 
 async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
@@ -585,6 +626,14 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
             changes.insert(k.into(), json!(n.clamp(0, top)));
         }
     }
+    if let Some(v) = d.get("donation_rules") {
+        match crate::donations::Rules::parse(v) {
+            Ok(valid) => {
+                changes.insert("donation_rules".into(), json!(valid));
+            }
+            Err(err) => return Ok(error(err)),
+        }
+    }
     if let Some(v) = d.get("music_sites") {
         let sites = v.as_array().ok_or(StatusCode::BAD_REQUEST)?;
         changes.insert("music_sites".into(), store::music_sites(sites));
@@ -640,6 +689,12 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
     let mut e = server.app.inner.lock();
     let reconnect = changes.contains_key("obs_canvas") || changes.contains_key("obs_port");
     let result = update_settings(&mut e, |s| s.as_object_mut().unwrap().extend(changes));
+    if d.get("donation_rules").is_some() && result.0["ok"] == true {
+        server
+            .app
+            .donations
+            .set_enabled(e.s["donation_rules"]["enabled"] == true);
+    }
     if reconnect && result.0["ok"] == true {
         e.obs.views = Value::Null;
         e.obs.status = "";
@@ -1078,6 +1133,64 @@ mod tests {
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn donations_are_opt_in_with_isolated_credentials_and_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let instance = app.inner.lock().instance;
+        let router = router(app.clone());
+        let post = |data| post_request("/api/donations", data);
+        let mut rules = json!(crate::donations::Rules::default());
+        let sample =
+            json!({"id":"example","message":"!трек Song","amount":"100.00","currency":"RUB"});
+        let preview =
+            post(json!({"action":"preview","rules":rules,"instance":instance,"sample":sample}));
+        assert_eq!(json_response(&router, preview).await["query"], "Song");
+        assert!(!dir.path().join("donation-receipts.json").exists());
+        assert_eq!(app.inner.lock().order_count(), 0);
+        let secret = "local-test-credential-never-public-123";
+        let stale = post(
+            json!({"instance":instance^1,"action":"connect","provider":"local","token":secret}),
+        );
+        assert_eq!(json_response(&router, stale).await["ok"], false);
+        let token =
+            post(json!({"instance":instance,"action":"connect","provider":"local","token":secret}));
+        assert_eq!(json_response(&router, token).await["ok"], true);
+        let callback = post(
+            json!({"action":"callback","state":"unknown","provider":"donationalerts","token":secret}),
+        );
+        assert_eq!(json_response(&router, callback).await["ok"], false);
+        let incoming = || {
+            let mut req = post_request("/api/donations/incoming", sample.clone());
+            req.headers_mut().insert(
+                header::AUTHORIZATION,
+                format!("Bearer {secret}").parse().unwrap(),
+            );
+            req
+        };
+        assert_eq!(json_response(&router, incoming()).await["ok"], false);
+        rules["enabled"] = json!(true);
+        let save = |rules: &Value| {
+            post_request(
+                "/api/settings",
+                json!({"instance":instance,"donation_rules":rules}),
+            )
+        };
+        assert_eq!(json_response(&router, save(&rules)).await["ok"], true);
+        let mut bad = rules.clone();
+        bad["ranges"][0]["max"] = json!("0");
+        assert_eq!(json_response(&router, save(&bad)).await["ok"], false);
+        assert_eq!(store::settings(dir.path())["donation_rules"], rules);
+        let no_key = post_request("/api/donations/incoming", sample.clone());
+        assert_eq!(json_response(&router, no_key).await["ok"], false);
+        assert_eq!(json_response(&router, incoming()).await["accepted"], true);
+        assert_eq!(json_response(&router, incoming()).await["duplicate"], true);
+        for path in ["/api/state", "/api/donations", "/api/settings"] {
+            let data = json_response(&router, get_request(path)).await;
+            assert!(!data.to_string().contains(secret));
+        }
     }
 
     #[tokio::test]

@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[Paid requests, reconnects and duplicates](donations.md)
+
 [Dock settings and music providers](bugs-settings.md)
 
 [OBS Bridge and audio](bugs-bridge.md)

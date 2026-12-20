@@ -1431,6 +1431,46 @@ test("stop list and Twitch sheets leave the dock and settings scroll position in
   assert.equal(get("s-banned").textContent,"1");
 });
 
+test("donation settings autosave valid currency rows and allow a blank prefix without exposing keys", async()=>{
+  const state={instance:8,rev:0,queue:[],notices:[]};
+  const prefs={instance:8,music_sites:["youtube.com"],devices:[],donation_rules:{
+    enabled:true,priority:true,mode:"link_or_command",command:"!трек",ranges:[{currency:"RUB",min:"100",max:"200"}]}};
+  const data={"/api/state":state,"/api/settings":prefs,"/api/donations":{ok:true,instance:8,sources:{},query:"Song"}};
+  const {get,run,posts}=await page("panel",data);
+  await run("loadSettings()");
+  data["/api/settings"]={ok:true};
+  get("open-donations").onclick();
+  assert.equal(get("pref-sheet").dataset.view,"paid");
+  assert.equal(get("paid-enable").checked,true);
+  get("paid-command").value="";
+  await get("paid-command").onchange();
+  assert.equal(posts[0].donation_rules.command,"");
+  assert.match(get("paid-hint").textContent,/любое непустое/);
+  get("paid-mode").value="command";
+  await get("paid-mode").onchange();
+  assert.match(get("paid-error").textContent,/команду/);
+  assert.equal(posts.length,1);
+  get("paid-mode").value="link";
+  await get("paid-mode").onchange();
+  await get("currency-add").onclick();
+  const usd=get("paid-ranges").lastChild.children;
+  assert.equal(usd[0].value,"USD");
+  usd[1].value="1,99";usd[1].oninput();await usd[1].onchange();
+  assert.equal(posts.at(-1).donation_rules.ranges[1].min,"1.99");
+  usd[2].value="1";usd[2].oninput();await usd[2].onchange();
+  assert.match(get("paid-error").textContent,/границу/);
+  usd[2].value="2";usd[2].oninput();await usd[2].onchange();
+  get("test-tab").onclick();
+  await get("try-paid").onclick();
+  assert.equal(posts.at(-1).action,"preview");
+  assert.match(get("sample-result").textContent,/Song/);
+  get("feed-tab").onclick();
+  run("providerFields.get('donatex').field.value='fake-key'");
+  get("sheet-back").onclick();get("pref-sheet").onclose();
+  assert.equal(run("providerFields.get('donatex').field.value"),"");
+  assert.ok(!JSON.stringify(posts).includes("fake-key"));
+});
+
 test("stream selector confirms Bridge and leaves both Windows device selectors available",async()=>{
   const state={instance:5,widget:"mini",queue:[],notices:[],bridge:{installed:true,online:true,api:true}};
   const prefs={instance:5,device_self:"Phones",device_stream:"Speakers",devices:["Phones","Speakers"],music_sites:[]};

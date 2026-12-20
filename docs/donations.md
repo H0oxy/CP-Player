@@ -1,0 +1,93 @@
+# Music requests from donations
+
+## Setup and rules
+
+Open **Settings → Viewer requests → Donation requests**. The Russian dock
+calls this **Заказы за донаты**. Receiving payments is off on a fresh install.
+The player only consumes notifications. It cannot charge, reverse or refund
+a payment. Disclose the channel's own handling of unavailable songs before
+accepting requests.
+
+1. Choose how to recognize a request. The default accepts a leading music
+   URL or a separate command word followed by a title or a link. The default
+   word is `!трек`. It is case insensitive. Command-only mode requires a
+   command. Clearing the prefix in combined mode accepts plain messages.
+   With no text, the event must contain an eligible structured music link.
+2. Choose a minimum and optional maximum for each currency. Both bounds
+   are inclusive. Blank maximum means unlimited. Use the original three-letter
+   currency, even when a service supplies a converted amount. Comparison uses
+   integer units with four places after the decimal point. No exchange rate
+   is used. A fresh configuration accepts RUB 100 and above once enabled.
+3. Preview a message in the Check tab. This runs the actual currency and
+   message rules and the initial URL check without requesting media.
+4. Configure one or more sources, enable reception and check their individual
+   states in Services. Disabling reception closes the live subscriptions.
+   Removing a local credential does not revoke the provider's grant.
+
+## Providers
+
+- [DonationAlerts](https://www.donationalerts.com/apidoc) uses a user-registered
+  client and an implicit OAuth grant for profile and donation subscriptions.
+  Copy the redirect URI exactly from the panel. The dedicated loopback
+  callback clears the fragment before posting the token locally. The server
+  checks a single-use random state valid for ten minutes. The player obtains
+  the user's socket token and signs the private donation channel.
+- [DonateX](https://donatex.gg/api-docs/realtime) uses the channel owner's
+  personal [external token](https://donatex.gg/api-docs/authentication).
+  This is a full-access credential. The only network operation is a SignalR
+  subscription with the online-status side effect disabled. Music links
+  can come from the dedicated field. Test events, reruns and unsafe events
+  are excluded.
+- [Donatty](https://developers.donatty.com/realtime/) uses a scoped secret key
+  for a Centrifugo HTTP stream. Only native payments are handled. This avoids
+  importing a linked DonationAlerts feed twice. Pending moderation is held
+  in memory for up to 128 events per connection. Only approved or unmoderated
+  content is eligible. See [event formats](https://developers.donatty.com/structures/donation-events/).
+- Other platforms require a trusted local forwarding bot. Confirm the
+  payment directly with the platform before forwarding it. Do not expose
+  the local player port to the internet.
+
+Windows Credential Manager stores one key per service and installation path.
+Use the same folder for upgrades. A moved folder, expired grant or revoked
+credential can require reconnection. There is no shared application secret.
+
+## Local bot
+
+Send JSON to the URL shown under Other service, normally
+`http://127.0.0.1:8735/api/donations/incoming`. Use POST with headers
+`Content-Type: application/json`, `X-CP-Player: 1` and
+`Authorization: Bearer <secret>`. Configure the same random secret of at
+least 32 characters on both sides. Never put it in a query string.
+
+```json
+{"id":"platform/unique-id","username":"Alice","amount":"150.00","currency":"RUB","message":"!трек Artist Song"}
+```
+
+Check the JSON response. An accepted event has entered track validation.
+A duplicate or a rule mismatch has `accepted` set to false. An error
+has `ok` set to false. Use a stable identifier with a platform prefix for
+every retry. The bot is trusted to report the correct amount and event ID.
+
+## Delivery, queue and history
+
+Connections retry automatically. The live adapters do not import historical
+payments. Disconnected intervals can lose events. A bounded local receipt file
+keeps the most recent 4096 submitted IDs across restarts. A receipt records
+submission, not completed playback. The queue and in-flight validation are
+in memory. Check the provider dashboard after a crash or network interruption.
+
+Accepted requests use the same source, stop list, duration, likes and views
+policy as points requests. By default donations are inserted ahead of waiting
+requests in the order received. A playing viewer request is not interrupted.
+The playlist interruption switch and manual queue controls still apply.
+No donation is part of Twitch redemption accounting. The dock history shows
+the service, amount and currency. The public widget receives ordinary song
+and requester information.
+
+## Verification
+
+The local test suite exercises provider-shaped messages, moderation decisions,
+duplicate delivery after restart, boundaries, disabled services, wrong bot
+credentials, stale callbacks, autosave, queue priority, widget privacy and
+history. A cached track fixture exercises the complete local submission path.
+Provider authorization and real payments require an account owner.

@@ -48,6 +48,12 @@ The widget is silent. In **Настройки → Звук**, select your headph
 
 </details>
 
+## Take music requests from donations
+
+Open **Настройки → Заказы зрителей → Заказы за донаты**. Choose a command, link or message rule and optional maximum for each currency. Check an example without spending money or showing an alert. Connect DonationAlerts, DonateX, Donatty or a local bot, then enable reception. Playback keeps the current viewer request and gives new validated donations priority by default.
+
+[Setup, delivery and limitations](docs/donations.md) covers the local bot API, moderation, duplicate handling and the difference between paid requests and Twitch refunds.
+
 ## Take requests on Twitch
 
 <p align="center"><img src="docs/images/request.gif" width="616" alt="Two viewer requests roll into view in sequence before the player returns to the current track"></p>
@@ -101,7 +107,9 @@ If the channel has no points, use **Тестовый заказ**. It plays a re
 
 Виджет работает без звука. В «Настройки → Звук» выберите наушники для себя и нажмите **«Настроить»**. После установки CP Player Bridge перезапустите OBS, откройте нужную сцену и подтвердите добавление источника **«CP Player · Музыка»** в плеере. Отдельная громкость заработает со следующей песни. Убедитесь, что музыка не дублируется через звук рабочего стола. В строке **«На стрим»** можно выбрать и другое устройство Windows.
 
-Для заказов зарегистрируйте публичное приложение в [консоли Twitch](https://dev.twitch.tv/console/apps) с адресом перенаправления `http://localhost`. Вставьте Client ID в «Настройки → Заказы зрителей → Награды Twitch», войдите от имени владельца канала и создайте награду. Если баллы недоступны, попробуйте «Тестовый заказ». Трек и уведомление попадут в эфир, баллы не спишутся.
+В «Настройки → Заказы зрителей → Заказы за донаты» выберите правила сообщения, суммы и валюты. Проверьте пример, подключите DonationAlerts, DonateX, Donatty или своего бота и включите приём. Автоматического возврата денег нет.
+
+Для заказов за баллы зарегистрируйте публичное приложение в [консоли Twitch](https://dev.twitch.tv/console/apps) с адресом перенаправления `http://localhost`. Вставьте Client ID в «Настройки → Заказы зрителей → Награды Twitch», войдите от имени владельца канала и создайте награду. Если баллы недоступны, попробуйте «Тестовый заказ». Трек и уведомление попадут в эфир, баллы не спишутся.
 
 Включите «Заказ играет сразу», чтобы прерывать плейлист. Следующий заказ дождётся предыдущего. За отклонённый или удалённый заказ плеер запросит возврат баллов. При ручном пропуске возврат действует, пока прозвучало меньше 30 секунд.
 

@@ -14,6 +14,12 @@ mod backend {
     fn target(path: &Path) -> Vec<u16> {
         let prefix = if path.file_name().is_some_and(|s| s == "obs-websocket") {
             "CP Player/OBS/"
+        } else if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("donations-"))
+        {
+            "CP Player/Donations/"
         } else {
             "CP Player/Twitch/"
         };

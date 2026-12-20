@@ -210,7 +210,18 @@ impl Engine {
         }
         timing(item.trace(), "queued");
         self.event(&item, "accepted");
-        self.orders.push_back(item);
+        if matches!(item.origin, Origin::Donation(_))
+            && self.s["donation_rules"]["priority"] != false
+        {
+            let at = self
+                .orders
+                .iter()
+                .rposition(|e| matches!(e.origin, Origin::Donation(_)))
+                .map_or(0, |i| i + 1);
+            self.orders.insert(at, item);
+        } else {
+            self.orders.push_back(item);
+        }
         self.wake();
     }
 
@@ -363,17 +374,36 @@ pub async fn queue_video(inner: &Shared, source: &str) -> Option<Value> {
 // A local rehearsal uses the same checks, widget events and queue priority,
 // but never owns a redemption ID, a history decision or a Twitch reply.
 pub async fn test_order(inner: Shared, text: String) -> Result<()> {
+    local_request(inner, text, "Тест".into(), Origin::Test).await
+}
+
+pub async fn donation(inner: Shared, text: String, user: String, label: String) -> Result<()> {
+    local_request(inner, text, user, Origin::Donation(label)).await
+}
+
+async fn local_request(inner: Shared, text: String, user: String, origin: Origin) -> Result<()> {
     let item = {
         let mut e = inner.lock();
-        anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
-        let item = e.entry(Origin::Test, Value::Null, "Тест".into());
+        if matches!(origin, Origin::Donation(_)) {
+            anyhow::ensure!(e.history_available(), "История заказов недоступна");
+        } else {
+            anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
+        }
+        let item = e.entry(origin, json!({"title":text}), user);
         e.event(&item, "received");
         item
     };
     let result = check_request(inner.clone(), None, &text).await;
     let mut e = inner.lock();
     let result = result.and_then(|(meta, track)| {
-        anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
+        if matches!(item.origin, Origin::Test) {
+            anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
+        } else {
+            anyhow::ensure!(
+                e.s["donation_rules"]["enabled"] == true,
+                "Заказы за донаты отключены"
+            );
+        }
         music::recheck(&text, &meta, &e.s)?;
         Ok((meta, track))
     });
@@ -381,6 +411,10 @@ pub async fn test_order(inner: Shared, text: String) -> Result<()> {
         Ok((meta, track)) => e.queue_validated(item, &text, meta, track),
         Err(err) => {
             e.event(&item, "rejected");
+            if matches!(item.origin, Origin::Donation(_)) {
+                e.record("refused", &item, &err.to_string());
+                e.save_history();
+            }
             return Err(err);
         }
     }
@@ -558,6 +592,57 @@ mod tests {
         old.checked = Instant::now() - METADATA_TTL - Duration::from_secs(1);
         assert!(e.orders[0].ready.set(Ok(Arc::new(old))).is_ok());
         assert!(e.repeat(q, text).is_none());
+    }
+
+    #[test]
+    fn paid_requests_wait_for_current_then_lead_fifo_without_points_or_refunds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, mut replies) = crate::App::new(dir.path());
+        let mut e = app.inner.lock();
+        e.s["orders_first"] = json!(true);
+        e.s["donation_rules"] = json!({"priority":true,"enabled":true});
+        let current = e.entry(
+            Origin::Order("now".into()),
+            json!({"title":"current"}),
+            "A".into(),
+        );
+        e.current = Some(current);
+        for (i, origin) in [
+            Origin::Order("one".into()),
+            Origin::Donation("DonateX".into()),
+            Origin::Order("two".into()),
+            Origin::Donation("Donatty".into()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let item = e.entry(origin, Value::Null, i.to_string());
+            e.queue_validated(
+                item,
+                "song",
+                json!({"title":"song","url":"https://youtu.be/abcdefghijk"}),
+                None,
+            );
+        }
+        assert_eq!(e.current.as_ref().unwrap().user, "A");
+        assert!(e.immediate().is_none());
+        assert_eq!(
+            e.orders.iter().map(|t| t.user.as_str()).collect::<Vec<_>>(),
+            ["1", "3", "0", "2"]
+        );
+        assert_eq!(e.orders[0].view()["refundable"], false);
+        assert_eq!(e.order_count(), 3);
+        e.cancel_orders();
+        assert_eq!(e.orders.len(), 2);
+        let before = e.pending_answers();
+        let first = e.orders.pop_front().unwrap();
+        e.answer(&first, false, "пропущен");
+        let second = e.orders.pop_front().unwrap();
+        e.answer(&second, true, "");
+        assert_eq!(e.pending_answers(), before);
+        assert!(replies.try_recv().is_err());
+        assert_eq!(e.log.back().unwrap()["donation"], "Donatty");
+        assert_eq!(e.log.back().unwrap()["status"], "played");
     }
 
     #[test]

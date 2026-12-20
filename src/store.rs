@@ -119,7 +119,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
     let mut s = json!({
         "port": 8735, "client_id": "", "music_min_views": 0, "music_min_likes": 0,
         "music_max_minutes": 10, "music_proxy": "",
-        "music_sites": MUSIC_SITES,
+        "music_sites": MUSIC_SITES, "donation_rules": crate::donations::Rules::default(),
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
         "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": false,
         "obs_bridge": false, "obs_canvas": false, "obs_port": 4455,
@@ -152,6 +152,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
                         true
                     }
                     "widget_theme" => widget_theme(&value),
+                    "donation_rules" => crate::donations::Rules::parse(&value).is_ok(),
                     "music_sites" => {
                         let Some(list) = value.as_array() else {
                             continue;

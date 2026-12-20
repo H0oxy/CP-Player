@@ -2,6 +2,7 @@
 
 mod audio;
 mod bridge;
+mod donations;
 mod engine;
 mod media;
 mod music;
@@ -31,6 +32,7 @@ type Replies = mpsc::UnboundedReceiver<(String, bool)>;
 struct App {
     inner: Shared,
     twitch: twitch::Twitch,
+    donations: Arc<donations::Hub>,
 }
 
 impl App {
@@ -44,7 +46,15 @@ impl App {
         let (tx, rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Mutex::new(engine::Engine::new(dir, tx, settings)));
         let twitch = twitch::Twitch::new(inner.clone());
-        Ok((Self { inner, twitch }, rx))
+        let donations = donations::Hub::new(inner.clone());
+        Ok((
+            Self {
+                inner,
+                twitch,
+                donations,
+            },
+            rx,
+        ))
     }
 }
 
@@ -130,6 +140,7 @@ async fn start(dir: &Path) -> Result<()> {
     let worker = tokio::spawn(engine::run(app.inner.clone()));
     let first = !app.twitch.saved_login();
     app.twitch.start();
+    app.donations.start();
     let panel = first || std::env::args().any(|x| x == "--panel");
     if panel {
         open_url(&format!("{base}/panel{}", if first { "#tw" } else { "" }));

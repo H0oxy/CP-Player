@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use handoff::{Mode, Selection};
 #[cfg(test)]
 use orders::order;
-pub use orders::{queue_video, test_order, validate};
+pub use orders::{donation, queue_video, test_order, validate};
 use playback::{Start, play_current, prepare_head};
 use serde_json::{Value, json};
 use std::{
@@ -62,6 +62,7 @@ enum Lookup {
 enum Origin {
     Playlist(String),
     Order(String),
+    Donation(String),
     Manual,
     Test,
     Replay,
@@ -98,11 +99,15 @@ impl Entry {
         self.meta["duration"].as_f64().unwrap_or_default()
     }
     fn is_request(&self) -> bool {
-        matches!(self.origin, Origin::Order(_) | Origin::Test)
+        matches!(
+            self.origin,
+            Origin::Order(_) | Origin::Donation(_) | Origin::Test
+        )
     }
     fn kind(&self) -> &str {
         match self.origin {
             Origin::Order(_) => "order",
+            Origin::Donation(_) => "donation",
             Origin::Manual => "manual",
             Origin::Test => "test",
             Origin::Playlist(_) => "playlist",
@@ -110,7 +115,7 @@ impl Entry {
         }
     }
     fn view(&self) -> Value {
-        json!({"eid":self.id,"kind":self.kind(),"refundable":!self.fulfilled && !matches!(self.origin, Origin::Manual | Origin::Test),
+        json!({"eid":self.id,"kind":self.kind(),"refundable":!self.fulfilled && matches!(self.origin, Origin::Order(_)),
           "title":string(&self.meta,"title"),"artist":string(&self.meta,"artist"),
           "duration":self.duration(),"thumbnail":string(&self.meta,"thumbnail"),"user":self.user})
     }
@@ -388,15 +393,19 @@ impl Engine {
     }
 
     fn record(&mut self, decision: &str, item: &Entry, reason: &str) {
-        let Origin::Order(oid) = &item.origin else {
-            return;
+        let (oid, donation) = match &item.origin {
+            Origin::Order(oid) => (Some(oid), None),
+            Origin::Donation(label) => (None, Some(label)),
+            _ => return,
         };
         let id = self.id();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let status = if item.fulfilled {
+        let status = if donation.is_some() {
+            decision
+        } else if item.fulfilled {
             "fulfilled"
         } else {
             "pending"
@@ -407,7 +416,7 @@ impl Engine {
             reason
         };
         self.log.push_back(json!({"id":id,"time":now,"status":status,"decision":decision,
-            "oid":oid,"reason":reason,
+            "oid":oid,"donation":donation,"reason":reason,
             "user":item.user,"title":string(&item.meta,"title"),"artist":string(&item.meta,"artist"),
             "thumbnail":string(&item.meta,"thumbnail"),"url":item.url(),"duration":item.duration()}));
     }
@@ -481,7 +490,13 @@ impl Engine {
         self.wake();
     }
     fn answer(&mut self, e: &Entry, accepted: bool, reason: &str) {
-        if let Origin::Order(oid) = &e.origin {
+        if matches!(e.origin, Origin::Donation(_)) {
+            self.record(if accepted { "played" } else { "skipped" }, e, reason);
+            self.save_history();
+            if !accepted {
+                self.notice(format!("Донат от {} · {reason}", e.user));
+            }
+        } else if let Origin::Order(oid) = &e.origin {
             self.record(if accepted { "played" } else { "refund" }, e, reason);
             self.save_history();
             if e.fulfilled {
@@ -973,7 +988,7 @@ impl Engine {
         self.keep_priority();
         let Some(e) = self.current.take() else { return };
         self.interrupt(0.);
-        if matches!(e.origin, Origin::Order(_)) {
+        if matches!(e.origin, Origin::Order(_) | Origin::Donation(_)) {
             self.answer(&e, false, reason);
         } else {
             self.notice(format!(
@@ -1008,7 +1023,7 @@ impl Engine {
         if let Some(mut e) = self.current.take() {
             e.heard += self.playback.heard();
             match &e.origin {
-                Origin::Order(_) | Origin::Manual | Origin::Test => {
+                Origin::Order(_) | Origin::Donation(_) | Origin::Manual | Origin::Test => {
                     e.resume_at = self.position + self.playback.resume_position();
                     self.orders.push_front(e)
                 }
@@ -1098,7 +1113,7 @@ impl Engine {
         self.lib.select(pid);
         if matches!(
             self.current.as_ref().map(|e| &e.origin),
-            Some(Origin::Order(_) | Origin::Manual | Origin::Test)
+            Some(Origin::Order(_) | Origin::Donation(_) | Origin::Manual | Origin::Test)
         ) {
             self.requeue(0.);
         } else {
@@ -1318,7 +1333,7 @@ impl Engine {
             view["clip"] = json!(track.is_some_and(|t| t.video.is_some()));
             view["session"] = json!(self.session);
             if !panel {
-                if matches!(e.origin, Origin::Test) {
+                if matches!(e.origin, Origin::Test | Origin::Donation(_)) {
                     view["kind"] = json!("order");
                 }
                 return view;

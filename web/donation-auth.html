@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CP Плеер · DonationAlerts</title>
+<style>
+body{color-scheme:dark;background:#111114;color:#f7f6fb;font:16px/1.5 "Segoe UI",sans-serif;min-height:90vh;display:grid;place-items:center}
+main{width:min(400px,85vw);text-align:center}h1{font-size:24px}p{color:#c4abff}
+</style></head>
+<body><main><h1>CP Плеер · DonationAlerts</h1><p role="status">Завершаю вход…</p></main>
+<script>
+(async()=>{
+  const params=new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null,"",location.pathname);
+  const status=document.querySelector("p");
+  try{
+    if (!params.get("access_token") || !params.get("state")) throw Error();
+    const res=await fetch("/api/donations",{method:"POST",headers:{"Content-Type":"application/json","X-CP-Player":"1"},
+      body:JSON.stringify({provider:"donationalerts",action:"callback",state:params.get("state"),token:params.get("access_token")})});
+    const result=await res.json();
+    if (!result.ok) throw Error();
+    status.textContent="Доступ получен. Вернитесь в плеер и проверьте подключение. Эту вкладку можно закрыть.";
+  }catch{status.textContent="Не удалось завершить вход. Откройте настройки донатов в плеере и повторите попытку.";}
+})();
+</script></body></html>

@@ -122,7 +122,9 @@ impl Engine {
                 self.lib.find(pid, choice.item.url()).is_some()
                     && (choice.mode != Mode::Next || *pid == self.lib.active)
             }
-            Origin::Order(_) | Origin::Manual | Origin::Test if choice.mode != Mode::Restart => {
+            Origin::Order(_) | Origin::Donation(_) | Origin::Manual | Origin::Test
+                if choice.mode != Mode::Restart =>
+            {
                 self.orders.iter().any(|e| e.id == choice.item.id)
             }
             _ => true,
@@ -135,7 +137,9 @@ impl Engine {
             if matches!(choice.mode, Mode::Queue | Mode::Next) {
                 self.discard_choice(&choice.item, reason);
             }
-            if !matches!(choice.item.origin, Origin::Order(_)) || choice.mode == Mode::Restart {
+            if !matches!(choice.item.origin, Origin::Order(_) | Origin::Donation(_))
+                || choice.mode == Mode::Restart
+            {
                 self.notice(format!(
                     "Не играет «{}»: {reason}",
                     string(&choice.item.meta, "title")

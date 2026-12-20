@@ -379,6 +379,37 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .service svg{stroke:none}
 .pref-open svg:first-child{color:#bb8cff}
 .pref-open[data-goto=ban] svg:first-child{color:#ff828c}
+#open-donations svg:first-child{color:#ffbc63}
+.paid-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;border-radius:13px;padding:3px;background:#28282e;margin-bottom:15px}
+.paid-tabs button{font:550 13px var(--ui);border-radius:10px;min-height:34px;color:var(--mute)}
+.paid-tabs [aria-pressed=true]{background:#494850;color:white;box-shadow:0 2px 6px #0002}
+#paid h3{margin:19px 4px 8px;font-size:16px;letter-spacing:-.02em}
+#paid .pref-box{background:#242429;padding:0 13px}
+#paid .pbtn{width:100%;margin-top:14px}
+#paid .pbtn svg,#currency-add svg{width:16px;height:16px}
+#paid-command,#sample-code{width:42%}
+#paid-error:not(:empty),#sample-result:not(:empty){margin:12px 4px;font-size:14px;overflow-wrap:anywhere}
+#paid-error,#sample-result.error{color:var(--bad)}
+#sample-result,#feed-list small.online{color:#7ee0b6}
+#sample-text{min-height:64px;resize:vertical}
+.money-grid{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,1.05fr)) 26px;gap:6px;align-items:center}
+.money-grid+.money-grid{margin-top:7px}
+.money-header{font-size:12px;color:var(--mute);padding:0 0 6px}
+#paid-ranges input{padding:9px 6px;text-align:left;width:100%;font-variant-numeric:tabular-nums}
+#paid-ranges .mini{width:26px}
+#currency-add{font-size:14px;gap:6px;min-height:44px;width:100%}
+#feed-list details{background:#242429;border-radius:16px;margin:9px 0;padding:13px}
+#feed-list summary{display:flex;align-items:center;gap:9px;color:var(--text);min-height:28px;font-size:15px}
+#feed-list summary>svg{width:16px;height:16px;color:var(--mute)}
+#feed-list details[open] summary>svg{rotate:90deg}
+#feed-list summary:before{content:"";width:9px;height:9px;border-radius:50%;background:var(--service);flex:none}
+#feed-list small{margin-left:auto;font-size:12px;color:var(--mute);text-align:right}
+#feed-list p,#feed-list .url{margin:10px 0;overflow-wrap:anywhere}
+#feed-list .mono{white-space:normal;overflow-wrap:anywhere}
+#feed-list .gbtn{margin-top:12px}
+#feed-list a{color:var(--lilac);text-decoration:underline}
+#feed-list input{font-size:14px}
+#feed-tip{margin:0 4px 14px}
 .pref-open svg:last-child{width:16px;height:16px;color:var(--mute)}
 .pref-open small{margin-left:auto;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:36%;color:var(--mute)}
 .pref-box details>div,.obs-urls>div,#tw-account>div{margin-top:12px}
@@ -745,6 +776,60 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   </header>
   <div id="sheet-scroll">
 
+<section id="paid" class="hidden">
+  <div class="paid-tabs">
+    <button id="rule-tab" aria-pressed="true" aria-controls="rule-page">Правила</button>
+    <button id="feed-tab" aria-pressed="false" aria-controls="feed-page">Сервисы</button>
+    <button id="test-tab" aria-pressed="false" aria-controls="test-page">Проверка</button>
+  </div>
+  <div id="paid-error" class="save-note error" role="alert"></div>
+  <div id="rule-page">
+    <div class="pref-box">
+      <label class="check"><input id="paid-enable" type="checkbox"><span>Принимать заказы за донаты</span></label>
+      <label class="check"><input id="paid-priority" type="checkbox" checked><span>Перед заказами за баллы<small>Текущая песня доиграет. Затем прозвучат заказы за донаты в порядке поступления.</small></span></label>
+    </div>
+    <h3>Как распознать заказ</h3>
+    <div class="pref-box">
+      <div><select id="paid-mode" aria-label="Как распознать заказ">
+        <option value="link_or_command">Ссылка или команда</option>
+        <option value="command">Только команда</option>
+        <option value="link">Только ссылка на трек</option>
+        <option value="message">Любое сообщение</option>
+      </select>
+      <p class="hint" id="paid-hint"></p></div>
+      <label class="pref-number" id="command-row">Команда<input id="paid-command" class="inp" placeholder="Без команды" maxlength="24" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <h3>Сумма доната</h3>
+    <div class="pref-box">
+      <div>
+        <div class="money-grid money-header"><span>Валюта</span><span>От</span><span>До</span></div>
+        <div id="paid-ranges"></div>
+      </div>
+      <button class="tint" id="currency-add"><svg aria-hidden="true"><use href="#i-plus"/></svg>Добавить валюту</button>
+    </div>
+    <datalist id="currency-list"></datalist>
+    <p class="pref-hint">Обе границы включены. Оставьте «До» пустым для любой суммы выше минимума. Другие валюты не участвуют.</p>
+    <p class="pref-hint">Применяются общие ограничения и стоп-лист. При отказе или пропуске плеер не возвращает деньги.</p>
+    <button type="button" class="pbtn" id="choose-feed">Настроить сервисы<svg aria-hidden="true"><use href="#i-right"/></svg></button>
+  </div>
+  <div id="feed-page" class="hidden">
+    <p class="hint" id="feed-tip"></p>
+    <div id="feed-list"></div>
+    <p id="feed-last" role="status" class="pref-hint"></p>
+    <p class="pref-hint">Ключи хранятся в диспетчере учётных данных Windows. Плеер читает новые события, пока запущен и подключён. Донаты из истории не загружаются.</p>
+  </div>
+  <div id="test-page" class="hidden">
+    <h3>Пример доната</h3>
+    <div class="pref-box">
+      <div class="field"><input id="sample-value" class="inp" aria-label="Сумма" inputmode="decimal" placeholder="Сумма"><select id="sample-code" aria-label="Валюта"></select></div>
+      <div><label class="lbl" for="sample-text">Сообщение зрителя</label>
+        <textarea id="sample-text" rows="2" maxlength="500" placeholder="!трек Кино — Звезда по имени Солнце"></textarea></div>
+    </div>
+    <button class="pbtn" id="try-paid">Проверить правила</button>
+    <p id="sample-result" role="status"></p>
+    <p class="pref-hint">Без оплаты и добавления в очередь. Проверяем сумму, валюту, формат сообщения и источник. Доступность записи и её ограничения проверяются при настоящем заказе.</p>
+  </div>
+</section>
 <!-- ============ Стоп-лист ============ -->
 <section id="t-ban" class="hidden">
   <div class="card" style="display:flex;flex-direction:column;gap:9px">
@@ -900,6 +985,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
         <h2 class="pref-head" style="--badge:#327dda"><svg aria-hidden="true"><use href="#i-lists"/></svg>Заказы зрителей</h2>
         <div class="pref-box">
           <button class="pref-open" data-goto="tw" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-twitch"/></svg>Награды Twitch<small id="s-twitch"></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+          <button class="pref-open" id="open-donations" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-gift"/></svg>Заказы за донаты<small id="s-paid">Выкл.</small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
           <button class="pref-open" data-goto="ban" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-ban"/></svg>Стоп-лист<small id="s-banned"></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
           <label class="check"><input type="checkbox" id="s-first"><span>Заказ играет сразу
             <small>Плейлист продолжится после заказов. Заказы друг друга не прерывают.</small></span></label>
@@ -1062,6 +1148,7 @@ for (const dialog of [menu, sheet]) dialog.addEventListener("click", e => {
 $("sheet-back").onclick = $("sheet-close").onclick = () => sheet.close();
 sheet.addEventListener("close", () => {
   if (sheet.open) return;
+  if (sheet.dataset.view==="paid") clearProviderFields();
   if (location.hash === "#" + sheet.dataset.view) history.replaceState(null,"",location.pathname + location.search);
   flushEdits();
   document.body.append($("toasts"));
@@ -1069,15 +1156,17 @@ sheet.addEventListener("close", () => {
 function openSheet(name) {
   flushEdits();
   clearBan();
-  const twitch = name === "tw";
+  const twitch = name === "tw", paid = name === "paid";
   sheet.dataset.view = name;
-  text("sheet-title", twitch ? "Награды Twitch" : "Стоп-лист");
+  text("sheet-title", paid ? "Заказы за донаты" : twitch ? "Награды Twitch" : "Стоп-лист");
+  $("paid").classList.toggle("hidden", !paid);
   $("t-tw").classList.toggle("hidden", !twitch);
-  $("t-ban").classList.toggle("hidden", twitch);
+  $("t-ban").classList.toggle("hidden", twitch || paid);
   sheet.append($("toasts"));
   if (!sheet.open) sheet.showModal();
   $("sheet-scroll").scrollTop = 0;
-  if (twitch) {
+  if (paid) openPaidTab("rule");
+  else if (twitch) {
     $("tw-account").open = !S?.twitch?.login || !!edits.get("client_id")?.error;
     loadTwitch();
   } else if (S && (!lib || S.rev !== libRev)) loadLibrary();
@@ -1564,7 +1653,7 @@ function renderNow(s) {
   playbackStatus(s,changed);
   $("mini").classList.toggle("show",tab !== "now" && !!n);
   const fromList = n?.kind === "playlist";
-  const info = n?.kind === "test" ? "Тестовый заказ" : n?.kind === "manual" ? "Добавлено вручную" : n?.kind === "replay" ? "Повтор"
+  const info = n?.kind === "donation" ? "Донат · " + n.user : n?.kind === "test" ? "Тестовый заказ" : n?.kind === "manual" ? "Добавлено вручную" : n?.kind === "replay" ? "Повтор"
     : fromList ? n.playlist : n?.user ? (n.refundable === false ? "Без возврата · " : "Заказал ") + n.user : "";
   for (const id of ["np-chip","np-origin"]) {
     const chip = $(id);
@@ -1718,8 +1807,9 @@ function newTrackRow(t, pid, instance, current=false) {
   const identity = q ? {eid:t.eid,instance} : {id:pid,url:t.url,instance};
   const key = q ? {"data-eid":t.eid} : {"data-pid":pid,"data-url":t.url};
   const play = () => cmd(q ? "play_now" : "pl_play",identity);
-  const user = t.kind === "test" ? "Тестовый заказ" : manual ? "Вручную" : t.user;
-  const flag = q && !manual && t.refundable === false ? "Без возврата баллов" : "";
+  const user = t.kind === "test" ? "Тестовый заказ" : t.kind === "donation" ? "Донат · "+t.user : manual ? "Вручную" : t.user;
+  const paid = t.kind === "donation";
+  const flag = q && !manual && !paid && t.refundable === false ? "Без возврата баллов" : "";
   const line = h("li",{class:"item song"+(q?" request":""),"data-lane":q?"queue":"list","data-instance":instance,...key});
   const actions = () => {
     const ul = line.parentNode;
@@ -1733,7 +1823,7 @@ function newTrackRow(t, pid, instance, current=false) {
       const r = await cmd("q_add",identity);
       toast(r.ok ? "Трек добавлен в очередь" : r.error);
     }));
-    const remove = q ? manual ? "Убрать из очереди" : flag ? "Убрать без возврата баллов" : "Убрать и запросить возврат баллов" : "Убрать из плейлиста";
+    const remove = q ? paid ? "Убрать без возврата денег" : manual ? "Убрать из очереди" : flag ? "Убрать без возврата баллов" : "Убрать и запросить возврат баллов" : "Убрать из плейлиста";
     choices.push(choice("trash",remove+"…",() => confirmAction(t.title,remove,
       () => cmd(q ? "remove" : "pl_remove",identity)),true));
     openMenu(t.title,choices);
@@ -1748,7 +1838,7 @@ function newTrackRow(t, pid, instance, current=false) {
         user ? h("span",{class:"inlineuser",text:(t.artist?"· ":"")+user}) : null),
       flag ? h("span",{class:"flag",text:flag}) : null,
       current ? h("span",{class:"tag small",text:"Приоритет"}) : null),
-    user ? h("span",{class:"requested"},icon(manual?"user":"twitch"),h("span",{class:"cut",text:user})) : h("span",{}),
+    user ? h("span",{class:"requested"},icon(paid?"gift":manual?"user":"twitch"),h("span",{class:"cut",text:user})) : h("span",{}),
     h("span",{class:"dur",text:t.duration ? fmt(t.duration) : ""}),
     h("div",{class:"actions"},
       button("more","Действия · "+t.title,actions,"icon"),
@@ -2295,7 +2385,7 @@ $("pl-new-name").onkeydown = e => { if (e.key === "Enter") createPl(); if (e.key
 
 /* --- история заказов --- */
 let histRev = -1, histLibraryRev = -1, historyRequest = 0, historyApplied = 0;
-const STATUS = {played: "сыграно", refund: "баллы возвращены", refused: "не принят", pending: "Ожидает подтверждения Twitch",
+const STATUS = {skipped:"пропущен",played: "сыграно", refund: "баллы возвращены", refused: "не принят", pending: "Ожидает подтверждения Twitch",
   unconfirmed: "Возврат не подтверждён", fulfilled: "Выполнено в Twitch"};
 function when(t) {
   const d = new Date(t * 1000), now = new Date(), hm = d.toLocaleTimeString("ru", {hour: "2-digit", minute: "2-digit"});
@@ -2313,7 +2403,7 @@ async function loadHistory() {
   $("hist-list").replaceChildren(...r.items.map(x => h("li", {class: "item"},
     thumb(x.thumbnail),
     h("div", {class: "it"}, h("div", {class: "t", text: x.title, title: x.title}),
-      h("div", {class: "s"}, h("em", {text: x.user}), " · " + when(x.time) + " · ",
+      h("div", {class: "s"}, h("em", {text: x.user}), x.donation ? " · " + x.donation : null, " · " + when(x.time) + " · ",
         h("span", {class: "st-" + x.status, text: STATUS[x.status] || x.status}),
         x.reason ? h("span", {text: ": " + x.reason, title: x.reason}) : null)),
     x.url ? h("button", {class: "heart" + (x.liked ? " on" : ""), title: x.liked ? "Убрать из своего плейлиста" : "В свой плейлист",
@@ -2513,6 +2603,8 @@ async function loadSettings() {
   $("s-soundcloud").checked = s.music_sites.includes("soundcloud.com");
   sourceHint();
   $("s-proxy").value = s.music_proxy || "";
+  if (s.donation_rules) fillPaid(s.donation_rules);
+  $("open-donations").disabled = !s.donation_rules;
   $("s-first").checked = s.orders_first; $("s-norm").checked = s.normalize;
   $("s-prefetch").value = String(s.prefetch_count ?? 5);
   const themeEdit = edits.get("widget_theme");
@@ -2533,6 +2625,7 @@ async function loadSettings() {
 const edits = new Map();
 let writing = null;
 function saveStatus() {
+  text("paid-error",edits.get("donation_rules")?.error || "");
   for (const key of ["music_min_views","music_min_likes","music_max_minutes","music_sites","music_proxy"]) {
     text("error-"+key,edits.get(key)?.error || "");
   }
@@ -2554,6 +2647,7 @@ function discardEdits() {
   }
   edits.clear();
   settingsInstance = null;
+  if (sheet.open) sheet.close();
   resetForm();
   saveStatus();
 }
@@ -2629,6 +2723,180 @@ function queueEdit(field, key, value, delay, error = "") {
   if (delay) e.timer = setTimeout(start, delay);
   else return start();
 }
+/* --- музыка за донаты --- */
+const currencies = "RUB USD EUR KZT UAH BYN KGS AMD GEL AZN UZS PLN GBP TRY CNY CAD AUD JPY CHF CZK BRL INR".split(" ");
+$("currency-list").replaceChildren(...currencies.map(value=>h("option",{value})));
+let ranges=[], sampleRequest=0;
+function fillPaid(rules) {
+  $("paid-enable").checked=rules.enabled;
+  $("paid-priority").checked=rules.priority;
+  $("paid-command").value=rules.command;
+  $("paid-mode").value=rules.mode;
+  ranges=rules.ranges.map(r=>({...r}));
+  renderRanges();
+  describePaid();
+}
+function renderRanges(){
+  $("paid-ranges").replaceChildren(...ranges.map((range,i)=>{
+    const input=(key,label)=>{
+      const currency=key==="currency";
+      const field=h("input",{class:"inp","aria-label":label+" "+(i+1),maxlength:currency?3:15,
+        list:currency?"currency-list":null,inputmode:currency?"text":"decimal",autocomplete:"off",
+        placeholder:currency?"RUB":key==="max"?"∞":"0"});
+      field.value=range[key];
+      field.oninput=()=>{
+        range[key]=currency?field.value.toUpperCase():field.value.trim().replace(",",".");
+        savePaid(500);
+      };
+      field.onchange=()=>{field.value=range[key];return savePaid(0);};
+      return field;
+    };
+    return h("div",{class:"money-grid"},input("currency","Валюта"),input("min","От"),input("max","До"),
+      h("button",{class:"mini del",disabled:ranges.length===1,"aria-label":"Убрать валюту "+(i+1),
+        onclick:()=>{ranges.splice(i,1);renderRanges();savePaid(0);}},icon("x")));
+  }));
+  $("currency-add").disabled=ranges.length>=24;
+}
+$("currency-add").onclick=()=>{
+  const currency=currencies.find(c=>!ranges.some(r=>r.currency===c))||"";
+  ranges.push({currency,min:"1",max:""});
+  renderRanges();
+  $("paid-ranges").lastChild.firstChild.focus();
+  return savePaid(0);
+};
+function paidRules(){
+  return {enabled:$("paid-enable").checked,priority:$("paid-priority").checked,mode:$("paid-mode").value,
+    command:$("paid-command").value.trim(),ranges:ranges.map(r=>({...r}))};
+}
+function describePaid(){
+  const rules=paidRules();
+  text("s-paid",rules.enabled?"Вкл.":"Выкл.");
+  $("command-row").classList.toggle("hidden",rules.mode==="link");
+  text("paid-hint",{
+    link_or_command:!rules.command?"Без команды любое непустое сообщение подходящей суммы станет заказом. Укажите название или ссылку.":"В начале сообщения — ссылка на трек или команда. Например, "+rules.command+" Кино — Кукушка.",
+    command:"Сообщение должно начинаться с "+rules.command+". После пробела — название или ссылка.",
+    link:"Заказом считается ссылка на YouTube или SoundCloud в начале сообщения. У DonateX и Donatty подойдёт и отдельное поле для музыки.",
+    message:"Даже обычное поздравление станет поисковым запросом, если сумма подходит."
+  }[rules.mode]);
+  text("feed-tip",rules.enabled?"Подключите один или несколько сервисов.":"Приём выключен. Ключи можно добавить сейчас и включить приём в «Правилах».");
+}
+function savePaid(delay){
+  describePaid();
+  const rules=paidRules(), seen=new Set();
+  let error="";
+  if ((!rules.command && rules.mode==="command") || /\s/.test(rules.command)) error="Укажите команду без пробелов";
+  for (const r of rules.ranges) {
+    if (!/^[A-Z]{3}$/.test(r.currency)) error="Код валюты — три латинские буквы";
+    if (seen.has(r.currency)) error="Валюта уже есть в списке";
+    seen.add(r.currency);
+    const money=/^\d{1,10}(?:\.\d{1,4})?$/;
+    if (!money.test(r.min) || r.max && !money.test(r.max)) error="Проверьте сумму в "+r.currency;
+    else if (r.max && (+r.max<+r.min || +r.max===0)) error="Проверьте верхнюю границу в "+r.currency;
+  }
+  return queueEdit($("s-paid"),"donation_rules",rules,delay,error);
+}
+for (const id of ["paid-enable","paid-priority","paid-command","paid-mode"]) $(id).onchange=()=>savePaid(0);
+$("paid-command").oninput=()=>savePaid(500);
+$("open-donations").onclick=()=>openSheet("paid");
+function openPaidTab(page){
+  for(const name of ["rule","feed","test"]){
+    $(name+"-page").classList.toggle("hidden",page!==name);
+    $(name+"-tab").setAttribute("aria-pressed",String(page===name));
+  }
+  $("sheet-scroll").scrollTop=0;
+  if (page==="feed") refreshFeeds();
+  else clearProviderFields();
+  if (page==="test"){
+    ++sampleRequest;
+    const codes=$("sample-code"), last=codes.value;
+    codes.replaceChildren(...ranges.map(r=>h("option",{value:r.currency,text:r.currency})));
+    codes.value=ranges.some(r=>r.currency===last)?last:ranges[0].currency;
+    $("sample-value").value=ranges.find(r=>r.currency===codes.value)?.min || "100";
+    $("sample-text").value=$("paid-mode").value==="link"?"https://youtu.be/zbi-oaBXjkM":($("paid-command").value+" Кино — Кукушка").trim();
+    text("sample-result","");
+  }
+}
+for(const name of ["rule","feed","test"]) $(name+"-tab").onclick=()=>openPaidTab(name);
+$("choose-feed").onclick=()=>openPaidTab("feed");
+$("try-paid").onclick=async()=>{
+  const version=++sampleRequest;
+  const sample={id:"preview",amount:$("sample-value").value.trim().replace(",","."),currency:$("sample-code").value,message:$("sample-text").value};
+  const r=await post("/api/donations",{instance:settingsInstance,action:"preview",rules:paidRules(),sample});
+  if (version!==sampleRequest) return;
+  $("sample-result").classList.toggle("error",!r.ok);
+  text("sample-result",r.ok?"Подходит для заказа · "+r.query:"Не пройдёт · "+r.error);
+};
+for(const id of ["sample-code","sample-value","sample-text"]) $(id).oninput=()=>{++sampleRequest;text("sample-result","");};
+
+const providers=[
+  ["donationalerts","DonationAlerts","#ff9855","Создайте приложение в DonationAlerts. Скопируйте адрес возврата ниже в Redirect URI и введите только Client ID. Подтвердите доступ в браузере.","https://www.donationalerts.com/application/clients"],
+  ["donatex","DonateX","#9f8bff","В кабинете откройте «Настройки → API и доступ». External token даёт полный доступ. Плеер использует его только для чтения новых донатов.","https://donatex.gg/api-docs/authentication"],
+  ["donatty","Donatty","#78dcbd","Выпустите секретный ключ для чтения донатов и потока событий. Донаты из DonationAlerts повторно не обрабатываются.","https://developers.donatty.com/tokens/secret-key/"],
+  ["local","Другой сервис","#9abbfc","Для бота на этом компьютере. Задайте один и тот же случайный ключ от 32 символов здесь и в боте. Формат запроса есть в гайде."]
+];
+const providerFields=new Map();
+for (const [provider,name,color,help,url] of providers){
+  const da=provider==="donationalerts", local=provider==="local";
+  const status=h("small",{text:"Не подключено"});
+  const result=h("p",{class:"hint",role:"status"});
+  const field=h("input",{type:"password",autocomplete:"new-password",maxlength:2400,spellcheck:"false",
+    placeholder:da?"Client ID":local?"Ключ бота":provider==="donatex"?"External token":"Секретный ключ","aria-label":name+" · ключ"});
+  const address=h("span",{class:"mono"});
+  const copy=h("button",{class:"mini","aria-label":"Скопировать адрес",onclick:async()=>{
+    try {await navigator.clipboard.writeText(address.textContent);result.textContent="Адрес скопирован";}
+    catch {result.textContent="Скопируйте выделенный адрес"; const r=document.createRange();r.selectNodeContents(address);getSelection().removeAllRanges();getSelection().addRange(r);}
+  }},icon("copy"));
+  const connect=h("button",{class:"pbtn",text:da?"Войти в DonationAlerts":"Подключить"});
+  const disconnect=h("button",{class:"gbtn hidden",text:"Отключить и удалить ключ"});
+  const form=h("div",{},h("p",{class:"hint"},help," ",url?h("a",{href:url,target:"_blank",rel:"noreferrer",text:da?"Приложения":"Инструкция"}):null),
+    da||local?h("div",{class:"url"},address,copy):null,field,connect);
+  const section=h("details",{},h("summary",{},name,status,icon("right")),form,disconnect,result);
+  section.style.setProperty("--service",color);
+  $("feed-list").append(section);
+  const controls={status,field,form,address,result,disconnect};
+  providerFields.set(provider,controls);
+  const send=async action=>{
+    if (settingsInstance==null || settingsInstance!==S?.instance || connect.disabled) return;
+    connect.disabled=disconnect.disabled=true;
+    const value=field.value.trim();
+    field.value="";
+    const r=await post("/api/donations",{instance:settingsInstance,action,provider,...(action==="disconnect"?{}:da?{client_id:value}:{token:value})});
+    connect.disabled=disconnect.disabled=false;
+    result.textContent=r.ok?(action==="oauth"?"Подтвердите доступ в браузере.":""):r.error;
+    await refreshFeeds();
+  };
+  connect.onclick=()=>send(da?"oauth":"connect");
+  disconnect.onclick=()=>send("disconnect");
+  section.ontoggle=()=>{if(!section.open)field.value="";};
+}
+function clearProviderFields(){
+  for (const {field} of providerFields.values()) field.value="";
+}
+let feedRequest=0;
+async function refreshFeeds(){
+  if(!sheet.open || sheet.dataset.view!=="paid" || $("feed-page").classList.contains("hidden"))return;
+  const seq=++feedRequest;
+  let data;
+  try {data=await read("/api/donations");} catch {}
+  if(seq!==feedRequest || !sheet.open)return;
+  if (!data?.sources || data.instance!==settingsInstance) return text("feed-last","Не удалось проверить подключение");
+  const labels={paused:"Приём выключен",waiting:"Ключ сохранён",online:"Подключено",connecting:"Подключаю…",off:"Не подключено",retry:"Повторяю…",vault:"Проверьте доступ"};
+  for(const [name,controls] of providerFields){
+    const src=data.sources[name];
+    if(!src) continue;
+    const {status,address,form,disconnect,result}=controls;
+    status.textContent=labels[src.status]||"";
+    status.classList.toggle("online",src.status==="online");
+    form.classList.toggle("hidden",src.saved);
+    disconnect.classList.toggle("hidden",!src.saved);
+    if(name==="donationalerts")address.textContent=data.redirect;
+    if(name==="local")address.textContent=data.endpoint;
+    if(src.saved)result.textContent=src.status==="retry"?"Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически.":"";
+  }
+  text("feed-last",data.last||"");
+}
+setInterval(refreshFeeds,2500);
+
 function sourceHint() {
   const youtube = $("s-youtube").checked, cloud = $("s-soundcloud").checked;
   text("source-hint", youtube
