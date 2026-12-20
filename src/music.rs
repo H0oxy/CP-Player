@@ -132,6 +132,55 @@ impl std::fmt::Display for Unavailable {
 
 impl std::error::Error for Unavailable {}
 
+// yt-dlp and FFmpeg report socket failures as text. Rights blocks and
+// ordinary unsupported formats cannot be fixed by retrying a connection.
+pub fn connection_lost(error: &anyhow::Error) -> bool {
+    if error.is::<Unavailable>() {
+        return false;
+    }
+    if error.is::<tokio::time::error::Elapsed>() {
+        return true;
+    }
+    let message = format!("{error:#}").to_lowercase();
+    [
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection aborted",
+        "connection refused",
+        "connection to tcp",
+        "network is unreachable",
+        "network unreachable",
+        "network is down",
+        "network is offline",
+        "no route to host",
+        "failed to resolve",
+        "getaddrinfo",
+        "temporary failure in name resolution",
+        "name or service not known",
+        "name resolution",
+        "remote end closed",
+        "youtube не ответил вовремя",
+        "истекло время ожидания yt-dlp",
+        "io error: error number -138 occurred",
+        "stream ends prematurely",
+        "error in the pull function",
+        "io error: end of file",
+        "server disconnected",
+        "unexpected eof",
+        "http error 502",
+        "http error 503",
+        "http error 504",
+        "server returned 5xx",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway timeout",
+        "нет данных от ffmpeg",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+}
+
 fn extraction_error(stderr: &str) -> anyhow::Error {
     let error = sanitize(stderr);
     let lower = error.to_ascii_lowercase();
@@ -197,11 +246,16 @@ pub fn timing(trace: Option<(u64, Instant)>, stage: &str) {
     }
 }
 
-static BACKGROUND: Semaphore = Semaphore::const_new(2);
+// Resolve the entire lookahead concurrently while keeping a slot for a
+// manual selection or an urgent request. Imports have their own lower cap.
+pub const MAX_PREFETCH: usize = 5;
+// Bounded recovery while a recording remains in the lookahead window.
+pub const PRELOAD_RETRIES: [u64; 4] = [1, 5, 20, 60];
+static BACKGROUND: Semaphore = Semaphore::const_new(MAX_PREFETCH);
 
 async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
     // Shared across lookups from the player, Twitch and simultaneous imports.
-    static SLOTS: Semaphore = Semaphore::const_new(3);
+    static SLOTS: Semaphore = Semaphore::const_new(MAX_PREFETCH + 1);
     ensure!(
         http(query)
             || query.starts_with("ytsearch1:")
@@ -347,6 +401,14 @@ pub async fn listing(
     Ok((title, tracks, many, list.len() > 500))
 }
 
+fn missing_format(error: &anyhow::Error) -> bool {
+    let message = error.to_string().to_ascii_lowercase();
+    !error.is::<Unavailable>()
+        && (message.contains("requested format is not available")
+            || message.contains("no video formats")
+            || message.contains("no formats found"))
+}
+
 async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
     let mut opts = vec!["--no-playlist", "--playlist-items", "1"];
     if light {
@@ -358,19 +420,58 @@ async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
     } else {
         opts.extend(["-f", FORMAT]);
     }
-    let lookup = extract(q, proxy, &opts);
-    let mut data = if fallback::youtube(q) || q.starts_with("ytsearch1:") {
-        timeout(Duration::from_secs(18), lookup)
-            .await
-            .context("YouTube не ответил вовремя")??
-    } else {
-        lookup.await?
+    let read = async |options: &[&str]| {
+        let mut data = extract(q, proxy, options).await?;
+        if data["entries"].is_array() {
+            ensure!(data["entries"][0].is_object(), "ничего не найдено");
+            data = data["entries"][0].take();
+        }
+        Ok(data)
     };
-    if data["entries"].is_array() {
-        ensure!(data["entries"][0].is_object(), "ничего не найдено");
-        return Ok(data["entries"][0].take());
+    if !fallback::youtube(q) && !q.starts_with("ytsearch1:") {
+        return read(&opts).await;
     }
-    Ok(data)
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(18);
+    let lookup = async |args: &[&str]| {
+        tokio::time::timeout_at(deadline, read(args))
+            .await
+            .context("YouTube не ответил вовремя")?
+    };
+    if light || q.starts_with("ytsearch1:") {
+        return lookup(&opts).await;
+    }
+    // Try direct renditions first. An audio-only match may still have a
+    // clip in the manifests. Both attempts share the same deadline.
+    let mut quick = opts.clone();
+    quick.extend([
+        "--extractor-args",
+        "youtube:skip=dash,hls",
+        "--socket-timeout",
+        "6",
+    ]);
+    with_manifests(lookup(&quick).await, lookup(&opts), proxy).await
+}
+
+async fn with_manifests(
+    quick: Result<Value>,
+    full: impl Future<Output = Result<Value>>,
+    proxy: &str,
+) -> Result<Value> {
+    let audio_only = match quick {
+        Ok(info) if live(&info) => return Ok(info),
+        Ok(info) => match parse_track(&info, proxy) {
+            Ok(track) if track.video.is_some() => return Ok(info),
+            Ok(_) => info,
+            Err(_) => return full.await,
+        },
+        Err(e) if missing_format(&e) => return full.await,
+        Err(e) => return Err(e),
+    };
+    match full.await {
+        Ok(info) if !live(&info) && parse_track(&info, proxy).is_err() => Ok(audio_only),
+        Err(e) if !e.is::<Unavailable>() => Ok(audio_only),
+        result => result,
+    }
 }
 
 pub async fn meta(url: &str, proxy: &str) -> Result<Value> {
@@ -601,6 +702,60 @@ mod tests {
                 .is_none()
         );
     }
+    #[tokio::test]
+    async fn quick_lookup_keeps_clips_and_falls_back_to_playable_audio() {
+        let audio = json!({"url":"https://cdn.test/a", "vcodec":"none", "acodec":"opus"});
+        let video = json!({"url":"https://cdn.test/v", "vcodec":"avc1", "acodec":"none"});
+        let both = json!({"requested_formats":[audio, video]});
+        let complete = with_manifests(Ok(both.clone()), async { panic!("duplicate lookup") }, "")
+            .await
+            .unwrap();
+        assert_eq!(complete, both);
+        for partial in [&audio, &video] {
+            assert_eq!(
+                with_manifests(Ok(partial.clone()), async { Ok(both.clone()) }, "")
+                    .await
+                    .unwrap(),
+                both
+            );
+        }
+        assert_eq!(
+            with_manifests(Ok(audio.clone()), async { anyhow::bail!("timeout") }, "")
+                .await
+                .unwrap(),
+            audio
+        );
+        assert!(
+            with_manifests(
+                Ok(audio),
+                async { Err(Unavailable("rights".into()).into()) },
+                ""
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn only_a_format_error_needs_manifest_fallback() {
+        let missing = extraction_error("ERROR: [youtube] Requested format is not available");
+        assert!(missing_format(&missing));
+        assert!(!connection_lost(&missing));
+        for msg in [
+            "YouTube не ответил вовремя",
+            "[tls @ 123] IO error: Error number -138 occurred",
+            "[tls @ 456] Error in the pull function.",
+            "Stream ends prematurely at 1130496, should be 2265067",
+        ] {
+            let error = anyhow::anyhow!("{msg}");
+            assert!(connection_lost(&error));
+            assert!(!missing_format(&error));
+        }
+        let denied = anyhow::anyhow!("HTTP error 403 Forbidden");
+        assert!(!connection_lost(&denied));
+        assert!(!missing_format(&denied));
+    }
+
     #[test]
     fn explicit_claim_is_final_but_network_failure_can_retry() {
         let err = extraction_error(

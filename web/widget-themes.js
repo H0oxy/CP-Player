@@ -113,6 +113,7 @@ const WidgetThemes = (() => {
       const x = radial ? Math.abs(2*i/bars.length - 1) : i/(bars.length-1);
       const p = x * (levels.length-1), a = Math.floor(p);
       const v = levels[a] + ((levels[a+1] ?? levels[a]) - levels[a]) * (p-a);
+      bar.style.setProperty("--shine", v > 0 ? MusicMeter.shine(v) : "");
       bar.style.transform = (radial ? "translateY(-"+radius+"px) " : "") + "scaleY(" + (.1 + .875*v).toFixed(3) + ")";
     });
   }
@@ -128,6 +129,7 @@ const WidgetThemes = (() => {
     ctx.strokeStyle = gradient;
     ctx.lineWidth = 1.65;
     ctx.globalCompositeOperation = "lighter";
+    const crest = Math.max(...levels);
     for (let j=0; j<16; j++) {
       const a=j/15, f=a*1.7;
       ctx.beginPath();
@@ -138,7 +140,7 @@ const WidgetThemes = (() => {
         const y=h*.61+Math.sin(Math.PI*x)*amplitude*(wave*108+(a-.5)*Math.cos(t*2-x*11)*96);
         ctx.lineTo(px,y);
       }
-      ctx.globalAlpha = j===6 || j===13 ? .93 : .36;
+      ctx.globalAlpha = j===6 || j===13 ? .84+.16*crest : .30+.12*crest*crest;
       ctx.stroke();
     }
   }

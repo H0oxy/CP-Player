@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[0.8.9 playback and visualizer](bugs-0.8.9.md)
+
 [0.8.8 track changes and visualizer](bugs-0.8.8.md)
 
 [0.8.7 playback, Twitch and lighting](bugs-0.8.7.md)
@@ -10,7 +12,7 @@
 
 [0.8.4 dock fixes](bugs-0.8.4.md)
 
-[0.8.3 fixes](bugs-0.8.3.md) cover settings, playlist edits, playback, Twitch reconciliation, catalogue reuse and concurrent notifications.
+[0.8.3 order and playlist fixes](bugs-0.8.3.md)
 
 ## Music lights and the melody bar lag behind attacks
 

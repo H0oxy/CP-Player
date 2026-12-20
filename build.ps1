@@ -25,11 +25,11 @@ $out = Join-Path $PSScriptRoot 'dist\CP_Player'
 $helpers = Join-Path $out 'tools'
 $cache = Join-Path $PSScriptRoot 'build\rust-tools'
 New-Item -ItemType Directory -Force -Path $helpers,$cache | Out-Null
-$yt = Join-Path $cache 'yt-dlp.exe'
-$sha = 'f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d'
+$yt = Join-Path $cache 'yt-dlp_2026.12.12_win.zip'
+$sha = '838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7'
 if (!(Test-Path -LiteralPath $yt)) {
     $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe' -OutFile $yt
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_win.zip' -OutFile $yt
 }
 function Assert-PlayerToolHash([string]$Path, [string]$Digest, [string]$Version) {
     $file = [IO.File]::OpenRead($Path)
@@ -42,7 +42,7 @@ function Assert-PlayerToolHash([string]$Path, [string]$Digest, [string]$Version)
         $algorithm.Dispose()
     }
 }
-Assert-PlayerToolHash $yt $sha 'yt-dlp 2026.10.26'
+Assert-PlayerToolHash $yt $sha 'yt-dlp 2026.12.12'
 $tools = @{
     'ffmpeg.exe' = @('3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec', 'FFmpeg 9.0.2 essentials_build (Gyan)')
     'deno.exe' = @('924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266', 'Deno 2.9.8 x86_64-pc-windows-msvc')
@@ -55,7 +55,25 @@ foreach ($name in 'ffmpeg.exe','deno.exe') {
     Assert-PlayerToolHash $source $tools[$name][0] $tools[$name][1]
     Copy-Item -LiteralPath $source -Destination (Join-Path $helpers $name) -Force
 }
-Copy-Item -LiteralPath $yt -Destination $helpers -Force
+# The official folder build avoids extracting a Python runtime on every lookup.
+# Generate both file lists from the pinned archive, never from a live player folder.
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$bundle = [IO.Compression.ZipFile]::OpenRead($yt)
+try {
+    $ytFiles = foreach ($entry in $bundle.Entries) {
+        if (!$entry.Name) { continue }
+        $path = $entry.FullName
+        if ($path -notmatch '^(yt-dlp\.exe|_internal/[\w./+-]+)$' -or $path.Contains('..')) {
+            throw "Unexpected yt-dlp archive member $path"
+        }
+        $dest = Join-Path $helpers $path
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+        "tools/$path"
+    }
+} finally {
+    $bundle.Dispose()
+}
 Copy-Item -LiteralPath (Join-Path $meta.target_directory 'release\cp-player.exe') -Destination (Join-Path $out 'CP_Player.exe') -Force
 $guide = 'Гайд.html'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "guide\$guide") -Destination $out -Force
@@ -65,12 +83,12 @@ Write-Host "Portable build in $out"
 # a user's playlists, settings, log and Twitch token.
 $version = $meta.packages[0].version
 $archive = Join-Path $PSScriptRoot "dist\CP_Player_Portable_$version.zip"
-Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $stream = [IO.File]::Create("$archive.tmp")
 try {
     $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
     try {
-        foreach ($file in 'CP_Player.exe',$guide,'tools/yt-dlp.exe','tools/ffmpeg.exe','tools/deno.exe') {
+        $files = @('CP_Player.exe',$guide,'tools/ffmpeg.exe','tools/deno.exe') + $ytFiles
+        foreach ($file in $files) {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $zip, (Join-Path $out $file), "CP_Player/$file"
             ) | Out-Null
@@ -88,6 +106,10 @@ if ($Installer) {
     $iscc = Join-Path $HOME 'AppData\Local\Programs\Inno Setup 6\ISCC.exe'
     if (!(Test-Path -LiteralPath $iscc)) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
     if (!(Test-Path -LiteralPath $iscc)) { throw 'Inno Setup 6 is required' }
+    $ytFiles | ForEach-Object {
+        $path = $_.Replace('/', '\')
+        'Source: "{#SrcDir}\' + $path + '"; DestDir: "{app}\' + [IO.Path]::GetDirectoryName($path) + '"; Flags: ignoreversion'
+    } | Set-Content -LiteralPath (Join-Path $cache 'yt-dlp-files.iss') -Encoding UTF8
     & $iscc '/Q' "/DAppVersion=$version" installer.iss
     if ($LASTEXITCODE) { throw 'Inno Setup failed' }
     Write-Host "Installer in dist\CP_Player_Setup_$version.exe"

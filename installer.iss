@@ -39,9 +39,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-; В установщик попадают только исполняемые файлы.
+; Список файлов yt-dlp создаётся из проверенного архива при сборке.
 Source: "{#SrcDir}\CP_Player.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SrcDir}\tools\yt-dlp.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+#include "build\rust-tools\yt-dlp-files.iss"
 Source: "{#SrcDir}\tools\ffmpeg.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#SrcDir}\tools\deno.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 

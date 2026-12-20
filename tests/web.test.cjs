@@ -1326,3 +1326,47 @@ test("music light is opt-in even on a legacy snapshot",async()=>{
   assert.equal(+get("halo").style.opacity,0);
   assert.ok(!get("island").classList.contains("music-glow"));
 });
+
+test("seeking into loud music learns the new spectrum without a six-bar flash", async () => {
+  const state={instance:1,widget:"mini",now:{eid:3,session:1,title:"A",playing:true}};
+  const {run,tick}=await page("widget",{"/api/state":state});
+  const bars=run("bars[0]"), draw=run("drawLevels");
+  let time=0;
+  for (const step of [17,33,66]) {
+    draw([-42,-48,-44,-47,-54],time+=step);
+    state.now.session++;
+    await tick();
+    for(const level of [-60,-44,-27,...Array(18).fill(-14)]) {
+      draw([level,level-4,level-12,level-16,level-25],time+=step);
+      const h=Array.from(bars,b=>parseFloat(b.style.height));
+      assert.ok(Math.max(...h)<77, h.join(","));
+    }
+    assert.ok(parseFloat(bars[2].style.height)>43);
+  }
+});
+
+test("loud peaks brighten the accented bar and decay before the next beat",async()=>{
+  const {run,get}=await page("widget",{"/api/state":{instance:1,widget:"mini",music_glow:false,
+    now:{eid:2,session:1,title:"A",playing:true}}});
+  const draw=run("drawLevels"), bars=run("bars");
+  let t=0;
+  function bass(db) {
+    draw([db,-24,-23,-28,-29,-14,-13],t+=17);
+    const height=Array.from(bars[0],b=>parseFloat(b.style.height));
+    const shine=bars.map(group=>Array.from(group,b=>+b.style.getPropertyValue("--shine")));
+    assert.deepEqual(shine[0],shine[1]);
+    assert.equal(+get("halo").style.opacity,0);
+    return {h:height[2],brightness:shine[0][2],edge:shine[0][0]};
+  }
+  for(let i=0;i<80;i++)bass(-19);
+  const rest=bass(-19);
+  const hit=Array.from({length:15},(_,i)=>bass(i<3?-5:-19));
+  const top=hit.reduce((a,b)=>a.h>b.h?a:b);
+  assert.ok(top.h>rest.h+24 && top.brightness>rest.brightness+.15);
+  assert.ok(top.brightness>top.edge+.25);
+  const i=hit.indexOf(top);
+  assert.ok(hit[i+1].h>rest.h+10);
+  assert.ok(hit[i+4].h<rest.h+(top.h-rest.h)*.5);
+  draw([],t+=17);
+  assert.ok(bars.every(group=>group.every(bar=>bar.style.getPropertyValue("--shine")==="")));
+});

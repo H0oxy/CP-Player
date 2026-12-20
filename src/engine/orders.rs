@@ -245,16 +245,26 @@ impl Engine {
         } else {
             url_key(query)
         };
+        let (track, seconds) = self.recent_track(&key)?;
+        let mut meta = track.meta.clone();
+        // Keep the catalogue duration if it is more restrictive.
+        let duration = meta["duration"].as_f64().unwrap_or_default().max(seconds);
+        meta["duration"] = json!(duration);
+        music::recheck(text, &meta, &self.s).ok()?;
+        Some((meta, Some(track)))
+    }
+
+    fn recent_track(&self, key: &str) -> Option<(Arc<Track>, f64)> {
         let eligible =
             |t: &Track| t.meta["repeatable"] == true && url_key(string(&t.meta, "url")) == key;
-        let (track, seconds) = if let Some(cached) = self.cache.file(&key) {
+        if let Some(cached) = self.cache.file(key) {
             if !eligible(&cached.track)
                 || cached.track.checked.elapsed() > METADATA_TTL
                 || !cached.path.is_file()
             {
                 return None;
             }
-            (cached.track, cached.seconds)
+            Some((cached.track, cached.seconds))
         } else {
             // A second viewer can request a song while its verified catalogue
             // stream is already in use but its cache download is unfinished.
@@ -270,15 +280,64 @@ impl Engine {
                         && t.proxy == string(&self.s, "music_proxy")
                         && eligible(t)
                 })?;
-            (track.clone(), 0.)
-        };
-        let mut meta = track.meta.clone();
-        // Keep the catalogue duration if it is more restrictive.
-        let duration = meta["duration"].as_f64().unwrap_or_default().max(seconds);
-        meta["duration"] = json!(duration);
-        music::recheck(text, &meta, &self.s).ok()?;
-        Some((meta, Some(track)))
+            Some((track.clone(), 0.))
+        }
     }
+}
+
+// A pasted watch link refers to one video even when it also carries a mix.
+// Resolve its public metadata and stream together. A playlist import, stale
+// search result or non-video link must never take this path.
+pub async fn queue_video(inner: &Shared, source: &str) -> Option<Value> {
+    let key = url_key(source);
+    let video_id = key.strip_prefix("yt:")?;
+    let proxy = {
+        let mut e = inner.lock();
+        if let Some(reason) = store::banned(&e.s, &json!({"url":source})) {
+            return Some(json!({"error":reason}));
+        }
+        if let Some((track, _)) = e.recent_track(&key) {
+            return Some(e.enqueue_resolved(track));
+        }
+        // A pasted library recording is equivalent to adding the saved
+        // row in the dock. The ID check avoids parsing thousands of URLs.
+        if let Some(meta) = e
+            .lib
+            .lists
+            .iter()
+            .flat_map(|list| list.tracks.iter())
+            .find(|meta| {
+                let url = string(meta, "url");
+                url.contains(video_id) && url_key(url) == key && !string(meta, "title").is_empty()
+            })
+            .cloned()
+        {
+            return Some(e.enqueue_manual(meta));
+        }
+        // Far-away requests would sit on expiring links. Let the usual
+        // metadata import handle them until they enter the lookahead.
+        if e.paused || e.orders.len() >= e.prefetch_count() {
+            return None;
+        }
+        string(&e.s, "music_proxy").to_owned()
+    };
+    let track = match music::URGENT
+        .scope(None, music::resolve(source, &proxy))
+        .await
+    {
+        Ok(track) => track,
+        // A second catalogue lookup can take another 90 s during an outage.
+        Err(err) if music::connection_lost(&err) => return Some(json!({"error":err.to_string()})),
+        Err(_) => return None,
+    };
+    if url_key(string(&track.meta, "url")) != key {
+        return None;
+    }
+    let mut e = inner.lock();
+    if let Some(reason) = store::banned(&e.s, &json!({"url":source})) {
+        return Some(json!({"error":reason}));
+    }
+    Some(e.enqueue_resolved(Arc::new(track)))
 }
 
 // A local rehearsal uses the same checks, widget events and queue priority,
@@ -347,6 +406,83 @@ pub async fn order(inner: Shared, oid: String, user: String, text: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn manual_watch_link_reuses_a_saved_song_offline_and_enforces_the_stop_list() {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let meta = json!({"title":"Saved song","duration":180.,"url":"https://www.youtube.com/watch?v=abcdef12345"});
+        {
+            let mut e = app.inner.lock();
+            let pid = e.lib.active.clone();
+            e.lib.add(
+                &pid,
+                vec![
+                    json!({"url":"https://example.test/abcdef12345","title":"Other"}),
+                    meta.clone(),
+                ],
+            );
+        }
+        let add = || {
+            queue_video(
+                &app.inner,
+                "https://youtu.be/abcdef12345?list=RDMMabcdef12345",
+            )
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(add(), json!({}));
+        {
+            let mut e = app.inner.lock();
+            assert_eq!(e.orders[0].meta, meta);
+            assert!(e.orders[0].track().is_none());
+            e.s["blacklist"] = json!(["Saved song"]);
+        }
+        assert!(add()["error"].is_string());
+        assert_eq!(app.inner.lock().orders.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pasted_video_reuses_the_watch_link_without_importing_the_mix() {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let url = "https://www.youtube.com/watch?v=abcdef12345";
+        let link = "https://youtu.be/abcdef12345?list=RDMMabcdef12345";
+        let t = Arc::new(Track {
+            initial: None,
+            secondary: None,
+            checked: Instant::now(),
+            meta: json!({"url":url,"title":"Test song","duration":180.,"repeatable":true}),
+            site: "youtube.com".into(),
+            audio: music::Stream {
+                url: "https://cdn.test/a".into(),
+                headers: String::new(),
+            },
+            video: None,
+            proxy: String::new(),
+        });
+        let add = |page| queue_video(&app.inner, page).now_or_never().unwrap();
+        app.inner.lock().enqueue_resolved(t.clone());
+        assert_eq!(add(link), Some(json!({})));
+        {
+            let mut e = app.inner.lock();
+            assert_eq!(e.orders.len(), 2);
+            assert!(Arc::ptr_eq(e.orders[1].track().unwrap(), &t));
+            assert_ne!(e.orders[0].id, e.orders[1].id);
+            e.s["blacklist"] = json!(["Test song"]);
+        }
+        assert!(add(link).unwrap()["error"].is_string());
+        assert!(add("https://www.youtube.com/playlist?list=abcdef12345").is_none());
+        let mut e = app.inner.lock();
+        assert_eq!(e.orders.len(), 2);
+        e.s["music_proxy"] = json!("http://127.0.0.1:5000");
+        e.paused = true;
+        drop(e);
+        assert!(add(link).is_none());
+    }
 
     #[tokio::test]
     async fn text_repeat_reuses_only_an_exact_fresh_and_still_allowed_youtube_result() {

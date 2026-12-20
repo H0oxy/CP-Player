@@ -58,6 +58,36 @@ fn lookahead_follows_orders_and_playlist_edits_without_consuming_them() {
 }
 
 #[tokio::test]
+async fn second_click_releases_the_previous_priority_slot_without_consuming_the_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, vec![track(1)]);
+    e.take_next();
+    let first = enqueue(&mut e, 2);
+    let second = enqueue(&mut e, 3);
+    e.s["orders_first"] = json!(false);
+    for item in e.orders.clone() {
+        e.upcoming.push(Preload {
+            item,
+            task: tokio::spawn(std::future::pending()),
+            promoted: tokio::sync::watch::channel(false).0,
+        });
+    }
+    assert!(e.skip_live());
+    e.prefetch_next();
+    assert!(*e.upcoming[0].promoted.borrow());
+    assert!(e.skip_live());
+    e.prefetch_next();
+    assert_eq!(e.upcoming.len(), 1);
+    assert_eq!(e.upcoming[0].item.id, second);
+    assert!(*e.upcoming[0].promoted.borrow());
+    assert_eq!(e.orders[0].id, first);
+    assert_eq!(e.orders.len(), 2);
+}
+
+#[tokio::test]
 async fn priority_request_promotes_its_lookup_and_cancels_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = App::new(dir.path());
@@ -149,6 +179,28 @@ fn extended_network_retries_respect_manual_pause_and_skip() {
     assert!(!e.paused && !e.reconnecting);
     assert_eq!(replies.try_recv().unwrap(), ("1".into(), false));
     assert!(replies.try_recv().is_err());
+}
+
+#[test]
+fn a_cold_network_outage_preserves_the_unheard_order_until_a_real_decision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let first = enqueue(&mut e, 1);
+    let next = enqueue(&mut e, 2);
+    e.take_next();
+    for number in [0, 1, 2, 3, 10] {
+        assert!(e.retry(number, &anyhow::anyhow!("YouTube не ответил вовремя")));
+        assert_eq!(e.current.as_ref().unwrap().id, first);
+        assert!(e.log.is_empty() && replies.try_recv().is_err());
+    }
+    assert!(e.reconnecting);
+    assert_eq!(e.notices.len(), 1);
+    assert_eq!(e.orders[0].id, next);
+    assert!(!e.retry(11, &music::Unavailable("rights".into()).into()));
+    assert_eq!(replies.try_recv().unwrap(), ("1".into(), false));
+    assert!(replies.try_recv().is_err());
+    assert_eq!(e.orders[0].id, next);
 }
 
 #[test]
@@ -585,8 +637,8 @@ async fn auto_resume_waits_out_a_long_outage_and_answers_once() {
                 if n == 0 {
                     return ([("content-type", "audio/wav")], wav(33075)).into_response();
                 }
-                // First cache copy and the two normal retries all fail.
-                if n <= 3 {
+                // Both cache attempts and the two normal playback retries fail.
+                if n <= 4 {
                     return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
                 full(headers).await

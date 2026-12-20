@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use handoff::{Mode, Selection};
 #[cfg(test)]
 use orders::order;
-pub use orders::{test_order, validate};
+pub use orders::{queue_video, test_order, validate};
 use playback::{Start, play_current, prepare_head};
 use serde_json::{Value, json};
 use std::{
@@ -170,6 +170,7 @@ impl Entry {
                             Ok(track) => Ok(Ok(Arc::new(track))),
                             // A temporary outage during prefetch can be over by
                             // the time the listener actually reaches this song.
+                            Err(why) if music::connection_lost(&err) => Err(err.context(why)),
                             Err(why) if mode == Lookup::Preload => Err(why),
                             Err(why) => Ok(Err(music::Unavailable(format!("{err}. {why}")))),
                         }
@@ -241,6 +242,7 @@ pub struct Engine {
     generation: u64,
     session: u64,
     changed: Arc<Notify>,
+    interrupted: Arc<Notify>,
     notices: VecDeque<Value>,
     added: Value,
     log: VecDeque<Value>,
@@ -283,6 +285,7 @@ impl Engine {
             generation: 0,
             session: 0,
             changed: Arc::new(Notify::new()),
+            interrupted: Arc::new(Notify::new()),
             notices: VecDeque::new(),
             added: Value::Null,
             log: VecDeque::new(),
@@ -363,6 +366,7 @@ impl Engine {
         self.reconnecting = false;
         self.draining = false;
         self.generation += 1;
+        self.interrupted.notify_waiters();
         self.playback = self.playback.successor();
         self.sync_volume();
         self.position = pos;
@@ -571,6 +575,14 @@ impl Engine {
     }
 
     pub fn enqueue_manual(&mut self, meta: Value) -> Value {
+        self.queue_manual(meta, None)
+    }
+
+    fn enqueue_resolved(&mut self, track: Arc<Track>) -> Value {
+        self.queue_manual(track.meta.clone(), Some(track))
+    }
+
+    fn queue_manual(&mut self, meta: Value, track: Option<Arc<Track>>) -> Value {
         if self.manual_full() {
             return json!({"error":format!("В очереди уже {MAX_MANUAL} треков, добавленных вручную")});
         }
@@ -578,6 +590,12 @@ impl Engine {
             return json!({"error":reason});
         }
         let item = self.entry(Origin::Manual, meta, String::new());
+        if let Some(t) = track
+            && t.proxy == string(&self.s, "music_proxy")
+            && self.orders.len() < self.prefetch_count()
+        {
+            let _ = item.ready.set(Ok(t));
+        }
         self.orders.push_back(item);
         self.wake();
         json!({})
@@ -627,7 +645,10 @@ impl Engine {
     }
 
     fn prefetch_count(&self) -> usize {
-        self.s["prefetch_count"].as_u64().unwrap_or(5).clamp(3, 5) as usize
+        self.s["prefetch_count"]
+            .as_u64()
+            .unwrap_or(music::MAX_PREFETCH as u64)
+            .clamp(3, music::MAX_PREFETCH as u64) as usize
     }
 
     fn predict_song(&mut self, pid: &str, index: usize) -> Option<Entry> {
@@ -709,13 +730,22 @@ impl Engine {
         if let Some(choice) = &self.selection {
             // Preserve a matching standby decoder until prepare() claims it.
             self.cache.prioritize(choice.item.audio_key());
-            if let Some(job) = self
-                .upcoming
-                .iter()
-                .find(|job| job.item.id == choice.item.id)
-            {
-                job.promoted.send_replace(true);
-            }
+            self.upcoming.retain(|job| {
+                if job.item.id == choice.item.id {
+                    job.promoted.send_replace(true);
+                } else if *job.promoted.borrow()
+                    && self
+                        .current
+                        .as_ref()
+                        .is_none_or(|current| current.id != job.item.id)
+                {
+                    // A second click superseded a promoted lookup. Release
+                    // its slot now, without consuming the old queue entry.
+                    job.task.abort();
+                    return false;
+                }
+                true
+            });
             return;
         }
         let immediate = self.immediate().map(|e| e.id);
@@ -788,11 +818,25 @@ impl Engine {
             fresh
         });
         self.cache.retain_jobs(&wanted);
+        // Launching six standalone extractors at once makes the first
+        // song pay for five cold starts. Let it start first. A click always
+        // bypasses this short stagger, as do cached and direct sources.
+        let cold_youtube = self.current.as_ref().is_some_and(|item| {
+            item.track().is_none()
+                && music::fallback::youtube(item.url())
+                && self.cache.file(&item.audio_key()).is_none()
+        });
         let mut old = std::mem::take(&mut self.upcoming);
-        for item in next {
+        for (index, item) in next.into_iter().enumerate() {
             if let Some(i) = old.iter().position(|job| job.item.id == item.id) {
-                self.upcoming.push(old.swap_remove(i));
-                continue;
+                let job = old.swap_remove(i);
+                // A cancelled selection can re-enter lookahead after it was
+                // promoted but before the full-file copy ever started.
+                if !*job.promoted.borrow() {
+                    self.upcoming.push(job);
+                    continue;
+                }
+                job.task.abort();
             }
             let cache = self.cache.clone();
             let settings = self.s.clone();
@@ -800,28 +844,55 @@ impl Engine {
             let pending = item.clone();
             let (promoted, priority) = tokio::sync::watch::channel(false);
             let task = tokio::spawn(async move {
-                if cache.file(&pending.audio_key()).is_none()
-                    && let Ok(t) = music::PRELOAD
-                        .scope(
-                            priority.clone(),
-                            pending.resolve(&settings, Lookup::Preload),
-                        )
-                        .await
-                    && !*priority.borrow()
-                {
-                    let duration = t.meta["duration"]
-                        .as_f64()
-                        .filter(|d| *d > 0.)
-                        .unwrap_or(pending.duration());
-                    cache.fetch(
-                        pending.audio_key(),
-                        t,
-                        duration,
-                        settings["normalize"] == true,
-                    );
-                    // The stream and its final cache key are now available.
-                    changed.notify_one();
+                if cache.file(&pending.audio_key()).is_some() {
+                    return;
                 }
+                if cold_youtube
+                    && pending.track().is_none()
+                    && music::fallback::youtube(pending.url())
+                {
+                    let mut promoted = priority.clone();
+                    tokio::select! {
+                        _ = promoted.wait_for(|ready| *ready) => return,
+                        _ = sleep(Duration::from_millis(1500 + 300 * index as u64)) => {}
+                    }
+                }
+                let resolve = || {
+                    music::PRELOAD.scope(
+                        priority.clone(),
+                        pending.resolve(&settings, Lookup::Preload),
+                    )
+                };
+                let mut result = resolve().await;
+                // The lookahead entry is retained across queue updates.
+                // A failed network lookup must not leave it empty forever.
+                for seconds in music::PRELOAD_RETRIES {
+                    if *priority.borrow() || !result.as_ref().is_err_and(music::connection_lost) {
+                        break;
+                    }
+                    let mut promoted = priority.clone();
+                    tokio::select! {
+                        _ = promoted.wait_for(|ready| *ready) => return,
+                        _ = sleep(Duration::from_secs(seconds)) => {}
+                    }
+                    result = resolve().await;
+                }
+                let Ok(t) = result else { return };
+                if *priority.borrow() {
+                    return;
+                }
+                let duration = t.meta["duration"]
+                    .as_f64()
+                    .filter(|d| *d > 0.)
+                    .unwrap_or(pending.duration());
+                cache.fetch(
+                    pending.audio_key(),
+                    t,
+                    duration,
+                    settings["normalize"] == true,
+                );
+                // The stream and its final cache key are now available.
+                changed.notify_one();
             });
             self.upcoming.push(Preload {
                 item,
@@ -1340,49 +1411,6 @@ enum Failure {
     Stream(anyhow::Error),
 }
 
-// yt-dlp and FFmpeg report socket failures as text. Limit long retries
-// to transient failures on the recording that was already audible.
-fn connection_lost(error: &anyhow::Error) -> bool {
-    if error.is::<music::Unavailable>() {
-        return false;
-    }
-    if error.is::<tokio::time::error::Elapsed>() {
-        return true;
-    }
-    let message = format!("{error:#}").to_lowercase();
-    [
-        "timed out",
-        "timeout",
-        "connection reset",
-        "connection aborted",
-        "connection refused",
-        "connection to tcp",
-        "network is unreachable",
-        "network unreachable",
-        "network is down",
-        "network is offline",
-        "no route to host",
-        "failed to resolve",
-        "getaddrinfo",
-        "temporary failure in name resolution",
-        "name or service not known",
-        "name resolution",
-        "remote end closed",
-        "server disconnected",
-        "unexpected eof",
-        "http error 502",
-        "http error 503",
-        "http error 504",
-        "server returned 5xx",
-        "502 bad gateway",
-        "503 service unavailable",
-        "504 gateway timeout",
-        "нет данных от ffmpeg",
-    ]
-    .iter()
-    .any(|needle| message.contains(needle))
-}
-
 impl Engine {
     fn retry(&mut self, attempt: u8, error: &anyhow::Error) -> bool {
         let pos = self.position + self.playback.resume_position();
@@ -1400,13 +1428,18 @@ impl Engine {
         self.draining = false;
         e.heard += heard;
         let interrupted = pos > 0. || e.heard > 0.;
-        if (attempt < RETRIES && !error.is::<music::Unavailable>())
-            || (interrupted && connection_lost(error))
+        // An offline start must not silently consume the queue. A permanent
+        // rejection is still final, and skip or pause cancels the retry.
+        if (attempt < RETRIES && !error.is::<music::Unavailable>()) || music::connection_lost(error)
         {
-            if interrupted && !self.reconnecting {
-                self.notice(format!(
-                    "Звук прервался на {pos:.1} с. Восстанавливаю воспроизведение"
-                ));
+            if (interrupted || attempt >= RETRIES) && !self.reconnecting {
+                if interrupted {
+                    self.notice(format!(
+                        "Звук прервался на {pos:.1} с. Восстанавливаю воспроизведение"
+                    ));
+                } else {
+                    self.notice("Нет связи с площадкой. Повторю загрузку этого трека");
+                }
                 self.reconnecting = true;
                 self.wake();
             }

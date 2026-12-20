@@ -14,7 +14,9 @@ use tokio::{sync::Notify, time};
 
 const RATE: usize = 44_100;
 const FRAME: usize = 4;
-const CAPACITY: usize = 2 * RATE * FRAME;
+// Four seconds of headroom for network jitter, filled after playback
+// starts. The output never waits for a full buffer before the first frame.
+const CAPACITY: usize = 4 * RATE * FRAME;
 const MAX_LAG: usize = RATE / 4;
 const KEEP: usize = RATE / 10;
 const WINDOW: usize = 2048;
@@ -56,6 +58,13 @@ fn device(name: &str) -> Result<Device> {
         .with_context(|| format!("Устройство «{name}» не найдено"))
 }
 
+pub fn pcm_time(bytes: usize) -> (f64, bool) {
+    (
+        (bytes / FRAME) as f64 / RATE as f64,
+        bytes.is_multiple_of(FRAME),
+    )
+}
+
 pub fn loudness_gain(lufs: f64, peak: f64) -> f64 {
     // Цель −14 LUFS, потолок −1 дБ, ограничителю не больше 4 дБ.
     let gain = (-14.0 - lufs).min((3.0 - peak).max(0.0));
@@ -87,6 +96,8 @@ struct Buffers {
     pending: [Option<StreamInstant>; 2],
     #[cfg(test)]
     callbacks: [Option<(Instant, Instant)>; 2],
+    #[cfg(test)]
+    silence: (usize, usize),
     last_frame: Option<Instant>,
     volume: [f32; 2],
     live_gain: Option<LiveGain>,
@@ -107,6 +118,8 @@ impl Default for Buffers {
             pending: [None; 2],
             #[cfg(test)]
             callbacks: [None; 2],
+            #[cfg(test)]
+            silence: (0, 0),
             last_frame: None,
             volume: [0.5, 0.7],
             live_gain: None,
@@ -205,6 +218,11 @@ impl Playback {
         self.buffers.lock().callbacks[usize::from(mirror)].expect("no source frames yet")
     }
 
+    #[cfg(test)]
+    pub fn inserted_silence(&self) -> usize {
+        self.buffers.lock().silence.0
+    }
+
     pub fn played(&self) -> f64 {
         self.buffers.lock().frames as f64 / RATE as f64
     }
@@ -258,7 +276,9 @@ impl Playback {
         let mut samples = [[0; 2]; WINDOW];
         {
             let buf = self.buffers.lock();
-            if buf.tail.is_empty()
+            // A partially zero-padded Hann window looks like a sharp
+            // broadband attack at every seek, even in a sustained note.
+            if buf.tail.len() < WINDOW
                 || buf
                     .last_frame
                     .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
@@ -266,9 +286,8 @@ impl Playback {
                 return vec![];
             }
             let (a, b) = buf.tail.as_slices();
-            let dst = &mut samples[WINDOW - buf.tail.len()..];
-            dst[..a.len()].copy_from_slice(a);
-            dst[a.len()..].copy_from_slice(b);
+            samples[..a.len()].copy_from_slice(a);
+            samples[a.len()..].copy_from_slice(b);
         }
         spectrum::bands(&samples)
     }
@@ -290,6 +309,16 @@ impl Playback {
         if n > 0 {
             let now = Instant::now();
             b.callbacks[usize::from(mirror)].get_or_insert((now, now)).1 = now;
+        }
+        // Count only speaker underruns between two valid source blocks.
+        // Ignore the lead-in and the final padding of a short last block.
+        #[cfg(test)]
+        if !mirror && b.frames > 0 {
+            if n > 0 {
+                b.silence.0 += b.silence.1;
+                b.silence.1 = 0;
+            }
+            b.silence.1 += out.len() / 2 - n;
         }
         let copied = mirror
             && n > 0
@@ -597,7 +626,9 @@ mod tests {
             .collect();
         output.write(&pcm).await.unwrap();
         let mut muted = [0; WINDOW * 2];
-        p.buffers.lock().render(&mut muted);
+        p.buffers.lock().render(&mut muted[..WINDOW]);
+        assert!(p.levels().is_empty(), "partial FFT after seek");
+        p.buffers.lock().render(&mut muted[WINDOW..]);
         assert!(muted.iter().all(|v| *v == 0));
         assert!((p.levels()[2] + 9.).abs() < 0.2);
         output.write(&vec![0; WINDOW * FRAME]).await.unwrap();

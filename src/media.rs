@@ -28,6 +28,12 @@ fn ffmpeg() -> Command {
     cmd
 }
 
+// Retry a dropped seekable HTTP response at the next byte. Never rewind
+// streamed inputs, retry normal EOF, or loop on an HTTP error such as 403.
+pub(crate) fn reconnect(cmd: &mut Command) {
+    cmd.args(["-reconnect", "1", "-reconnect_delay_max", "1"]);
+}
+
 fn remote(cmd: &mut Command, stream: &Stream, proxy: &str, seek: f64) {
     cmd.args([
         "-protocol_whitelist",
@@ -67,13 +73,45 @@ pub fn clip(track: &Track, seek: f64) -> Option<Child> {
     .ok()
 }
 
+// FFmpeg logs these diagnostics even after an exact byte-range resume.
+// A demuxer/decoder error, an unknown duration or missing audio still fails.
+fn transfer_warning(line: &str) -> bool {
+    let line = line.trim();
+    (line.starts_with("[http") && line.contains("] Stream ends prematurely at "))
+        || (line.starts_with("[tls ")
+            && (line.ends_with("Error in the pull function.")
+                || line.ends_with("IO error: End of file")))
+}
+
 // Some CDNs close cleanly, and FFmpeg can report success on a short file.
 // Allow for encoder delay, imprecise container timestamps and rounded metadata.
 fn validate(success: bool, errors: &str, start: f64, seconds: f64, duration: f64) -> Result<()> {
-    ensure!(success && errors.is_empty(), "ошибка FFmpeg: {errors}");
+    if !success || !errors.is_empty() {
+        ensure!(
+            success
+                && duration > 0.
+                && (start + seconds - duration).abs() <= 1.
+                && errors.lines().all(transfer_warning),
+            "ошибка FFmpeg: {errors}"
+        );
+    }
     ensure!(seconds > 0., "площадка не отдала звук");
     check_duration(start + seconds, duration)
 }
+
+#[derive(Debug)]
+struct ShortRecording {
+    end: f64,
+    duration: f64,
+}
+
+impl std::fmt::Display for ShortRecording {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "обрыв на {:.2} из {:.2} с", self.end, self.duration)
+    }
+}
+
+impl std::error::Error for ShortRecording {}
 
 pub fn check_duration(end: f64, duration: f64) -> Result<()> {
     // A tiny but syntactically valid response is a common failure mode. Only
@@ -85,7 +123,7 @@ pub fn check_duration(end: f64, duration: f64) -> Result<()> {
     let tolerance = (duration * 0.02).clamp(0.35, 2.);
     ensure!(
         duration <= 0. || end + tolerance >= duration,
-        "обрыв на {end:.2} из {duration:.2} с"
+        ShortRecording { end, duration }
     );
     Ok(())
 }
@@ -109,21 +147,32 @@ pub struct Prepared {
     _local: Option<Arc<CacheFile>>,
 }
 
-// Drain diagnostics concurrently, even after the retained sample is full.
-// Otherwise a full stderr pipe can deadlock the PCM reader.
-async fn diagnostics(mut pipe: impl AsyncRead + Unpin) -> Result<String> {
-    let mut buf = [0u8; 4096];
-    let mut data = Vec::new();
-    loop {
-        let n = pipe.read(&mut buf).await?;
-        if n == 0 {
-            break;
+async fn diagnostics(pipe: impl AsyncRead + Unpin) -> Result<String> {
+    decoder_errors(BufReader::new(pipe).lines(), |_| true).await
+}
+
+// Drain the entire pipe. A repaired transfer can leave many warnings before
+// a real decode failure. Keep one of each for validation and recovery.
+pub(crate) async fn decoder_errors(
+    mut lines: tokio::io::Lines<BufReader<impl AsyncRead + Unpin>>,
+    is_error: fn(&str) -> bool,
+) -> Result<String> {
+    let mut warning = String::new();
+    let mut fatal = String::new();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() || !is_error(&line) {
+            continue;
         }
-        if data.len() < 8192 {
-            data.extend_from_slice(&buf[..n]);
+        let sample = if transfer_warning(&line) {
+            &mut warning
+        } else {
+            &mut fatal
+        };
+        if sample.is_empty() {
+            *sample = music::sanitize(&line);
         }
     }
-    Ok(music::sanitize(&String::from_utf8_lossy(&data)))
+    Ok(format!("{warning}\n{fatal}").trim().to_owned())
 }
 
 fn fast_probe(url: &str) -> bool {
@@ -151,6 +200,7 @@ impl Source {
                     cmd.args(["-seekable", "0"]);
                 }
             }
+            reconnect(&mut cmd);
             music::direct::restrict(&mut cmd, &self.track);
             remote(&mut cmd, stream, &self.track.proxy, seek);
         }
@@ -212,7 +262,12 @@ impl Source {
             let error = errors.await??;
             // An extension can lie. Retry a failed probe once with FFmpeg's
             // normal analysis before committing to an output or reporting EOF.
-            if fast && !error.contains("HTTP error") && !error.contains("Connection") {
+            if fast
+                && !error.contains("HTTP error")
+                && !error.contains("Server returned")
+                && !error.contains("Connection")
+                && !music::connection_lost(&anyhow::anyhow!("{error}"))
+            {
                 fast = false;
                 continue;
             }
@@ -224,6 +279,51 @@ impl Source {
             ensure!(error.is_empty(), "ошибка FFmpeg: {error}");
             bail!("площадка не отдала звук");
         }
+    }
+}
+
+pub struct Backup<'a> {
+    pub cache: &'a Cache,
+    pub key: &'a str,
+    pub gain: f64,
+    pub probed: std::sync::OnceLock<Option<f64>>,
+}
+
+impl Backup<'_> {
+    // Catalogue metadata takes precedence over a later, possibly short copy.
+    pub fn duration(&self) -> f64 {
+        self.probed
+            .get()
+            .copied()
+            .flatten()
+            .or_else(|| self.cache.file(self.key).map(|copy| copy.seconds))
+            .unwrap_or_default()
+    }
+
+    async fn resume(&self, position: f64, expected: f64) -> Result<Prepared> {
+        let copy = self.cache.wait_for_file(self.key).await;
+        self.open(copy, position, expected).await
+    }
+
+    async fn open(&self, copy: Cached, position: f64, expected: f64) -> Result<Prepared> {
+        let duration = if expected > 0. {
+            expected
+        } else {
+            self.duration()
+        };
+        if let Err(err) = check_duration(copy.seconds, duration) {
+            self.cache.invalidate(self.key);
+            return Err(err);
+        }
+        ensure!(copy.seconds > position, "в кэше нет продолжения");
+        Source {
+            track: copy.track,
+            local: Some(copy.path),
+            gain: self.gain,
+            expected: copy.seconds,
+        }
+        .prepare(position)
+        .await
     }
 }
 
@@ -270,46 +370,116 @@ impl Prepared {
         })
     }
 
+    async fn read_block(&mut self, end: f64) -> Result<bool> {
+        self.bytes.clear();
+        let stdout = self.child.stdout.as_mut().unwrap();
+        if timeout(Duration::from_secs(22), stdout.read_buf(&mut self.bytes))
+            .await
+            .context("нет данных от FFmpeg")??
+            > 0
+        {
+            return Ok(true);
+        }
+        let status = timeout(Duration::from_secs(5), self.child.wait()).await??;
+        validate(
+            status.success(),
+            &(&mut self.errors).await??,
+            self.seek,
+            end - self.seek,
+            self.expected,
+        )?;
+        Ok(false)
+    }
+
     pub async fn play(
         mut self,
         playback: Playback,
         settings: &Value,
         notice: impl Fn(String) + Send + 'static,
+        backup: &Backup<'_>,
         draining: impl FnOnce(),
     ) -> Result<()> {
+        let expected = self.expected;
+        // A copy may have completed while a remote start was held for the
+        // handoff. If the pipe is already stalled, select the file before
+        // committing a single short block to the device clock.
+        if self._local.is_none()
+            && let Some(file) = backup.cache.file(backup.key)
+            && !self.still_readable().await
+            && let Ok(Ok(start)) = timeout(
+                Duration::from_millis(300),
+                backup.open(file, self.seek, expected),
+            )
+            .await
+        {
+            self = start;
+        }
         let mut out = Output::open(
             playback.clone(),
             string(settings, "device_self"),
             string(settings, "device_stream"),
             notice,
         )?;
-        let mut stdout = self.child.stdout.take().unwrap();
-        let stream = async {
-            loop {
-                out.write(&self.bytes).await?;
-                self.bytes.clear();
-                if timeout(Duration::from_secs(22), stdout.read_buf(&mut self.bytes))
-                    .await
-                    .context("нет данных от FFmpeg")??
-                    == 0
-                {
-                    break;
-                }
+        let origin = self.seek;
+        let duration = || {
+            if expected > 0. {
+                expected
+            } else {
+                backup.duration()
             }
-            Ok::<_, anyhow::Error>(timeout(Duration::from_secs(5), self.child.wait()).await??)
-        }
-        .await;
-        if stream.as_ref().is_ok_and(|status| status.success()) && self.expected > 0. {
+        };
+        let mut written = 0;
+        let stream = loop {
+            out.write(&self.bytes).await?;
+            written += self.bytes.len();
+            // The replacement starts after the last complete frame queued,
+            // not after the last audible frame. Never replay the buffer.
+            let (seconds, aligned) = audio::pcm_time(written);
+            let end = origin + seconds;
+            let remote = self._local.is_none() && aligned;
+            let read = async {
+                let more = self.read_block(end).await?;
+                if !more {
+                    check_duration(end, duration())?;
+                }
+                Ok::<_, anyhow::Error>(more)
+            };
+            let copy = tokio::select! {
+                biased;
+                result = read => match result {
+                    Ok(true) => continue,
+                    Ok(false) => break Ok(()),
+                    Err(error) if remote => {
+                        // Allow an in-flight download to finish while queued
+                        // samples are still audible. Keep real outage handling.
+                        let remaining = (seconds - playback.played()).max(0.);
+                        let Ok(Ok(next)) = timeout(Duration::from_secs_f64(remaining), backup.resume(end, expected)).await else {
+                            break Err(error);
+                        };
+                        crate::log(format!("Продолжаю из кэша с {end:.3} с: {error}"));
+                        next
+                    }
+                    Err(error) => break Err(error),
+                },
+                Ok(next) = async {
+                    // On the first blocks we may have less than 100 ms of
+                    // audio. Leave time to open a ready file before it runs out.
+                    let delay = (seconds - playback.played() - 0.15).clamp(0., 0.3);
+                    tokio::time::sleep(Duration::from_secs_f64(delay)).await;
+                    backup.resume(end, expected).await
+                }, if remote => {
+                    crate::log(format!("Поток задержался, продолжаю из кэша с {end:.3} с"));
+                    next
+                }
+            };
+            self = copy;
+        };
+        if stream.is_ok() && self.expected > 0. {
             draining();
         }
         out.finish().await?;
-        validate(
-            stream?.success(),
-            &self.errors.await??,
-            self.seek,
-            playback.played(),
-            self.expected,
-        )
+        stream?;
+        check_duration(origin + playback.played(), duration())
     }
 }
 
@@ -408,10 +578,7 @@ impl Standby {
             && self.source.expected == source.expected
             && match (&self.source.local, &source.local) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => {
-                    Arc::ptr_eq(&self.source.track, &source.track)
-                        && (self.task.is_finished() || !self.check_stream())
-                }
+                (None, None) => Arc::ptr_eq(&self.source.track, &source.track),
                 _ => false,
             }
     }
@@ -457,11 +624,16 @@ impl Data {
             // The very next song may be selected before the first output
             // of the current one. Later slots give the file copy a longer lead.
             let delay = (!draining && source.local.is_none()).then(|| {
-                Duration::from_millis(if index == 0 {
+                let ms = if music::fallback::youtube(string(&source.track.meta, "url")) {
+                    // A YouTube open can race two renditions. Give its file
+                    // copy a chance first, especially farther down the list.
+                    400 + index as u64 * 380
+                } else if index == 0 {
                     14
                 } else {
                     45 + index as u64 * 12
-                })
+                };
+                Duration::from_millis(ms)
             });
             let decoder = Standby::spawn(source, seek, self.openings.clone(), delay);
             self.decoders.insert(next.key.clone(), decoder);
@@ -496,7 +668,7 @@ impl Cache {
                 decoders: HashMap::new(),
                 openings: Arc::new(Semaphore::new(2)),
             }),
-            slots: Semaphore::new(2),
+            slots: Semaphore::new(music::MAX_PREFETCH),
             priority_slot: Semaphore::new(1),
             priority: watch::channel(String::new()).0,
             downloaded: tokio::sync::Notify::new(),
@@ -517,7 +689,8 @@ impl Cache {
     }
 
     // The head may change while waiting for a slot. Promote its existing transfer
-    // without restarting it, including when both ordinary slots are occupied.
+    // without restarting it. Prefer the reserve so the current track's backup
+    // can still start while the entire lookahead is downloading.
     async fn download_slot(&self, key: &str) -> SemaphorePermit<'_> {
         let mut head = self.priority.subscribe();
         let normal = self.slots.acquire();
@@ -526,8 +699,8 @@ impl Cache {
             let first = *head.borrow_and_update() == key;
             tokio::select! {
                 biased;
-                permit = &mut normal => return permit.unwrap(),
                 permit = self.priority_slot.acquire(), if first => return permit.unwrap(),
+                permit = &mut normal => return permit.unwrap(),
                 _ = head.changed() => {}
             }
         }
@@ -571,7 +744,9 @@ impl Cache {
         let pending = {
             let mut d = self.data.lock();
             d.next.retain(|n| n.key != key);
-            d.decoders.remove(key).filter(|p| p.matches(source, seek))
+            d.decoders
+                .remove(key)
+                .filter(|p| p.matches(source, seek) && (p.task.is_finished() || !p.check_stream()))
         };
         if let Some(mut pending) = pending {
             drop(pending.promote.take());
@@ -610,13 +785,61 @@ impl Cache {
     // Drop stale work, including downloads still waiting on a semaphore.
     // Completed files remain in the session cache for repeats.
     pub fn retain_jobs(&self, wanted: &HashSet<String>) {
-        self.data.lock().busy.retain(|key, job| {
+        let mut d = self.data.lock();
+        d.next.retain(|next| wanted.contains(&next.key));
+        d.decoders.retain(|key, _| wanted.contains(key));
+        d.busy.retain(|key, job| {
             if !wanted.contains(key) {
                 job.abort();
                 return false;
             }
             !job.is_finished()
         });
+    }
+
+    async fn copy(&self, key: &str, mut track: Arc<Track>, expected: f64) -> Result<Cached> {
+        let mut delays = music::PRELOAD_RETRIES.into_iter();
+        let mut first = true;
+        loop {
+            let result = {
+                let _slot = self.download_slot(key).await;
+                download(self, &track, expected).await
+            };
+            match result {
+                Ok((path, seconds)) => {
+                    return Ok(Cached {
+                        key: key.to_owned(),
+                        track,
+                        path: Arc::new(path),
+                        seconds,
+                    });
+                }
+                Err(error)
+                    if (music::connection_lost(&error)
+                        || (first && error.is::<ShortRecording>()))
+                        && let Some(delay) = delays.next() =>
+                {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                }
+                Err(error)
+                    if first
+                        && error.to_string().contains("403 Forbidden")
+                        && music::fallback::youtube(string(&track.meta, "url")) =>
+                {
+                    // A signed media URL can expire. Only accept a fresh URL
+                    // for this exact public recording on the configured route.
+                    let fresh = music::resolve(string(&track.meta, "url"), &track.proxy).await?;
+                    if store::url_key(string(&fresh.meta, "url")) != key
+                        || fresh.audio.url == track.audio.url
+                    {
+                        return Err(error);
+                    }
+                    track = Arc::new(fresh);
+                }
+                Err(error) => return Err(error),
+            }
+            first = false;
+        }
     }
 
     pub fn fetch(self: &Arc<Self>, key: String, track: Arc<Track>, expected: f64, normalize: bool) {
@@ -637,22 +860,16 @@ impl Cache {
             let path = if let Some(path) = cached {
                 Some(path)
             } else {
-                let _slot = cache.download_slot(&key).await;
-                match timeout(Duration::from_secs(600), download(&cache, &track, expected))
+                match timeout(Duration::from_secs(600), cache.copy(&key, track, expected))
                     .await
                     .context("время загрузки истекло")
                     .and_then(|result| result)
                 {
-                    Ok((path, seconds)) => {
-                        let path = Arc::new(path);
+                    Ok(copy) => {
+                        let path = copy.path.clone();
                         let mut d = cache.data.lock();
                         d.ready.retain(|entry| entry.key != key);
-                        d.ready.push_back(Cached {
-                            key: key.clone(),
-                            path: path.clone(),
-                            track,
-                            seconds,
-                        });
+                        d.ready.push_back(copy);
                         if d.ready.len() > 12 {
                             d.ready.pop_front();
                         }
@@ -733,6 +950,7 @@ async fn download_stream(
     let mut file = tokio::fs::File::from_std(file);
     let mut cmd = ffmpeg();
     cmd.args(["-progress", "pipe:2", "-stats_period", "5"]);
+    reconnect(&mut cmd);
     music::direct::restrict(&mut cmd, t);
     remote(&mut cmd, stream, &t.proxy, 0.);
     // FFmpeg's -fs can overshoot and still return success on a partial file.
@@ -761,12 +979,13 @@ async fn download_stream(
         file.flush().await?;
         Ok::<_, anyhow::Error>(child.wait().await?)
     };
-    let (status, seconds) = tokio::try_join!(save, download_duration(stderr))?;
-    validate(status.success(), "", 0., seconds, expected)?;
+    let (status, (seconds, warning)) = tokio::try_join!(save, download_duration(stderr))?;
+    validate(status.success(), &warning, 0., seconds, expected)?;
     Ok((entry, seconds))
 }
 
-async fn download_duration(stderr: impl AsyncRead + Unpin) -> Result<f64> {
+async fn download_duration(stderr: impl AsyncRead + Unpin) -> Result<(f64, String)> {
+    let mut warning = String::new();
     let mut lines = BufReader::new(stderr).lines();
     let mut seconds = 0.;
     while let Some(line) = lines.next_line().await? {
@@ -780,10 +999,14 @@ async fn download_duration(stderr: impl AsyncRead + Unpin) -> Result<f64> {
                 _,
             )) => (),
             _ if line.trim().is_empty() => (),
-            _ => bail!("ошибка FFmpeg: {}", music::sanitize(&line)),
+            _ if transfer_warning(&line) => warning = music::sanitize(&line),
+            _ => {
+                let fatal = music::sanitize(&line);
+                bail!("ошибка FFmpeg: {}", format!("{warning}\n{fatal}").trim())
+            }
         }
     }
-    Ok(seconds)
+    Ok((seconds, warning))
 }
 
 async fn measure_gain(path: &Path) -> Option<f64> {
@@ -869,6 +1092,8 @@ mod tests {
             assert_eq!(data.decoders["0"].seek, 0.);
             ["0", "1", "2"].map(|k| data.decoders[k].task.id())
         };
+        // The last speculative open may still be waiting for a slot.
+        cache.data.lock().decoders.get_mut("2").unwrap().created -= Duration::from_secs(5);
         cache.prime(vec![next(2, 0.), next(0, 1.)]);
         {
             let data = cache.data.lock();
@@ -877,6 +1102,10 @@ mod tests {
             assert_ne!(data.decoders["0"].task.id(), ids[0]);
             assert!(!data.decoders.contains_key("1"));
         }
+        cache.retain_jobs(&HashSet::from(["2".to_owned()]));
+        // A later cache completion must not recreate cancelled playlist jobs.
+        cache.data.lock().prime();
+        assert!(cache.has_start("2") && !cache.has_start("0"));
         cache.prime(Vec::new());
         assert!(cache.data.lock().decoders.is_empty());
     }
@@ -894,7 +1123,11 @@ mod tests {
     async fn moving_a_track_to_the_head_promotes_an_already_waiting_download() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::new(dir.path());
-        let _both = cache.slots.acquire_many(2).await.unwrap();
+        let _full = cache
+            .slots
+            .acquire_many(music::MAX_PREFETCH as u32)
+            .await
+            .unwrap();
         let wait = cache.download_slot("next");
         tokio::pin!(wait);
         assert!(futures_util::poll!(&mut wait).is_pending());
@@ -935,9 +1168,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_late_short_copy_cannot_replace_the_confirmed_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path());
+        let backup = Backup {
+            cache: &cache,
+            key: "song",
+            gain: 0.,
+            probed: Default::default(),
+        };
+        backup.probed.set(Some(180.)).unwrap();
+        cache.data.lock().ready.push_back(Cached {
+            key: "song".into(),
+            path: Arc::new(CacheFile {
+                path: tempfile::NamedTempFile::new().unwrap().into_temp_path(),
+                bytes: cache.reserve(0).unwrap(),
+            }),
+            track: track("song".into(), 0),
+            seconds: 67.2,
+        });
+        assert_eq!(backup.duration(), 180.);
+        assert!(
+            backup
+                .resume(45., 0.)
+                .await
+                .err()
+                .unwrap()
+                .is::<ShortRecording>()
+        );
+        assert!(cache.file("song").is_none());
+    }
+
+    #[tokio::test]
     async fn progress_does_not_hide_decoder_failures() {
         let report = b"out_time_us=2000000\nprogress=end\n";
-        assert_eq!(download_duration(&report[..]).await.unwrap(), 2.);
+        assert_eq!(download_duration(&report[..]).await.unwrap().0, 2.);
         let error = b"decoder error\nout_time_us=2000000\nprogress=end\n";
         assert!(download_duration(&error[..]).await.is_err());
     }
@@ -1089,6 +1354,199 @@ mod tests {
             frames.abs_diff(44100) < 100,
             "{frames} frames after 1s seek"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires FFmpeg and muted Windows audio"]
+    async fn ready_copy_takes_over_when_only_the_first_pcm_block_arrived() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path());
+        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let status = ffmpeg()
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=stereo",
+                "-t",
+                "1",
+                "-f",
+                "wav",
+                "-y",
+            ])
+            .arg(&file)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        cache.data.lock().ready.push_back(Cached {
+            key: "song".into(),
+            path: Arc::new(CacheFile {
+                path: file,
+                bytes: cache.reserve(0).unwrap(),
+            }),
+            track: track("song".into(), 1),
+            seconds: 1.,
+        });
+        // Keep stdin open without sending another block, like a stalled CDN.
+        let mut child = ffmpeg()
+            .args(["-f", "s16le", "-i", "pipe:0", "-f", "s16le", "pipe:1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pcm = Prepared {
+            errors: tokio::spawn(diagnostics(child.stderr.take().unwrap())),
+            child,
+            bytes: vec![0; 16384],
+            seek: 0.,
+            expected: 1.,
+            _local: None,
+        };
+        let playback = Playback::new();
+        playback.volume(0., 0.);
+        let backup = Backup {
+            cache: &cache,
+            key: "song",
+            gain: 0.,
+            probed: Default::default(),
+        };
+        timeout(
+            Duration::from_secs(5),
+            pcm.play(playback.clone(), &json!({}), |_| {}, &backup, || {}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        println!(
+            "first block = 92.88 ms, inserted silence = {} frames",
+            playback.inserted_silence()
+        );
+        assert_eq!(playback.inserted_silence(), 0);
+        assert!((playback.played() - 1.).abs() < 0.001);
+    }
+
+    #[tokio::test]
+    #[ignore = "Uses FFmpeg and a loopback WebM connection cut at half the promised length"]
+    async fn webm_range_repair_preserves_samples_and_cache() {
+        use tokio::io::AsyncBufReadExt;
+        // A non-silent recording makes a rewind or skipped packet observable.
+        let generated = ffmpeg()
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=613:sample_rate=48000:d=8",
+                "-ac",
+                "2",
+                "-c:a",
+                "libopus",
+                "-f",
+                "webm",
+                "pipe:1",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(generated.status.success());
+        let data = generated.stdout;
+        let split = data.len() / 2;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                let mut start = 0;
+                let mut cut = false;
+                loop {
+                    line.clear();
+                    if socket.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if line.starts_with("GET /cut") {
+                        cut = true;
+                    }
+                    if let Some(range) = line.strip_prefix("Range: bytes=") {
+                        start = range.split('-').next().unwrap().parse::<usize>().unwrap();
+                    }
+                }
+                tx.send(start).unwrap();
+                let size = data.len();
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Type: audio/webm\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{size}\r\n\r\n",
+                    size - start,
+                    size - 1
+                );
+                let end = if cut && start == 0 { split } else { size };
+                let mut socket = socket.into_inner();
+                socket.write_all(header.as_bytes()).await.unwrap();
+                socket.write_all(&data[start..end]).await.unwrap();
+                socket.shutdown().await.unwrap();
+            }
+        });
+        let decode = async |url: String| {
+            let source = Source {
+                track: track(url, 8),
+                local: None,
+                gain: 0.,
+                expected: 8.,
+            };
+            let mut pcm = source.prepare(0.).await.unwrap();
+            let mut data = Vec::new();
+            loop {
+                data.extend_from_slice(&pcm.bytes);
+                if !pcm.read_block(audio::pcm_time(data.len()).0).await.unwrap() {
+                    return data;
+                }
+            }
+        };
+        let reference = decode(format!("{base}/full.webm")).await;
+        assert_eq!(reference.len(), 8 * 44100 * 4);
+        let url = format!("{base}/cut.webm");
+        let repaired = decode(url.clone()).await;
+        assert!(repaired == reference, "range repair changed PCM");
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path());
+        let (_, seconds) = download(&cache, &track(url, 8), 8.).await.unwrap();
+        assert!((seconds - 8.).abs() < 0.05);
+        server.abort();
+        let mut offsets = Vec::new();
+        while let Ok(start) = rx.try_recv() {
+            offsets.push(start);
+        }
+        assert_eq!(offsets, [0, 0, split, 0, split]);
+    }
+
+    #[tokio::test]
+    async fn transfer_warnings_require_a_complete_recording() {
+        let line = "[https @ 123] Stream ends prematurely at 1130496, should be 2265067";
+        assert!(validate(true, line, 0., 135., 135.).is_ok());
+        assert!(validate(true, line, 0., 67.174, 135.).is_err());
+        assert!(validate(true, line, 0., 135., 0.).is_err());
+        assert!(validate(false, line, 0., 135., 135.).is_err());
+        let fatal = format!(
+            "{}[in#0/matroska,webm @ 456] Read error\n",
+            format!("{line}\n").repeat(250)
+        );
+        let message = diagnostics(fatal.as_bytes()).await.unwrap();
+        assert!(message.contains("Read error"));
+        let err = validate(true, &message, 0., 135., 135.).unwrap_err();
+        assert!(music::connection_lost(&err));
+        let err = download_duration(fatal.as_bytes()).await.unwrap_err();
+        assert!(music::connection_lost(&err));
+        let probe = "[info] Duration\n[https @ 123] [error] Stream ends prematurely at 1\n[error] Read error\n";
+        let tagged = decoder_errors(BufReader::new(probe.as_bytes()).lines(), |l| {
+            l.contains("[error]")
+        })
+        .await
+        .unwrap();
+        assert!(!tagged.contains("Duration"));
+        assert!(tagged.contains("Read error"));
+        assert!(validate(true, &tagged, 0., 135., 135.).is_err());
     }
 
     #[test]

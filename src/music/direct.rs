@@ -135,6 +135,7 @@ async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
     if format == "wav" {
         cmd.args(["-seekable", "0"]);
     }
+    crate::media::reconnect(&mut cmd);
     input(&mut cmd, format);
     cmd.args([
         "-i", page, "-map", "0:a:0", "-ac", "2", "-ar", "44100", "-f", "s16le", "pipe:1",
@@ -161,16 +162,7 @@ async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
             return None;
         }
     };
-    // Keep draining even after an error, just as on the ordinary playback path.
-    let errors = tokio::spawn(async move {
-        let mut message = String::new();
-        while let Some(line) = lines.next_line().await? {
-            if message.is_empty() && failed(&line) {
-                message = sanitize(&line);
-            }
-        }
-        Ok(message)
-    });
+    let errors = tokio::spawn(crate::media::decoder_errors(lines, failed));
     let pcm = Prepared::from_probe(child, errors, seconds).await?;
     let info = json!({"url":page,"webpage_url":page,
         "duration":seconds,"vcodec":"none","acodec":format});

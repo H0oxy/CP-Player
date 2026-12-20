@@ -772,6 +772,12 @@ async fn import(server: &Server, d: &Value, pid: &str) -> Json<Value> {
         };
         return response(e.enqueue_manual(meta));
     }
+    if queue
+        && d.get("search_id").is_none()
+        && let Some(result) = crate::engine::queue_video(&app.inner, source).await
+    {
+        return response(result);
+    }
     if !queue && app.inner.lock().lib.get(pid).is_none() {
         return error("Плейлист не найден");
     }

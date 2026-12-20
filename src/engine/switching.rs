@@ -557,6 +557,62 @@ async fn finished_download_replaces_a_stalled_open() {
 }
 
 #[tokio::test]
+#[ignore = "Requires FFmpeg and loopback HTTP"]
+async fn stalled_youtube_order_starts_its_own_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/stall.wav", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let opens = requests.clone();
+    let router = Router::new().route(
+        "/stall.wav",
+        get(move |headers: axum::http::HeaderMap| {
+            let first = opens.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    sleep(Duration::from_secs(4)).await;
+                }
+                full(headers).await
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let page = "https://www.youtube.com/watch?v=abcdefghijk";
+    let (generation, id) = {
+        let mut e = app.inner.lock();
+        e.s["music_sites"] = json!(["youtube.com"]);
+        e.s["normalize"] = json!(false);
+        e.s["orders_first"] = json!(true);
+        let pid = e.lib.active.clone();
+        e.lib.add(&pid, vec![track(1)]);
+        e.take_next();
+        let mut item = regression::local(&mut e, Origin::Order("new".into()), page.into());
+        let ready = Arc::get_mut(&mut item.ready).unwrap().get_mut().unwrap();
+        let resolved = Arc::get_mut(ready.as_mut().unwrap()).unwrap();
+        resolved.audio.url = url;
+        resolved.site = "youtube.com".into();
+        let id = item.id;
+        e.orders.push_back(item);
+        (e.generation, id)
+    };
+    let start = Instant::now();
+    timeout(
+        Duration::from_secs(6),
+        prepare_head(&app.inner, generation, id),
+    )
+    .await
+    .unwrap();
+    server.abort();
+    let e = app.inner.lock();
+    println!("cold order to prepared audio {:?}", start.elapsed());
+    assert!(e.prepared.is_some());
+    assert_eq!(e.current.as_ref().unwrap().id, id);
+    assert!(e.cache.file(&url_key(page)).is_some());
+    assert!(replies.try_recv().is_err() && e.log.is_empty());
+}
+
+#[tokio::test]
 #[ignore = "Requires FFmpeg and muted Windows output"]
 async fn pending_priority_order_survives_fast_next_and_returns_to_playlist() {
     let dir = tempfile::tempdir().unwrap();
@@ -754,4 +810,275 @@ async fn an_order_opening_at_the_end_of_a_song_keeps_its_connection() {
             "old track ending restarted the next one"
         );
     }
+}
+
+// Start with catalogue entries only. Exercise both the resolver and the
+// independent, duration-checked file download for all five lookahead slots.
+#[tokio::test]
+#[ignore = "Real FFmpeg and delayed loopback transfers"]
+async fn five_cold_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let peak = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
+    let high = peak.clone();
+    let routes = Router::new().route(
+        "/{name}",
+        get(move |headers: axum::http::HeaderMap| {
+            let (active, high) = (active.clone(), high.clone());
+            async move {
+                match headers.get("range") {
+                    None => sleep(Duration::from_millis(160)).await,
+                    Some(r) if r == "bytes=0-" => {
+                        high.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        sleep(Duration::from_millis(450)).await;
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+                full(headers).await
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let urls: Vec<_> = (0..5).map(|i| format!("{base}/{i}.wav")).collect();
+    let start = Instant::now();
+    let cache = {
+        let mut e = app.inner.lock();
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        e.s["normalize"] = json!(false);
+        e.s["prefetch_count"] = json!(5);
+        let pid = e.lib.active.clone();
+        let tracks = urls
+            .iter()
+            .map(|u| json!({"title":u,"url":u,"duration":3}))
+            .collect();
+        e.lib.add(&pid, tracks);
+        e.prefetch_next();
+        e.cache.clone()
+    };
+    timeout(Duration::from_secs(10), async {
+        for url in &urls {
+            cache.wait_for_file(&url_key(url)).await;
+        }
+    })
+    .await
+    .unwrap();
+    server.abort();
+    let peak = peak.load(Ordering::SeqCst);
+    println!(
+        "prefetch-five ready={} ms concurrent={peak}",
+        start.elapsed().as_millis()
+    );
+    assert!(peak >= 4, "expected overlapping transfers, got {peak}");
+}
+
+// Both a premature EOF and a connection that stops sending bytes must
+// let an independent copy take over while the initial audio is queued.
+#[tokio::test]
+#[ignore = "Requires FFmpeg, loopback and muted Windows audio"]
+async fn backup_before_buffer_runs_out() {
+    check_backup(false).await;
+    check_backup(true).await;
+}
+
+async fn check_backup(stall: bool) {
+    use futures_util::{StreamExt, stream};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/repair.wav", listener.local_addr().unwrap());
+    let routes = Router::new().route(
+        "/repair.wav",
+        get(move |headers: axum::http::HeaderMap| async move {
+            if headers.contains_key("range") {
+                sleep(Duration::from_millis(75)).await;
+                full(headers).await
+            } else if stall {
+                let mut head = wav(44100 * 3);
+                head.truncate(44 + 44100 * 5);
+                let body =
+                    stream::once(async { Ok::<_, std::io::Error>(head) }).chain(stream::pending());
+                axum::response::Response::builder()
+                    .header("Content-Type", "audio/wav")
+                    .body(axum::body::Body::from_stream(body))
+                    .unwrap()
+            } else {
+                wav_response(headers, &wav(44100 * 5 / 4))
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let (generation, first) = {
+        let mut e = app.inner.lock();
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        e.s["volume_self"] = json!(0.);
+        e.s["volume_stream"] = json!(0.);
+        let item = regression::local(&mut e, Origin::Order("resume".into()), url);
+        e.select_entry(item, 0.);
+        (e.generation, e.playback.clone())
+    };
+    timeout(Duration::from_secs(8), play_current(&app.inner, generation))
+        .await
+        .unwrap();
+    server.abort();
+    let e = app.inner.lock();
+    println!(
+        "stall={stall} sessions={} playback={:.6} s, inserted silence={} frames",
+        e.session,
+        first.played(),
+        first.inserted_silence()
+    );
+    assert_eq!(replies.try_recv().unwrap(), ("resume".into(), true));
+    assert!(replies.try_recv().is_err());
+    assert_eq!(e.log.len(), 1);
+    assert_eq!(e.session, 1);
+    assert_eq!(first.inserted_silence(), 0);
+    assert!((first.played() - 3.).abs() <= 0.001);
+    assert!(!e.snapshot()["notices"].to_string().contains("прервался"));
+}
+
+#[tokio::test]
+#[ignore = "Requires FFmpeg and loopback HTTP"]
+async fn cache_recovers_a_transient_download_without_retrying_permanent_errors() {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let failed = Arc::new(AtomicUsize::new(0));
+    let refused = Arc::new(AtomicUsize::new(0));
+    let short = Arc::new(AtomicUsize::new(0));
+    let (a, b, c) = (failed.clone(), refused.clone(), short.clone());
+    let routes = Router::new()
+        .route(
+            "/retry.wav",
+            get(move |headers| {
+                let first = a.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if first {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        full(headers).await
+                    }
+                }
+            }),
+        )
+        .route(
+            "/short.wav",
+            get(move |headers| {
+                let first = c.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if first {
+                        wav_response(headers, &wav(44100 * 5 / 4))
+                    } else {
+                        full(headers).await
+                    }
+                }
+            }),
+        )
+        .route(
+            "/blocked.wav",
+            get(move || {
+                b.fetch_add(1, Ordering::SeqCst);
+                async { StatusCode::FORBIDDEN }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let cache = app.inner.lock().cache.clone();
+    for file in ["retry", "blocked", "short"] {
+        let url = format!("{base}/{file}.wav");
+        let song = regression::local(&mut app.inner.lock(), Origin::Manual, url);
+        cache.fetch(song.key(), song.track().unwrap().clone(), 3., false);
+    }
+    for file in ["retry", "short"] {
+        let copy = timeout(
+            Duration::from_secs(6),
+            cache.wait_for_file(&url_key(&format!("{base}/{file}.wav"))),
+        )
+        .await
+        .unwrap();
+        assert!((copy.seconds - 3.).abs() < 0.01);
+    }
+    assert!(short.load(Ordering::SeqCst) >= 2);
+    assert!(failed.load(Ordering::SeqCst) >= 2);
+    assert_eq!(refused.load(Ordering::SeqCst), 1);
+    assert!(
+        cache
+            .file(&url_key(&format!("{base}/blocked.wav")))
+            .is_none()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "Requires FFmpeg and loopback HTTP"]
+async fn temporary_outage_does_not_consume_a_pending_priority_order() {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/order.wav", listener.local_addr().unwrap());
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let routes = Router::new().route(
+        "/order.wav",
+        get(move |headers| {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n < 3 {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    full(headers).await
+                }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let (generation, id) = {
+        let mut e = app.inner.lock();
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        e.s["orders_first"] = json!(true);
+        let pid = e.lib.active.clone();
+        e.lib.add(&pid, vec![track(1)]);
+        e.take_next();
+        let mut order = regression::local(&mut e, Origin::Order("resume".into()), url);
+        let ready = Arc::get_mut(&mut order.ready).unwrap().get_mut().unwrap();
+        Arc::get_mut(ready.as_mut().unwrap()).unwrap().meta["direct_format"] = json!("wav");
+        let id = order.id;
+        e.orders.push_back(order);
+        (e.generation, id)
+    };
+    let pending = prepare_head(&app.inner, generation, id);
+    tokio::pin!(pending);
+    let restored = async {
+        while app.inner.lock().notices.is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        let e = app.inner.lock();
+        let item = &e.orders[0];
+        e.cache
+            .fetch(item.key(), item.track().unwrap().clone(), 3., false);
+    };
+    tokio::select! {
+        _ = &mut pending => panic!("a temporary error consumed the order"),
+        result = timeout(Duration::from_secs(10), restored) => result.unwrap(),
+    }
+    // A verified copy is ready before the 2 s network retry. Use it now.
+    timeout(Duration::from_secs(1), &mut pending).await.unwrap();
+    server.abort();
+    let e = app.inner.lock();
+    assert!(e.prepared.is_some());
+    assert!(
+        e.cache
+            .file(&e.current.as_ref().unwrap().audio_key())
+            .is_some()
+    );
+    assert!(attempts.load(Ordering::SeqCst) >= 4);
+    assert_eq!(e.current.as_ref().unwrap().id, id);
+    assert!(replies.try_recv().is_err() && e.log.is_empty());
+    assert_eq!(e.notices.len(), 1);
 }

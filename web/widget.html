@@ -29,13 +29,13 @@
 
   /* Рассеянный свет под обложкой и волной. Внешний край остаётся мягким. */
   .light{position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0}
-  #halo::before,#halo::after{content:"";position:absolute;inset:-4px 52% -5px -5px;
-    background:radial-gradient(ellipse at 29% 56%,rgba(var(--flare),.85) 12%,transparent 73%);
+  #halo::before,#halo::after{content:"";position:absolute;inset:-7px 52% -7px -8px;
+    background:radial-gradient(ellipse at 28% 52%,rgb(var(--flare)) 14%,transparent 79%);
     filter:blur(6px);opacity:var(--left,0);transform:translateX(var(--lx,0))}
-  #halo::after{inset:-5px -5px -4px 52%;opacity:var(--right,0);
+  #halo::after{inset:-7px -8px -7px 52%;opacity:var(--right,0);
     transform:translateX(var(--rx,0)) scaleX(-1)}
   #bass-light{background:radial-gradient(ellipse 42% 130% at 12% 66%,rgb(var(--flare)),transparent 80%)}
-  #melody-light{background:radial-gradient(ellipse 39% 124% at 87% 35%,rgba(var(--flare),.78),transparent 82%)}
+  #melody-light{background:radial-gradient(ellipse 39% 124% at 87% 35%,rgb(var(--flare)),transparent 82%)}
   #island[data-state="clip"] .light{top:64%}
   #island:not(.music-glow) .light{display:none}
 
@@ -133,7 +133,8 @@
   /* Меняем высоту, сохраняя круглые концы даже на самых коротких ударах. */
   .bars{display:flex;align-items:center;gap:2px;height:32px;flex:none;contain:layout paint}
   .bars i{flex:none;width:4px;height:4px;min-height:4px;border-radius:20px;background-color:var(--tint);
-    background-image:linear-gradient(var(--wave-top,#f0cbff),transparent 85%);
+    --highlight:rgb(255 255 255 / var(--shine,0));
+    background-image:linear-gradient(var(--highlight),var(--highlight)),linear-gradient(var(--wave-top,#f0cbff),transparent 85%);
     background-size:100% 32px;background-position:center;
     transition:height 115ms ease-out}
   .live:not(.still) .bars i{transition:height 17ms linear}
