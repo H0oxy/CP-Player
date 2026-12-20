@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[0.8.10 dock gallery and settings](bugs-0.8.10.md)
+
 [0.8.9 playback and visualizer](bugs-0.8.9.md)
 
 [0.8.8 track changes and visualizer](bugs-0.8.8.md)

@@ -1,4 +1,4 @@
-// Both the dock preview and the browser source mount only the selected design.
+// The viewer and dock preview mount one design each. Gallery samples are created on first use.
 // All template strings are static. Titles and requester names enter via textContent.
 const WidgetThemes = (() => {
   const names = ["vinyl", "poster", "orbit", "spectrum", "cassette"];

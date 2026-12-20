@@ -1085,6 +1085,7 @@ test("autosave serializes changed fields, flushes typing and keeps failed edits"
   await run("flushEdits()");
   assert.equal(posts.length,3);
   assert.equal(proxy["aria-invalid"],"true");
+  assert.match(get("error-music_proxy").textContent,/http/);
   data["/api/settings"]={ok:false,error:"Диск заполнен"};
   proxy.value="http://localhost:9000";proxy.oninput();
   await run("flushEdits()");
@@ -1099,6 +1100,7 @@ test("autosave serializes changed fields, flushes typing and keeps failed edits"
   proxy.value="";proxy.oninput();
   await run("flushEdits()");
   assert.equal(proxy["aria-invalid"],undefined);
+  assert.equal(get("error-music_proxy").textContent,"");
   assert.deepEqual(posts.at(-1),{instance:5,music_proxy:""});
   likes.value="44";likes.oninput();
   await run("applyState({...S,instance:6})");
@@ -1369,4 +1371,68 @@ test("loud peaks brighten the accented bar and decay before the next beat",async
   assert.ok(hit[i+4].h<rest.h+(top.h-rest.h)*.5);
   draw([],t+=17);
   assert.ok(bars.every(group=>group.every(bar=>bar.style.getPropertyValue("--shine")==="")));
+});
+
+test("the dock gallery previews the same six designs without saving on hover or changing mode", async () => {
+  const state = {instance:17,rev:0,queue:[],notices:[],widget:"off",widget_theme:"island"};
+  const data = {"/api/state":state,"/api/settings":{ok:true}};
+  const mounted = [];
+  const WidgetThemes = {mount(host) {
+    return {select(name){if (host.id!=="theme-preview") mounted.push(name);}, render(){}, progress(){}, art(){}, sound(){}};
+  }};
+  const {get,posts,run,tick} = await page("panel",data,{WidgetThemes});
+  const select = get("s-widget-theme"), gallery = get("widget-gallery");
+  const source = readFileSync(join(__dirname,"../web/panel.html"),"utf8");
+  const options = source.split('id="s-widget-theme">')[1].split("</select>")[0];
+  select.options = Array.from(options.matchAll(/<option value="(\w+)">([^<]+)<\/option>/g),
+    ([,value,textContent])=>({value,textContent}));
+  get("designs").onclick();
+  assert.equal(gallery.children.length,6);
+  assert.deepEqual(mounted,["vinyl","poster","orbit","spectrum","cassette"]);
+  const orbit=gallery.children[3];
+  assert.equal(orbit["aria-label"],"Орбита");
+  assert.equal(gallery.firstChild["aria-pressed"],"true");
+  orbit.onpointermove({pointerType:"mouse",clientX:0,clientY:10});
+  assert.ok(parseFloat(orbit.style["--rx"])<0 && parseFloat(orbit.style["--ry"])<0);
+  orbit.onpointermove({pointerType:"mouse",clientX:99,clientY:1});
+  assert.ok(parseFloat(orbit.style["--rx"])>0 && parseFloat(orbit.style["--ry"])>0);
+  orbit.onpointerleave();
+  orbit.onpointermove({pointerType:"touch",clientX:50,clientY:3});
+  assert.ok(!orbit.classList.contains("inspecting"));
+  get("designs").onclick();
+  assert.deepEqual(posts,[]);
+  get("designs").onclick();
+  await orbit.onclick();
+  assert.deepEqual(posts,[{instance:17,widget_theme:"orbit"}]);
+  assert.ok(gallery.classList.contains("hidden"));
+  assert.equal(select.value,"orbit");
+  state.widget_theme="orbit";
+  await tick();
+  get("s-designs").onclick();
+  assert.equal(gallery.parentElement,get("set-pages"));
+  assert.equal(orbit["aria-pressed"],"true");
+  await orbit.onclick();
+  assert.equal(posts.length,1);
+  assert.equal(mounted.length,5);
+  get("designs").onclick();
+  data["/api/state"]={...state,instance:18};
+  await tick();
+  assert.ok(gallery.classList.contains("hidden"));
+  assert.equal(run("galleryButton"),null);
+});
+
+test("a failed design change keeps the active choice and retries only the theme", async () => {
+  const state = {instance:11,rev:0,queue:[],notices:[],widget:"clip",widget_theme:"vinyl"};
+  const data = {"/api/state":state,"/api/settings":{ok:false,error:"Диск заполнен"}};
+  const {get,posts,run} = await page("panel",data);
+  get("s-widget-theme").options=[{value:"island",textContent:"Островок"}];
+  get("designs").onclick();
+  await get("widget-gallery").firstChild.onclick();
+  assert.equal(get("s-widget-theme").value,"vinyl");
+  assert.equal(get("s-status").textContent,"Диск заполнен");
+  data["/api/settings"]={ok:true};
+  await get("s-status-retry").onclick();
+  assert.equal(get("s-widget-theme").value,"island");
+  assert.equal(run("edits.size"),0);
+  assert.deepEqual(posts,Array(2).fill({instance:11,widget_theme:"island"}));
 });

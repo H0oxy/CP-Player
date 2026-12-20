@@ -178,7 +178,7 @@ textarea{resize:vertical;min-height:84px}
 .bl .k svg.i{width:14px;height:14px}
 
 /* --- настройки --- */
-#s-fields{display:flex;flex-direction:column;gap:10px;min-width:0;margin:0;padding:0;border:0}
+#s-fields{min-width:0;margin:0;padding:0;border:0}
 #s-load-error{align-items:center;justify-content:space-between}
 .form{display:flex;flex-direction:column;gap:12px}
 .lbl{display:block;font-size:12px;font-weight:600;color:var(--dim);margin-bottom:5px}
@@ -283,7 +283,7 @@ button:is(.tile,.plist,.brand):disabled{opacity:1}
 .placeholder svg{width:43%;height:43%}.plist img,.plist .placeholder{object-fit:cover;width:33px;height:33px;flex:none;border-radius:7px}
 #pl-src{margin:0 0 12px;color:var(--dim)}
 .card{background:#ffffff0b;padding:18px;border-radius:17px;margin-bottom:15px;min-width:0}
-#s-fields{gap:0}.rowh,.h{display:flex;align-items:center;gap:10px;justify-content:space-between;font:600 18px var(--display)}
+.rowh,.h{display:flex;align-items:center;gap:10px;justify-content:space-between;font:600 18px var(--display)}
 .rowh button{font:500 14px var(--ui)}
 .check{align-items:center;justify-content:space-between;font-size:14px;font-weight:510;gap:14px}
 .check input{order:1}
@@ -331,6 +331,127 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 @media(max-width:400px){.list.tw .item{flex-wrap:wrap}.list.tw .acts{margin-left:auto}.grid3{grid-template-columns:repeat(auto-fit,minmax(80px,1fr))}}
 @media(max-width:319px){.song .icon{width:23px}.hush{font-size:12px}.sliderbox label{font-size:11px}}
 #theme-preview{position:absolute;inset:0}
+.studio-tools{gap:2px;margin-right:-6px}
+.studio-tools svg{width:20px;height:20px}
+:is(#designs,#s-designs)[aria-expanded=true]{background:#c4abff22;color:var(--lilac)}
+.design-pages{position:relative;container-type:inline-size;scroll-margin-block:58px 25px;overflow:clip;overflow-clip-margin:22px}
+#set-pages{scroll-margin-bottom:95px}
+.design-pages .exiting{position:absolute;inset:0 0 auto;pointer-events:none}
+@media(min-width:681px){#set-pages{scroll-margin-bottom:115px}}
+#widget-gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;isolation:isolate}
+.design{position:relative;display:block;border-radius:16px;--anchor:12%;--lift:1.38;--pivot:50%;
+  height:calc(clamp(78px,27cqw,136px) + 35px)}
+.design:nth-child(even){--anchor:88%}
+.design:nth-child(-n+2){--pivot:34%}
+.design:nth-last-child(-n+2){--pivot:82%}
+/* Рисуем вдвое крупнее, чтобы наклон не размывал обложку и мелкий текст. */
+.design-face{pointer-events:none;display:block;position:absolute;overflow:hidden;border-radius:inherit;
+  zoom:2;width:200%;height:200%;left:calc(-1 * var(--anchor));top:calc(-1 * var(--pivot));transform:scale(.5);
+  background:linear-gradient(155deg,var(--wash),#1d1b27 95%);isolation:isolate;
+  transform-origin:var(--anchor) var(--pivot);transition:transform .32s cubic-bezier(.2,.8,.25,1),box-shadow .3s}
+.design-face::before,.design-face::after{content:"";position:absolute;pointer-events:none}
+.design-face::before{inset:-35%;z-index:-1;background:var(--cover,none) center/cover;filter:blur(19px) saturate(1.3);opacity:.4}
+.design-face::after{inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #ffffff20}
+.design[data-design=island]{--wash:#766296}
+.design[data-design=vinyl]{--wash:#a35b50}
+.design[data-design=poster]{--wash:#a96288}
+.design[data-design=orbit]{--wash:#45589b}
+.design[data-design=spectrum]{--wash:#377886}
+.design[data-design=cassette]{--wash:#a88150}
+.design-art{display:grid;place-items:center;position:relative;container-type:inline-size;
+  height:calc(100% - 35px);margin:3px 4px 0}
+.design-art>span:not([data-preview]){width:100%;display:grid;place-items:center}
+.design-art [data-preview]{position:absolute;inset:0}
+.design.inspecting .design-face{pointer-events:auto}
+.design.inspecting .design-art{pointer-events:none}
+.design-label{display:flex;align-items:center;justify-content:space-between;padding:6px 11px 9px;
+  font-size:13px;font-weight:600;letter-spacing:-.02em;color:white;background:linear-gradient(transparent,#0908107a)}
+.design-label svg{width:17px;height:17px;border-radius:50%;background:var(--lilac);stroke:#1d132b;stroke-width:3;padding:2px;visibility:hidden}
+.design[aria-pressed=true] .design-label svg{visibility:visible}
+.design[aria-pressed=true] .design-face::after{box-shadow:inset 0 0 0 2px var(--lilac)}
+.design:is(.inspecting,:focus-visible){z-index:2}
+.design:is(.inspecting,:focus-visible) .design-face{box-shadow:0 10px 24px #0009,0 0 0 1px #ffffff42}
+.design.inspecting .design-face::after{background:radial-gradient(circle at var(--x,50%) var(--y,50%),#ffffff20,transparent 58%)}
+@media(prefers-reduced-motion:no-preference){
+ .design:is(.inspecting,:focus-visible) .design-face{
+   transform:perspective(620px) scale(calc(.5 * var(--lift))) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg))}
+ .design.inspecting .design-face{transition-duration:.2s,.28s}
+}
+@container (min-width:510px){
+ #widget-gallery{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .design:nth-child(3n+1){--anchor:12%}.design:nth-child(3n+2){--anchor:50%}.design:nth-child(3n){--anchor:88%}
+ .design{height:calc(clamp(96px,18cqw,142px) + 35px)}
+ .design:nth-child(3){--pivot:34%}.design:nth-child(4){--pivot:82%}
+}
+@container (max-width:270px){
+ #widget-gallery{gap:7px}.design-label{padding:5px 8px 8px;font-size:12px}
+ .design{--lift:1.49;border-radius:13px}
+}
+.design-island{background:#040405;width:94%;padding:3.6cqw 4cqw 3.6cqw 3.6cqw;border-radius:9cqw;
+  display:grid;grid-template-columns:14cqw minmax(0,1fr) auto;align-items:center;gap:2.6cqw;color:white;
+  text-align:left;font-size:3.9cqw;box-shadow:0 2px 6px #0004}
+.design-island img{width:14cqw;height:14cqw;border-radius:3cqw}
+.design-island small{color:#ccc;font-size:3cqw;margin-top:.7cqw}
+.design-island .wave{height:6cqw;gap:.45cqw}
+.design-island .wave i{width:.8cqw;min-height:.8cqw}
+.design-clock{grid-column:1/-1;display:flex;align-items:center;gap:2cqw;font-size:2.5cqw;color:#ceced2}
+.design-clock i{flex:1;height:1cqw;border-radius:2cqw;background:linear-gradient(90deg,white var(--done),#ffffff45 var(--done))}
+#t-set{max-width:1080px;container-type:inline-size}
+#t-set .phead{gap:8px;margin-bottom:26px}
+.pref-save{display:flex;align-items:center;gap:7px;min-width:0;max-width:100%}
+.pref-save svg{width:16px;height:16px;color:var(--mute)}
+.pref-save:has(.error) svg{display:none}
+#s-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px;align-items:start}
+.pref-stack{display:grid;gap:26px;min-width:0}
+.pref-stack section{min-width:0;scroll-margin-top:16px}
+.pref-head button.tint{min-height:32px;flex-shrink:0}
+.pref-head{font-size:18px;letter-spacing:-.025em;display:flex;align-items:center;gap:10px;margin:0 3px 10px;min-height:32px}
+.pref-head>svg{width:28px;height:28px;border-radius:8px;padding:5px;color:white;background:linear-gradient(#ffffff25,transparent),var(--badge,#8860dc)}
+.pref-head button{margin-left:auto;font:550 14px var(--ui)}
+.pref-head .icon{margin-block:-3px}
+.pref-box{border-radius:17px;padding:0 16px;background:#1e1e23;min-width:0}
+.pref-box>*+*{border-top:1px solid var(--line)}
+.pref-box>*{padding-block:12px;min-width:0;font-size:14px}
+.pref-box .check,.pref-pick,.pref-number{min-height:50px;display:flex;align-items:center;justify-content:space-between;font-weight:510;gap:12px}
+.pref-pick select{width:auto;max-width:59%;padding:5px 0 5px 6px;border:0;border-radius:6px;cursor:pointer;background:transparent;
+  font-weight:450;text-align:right;text-overflow:ellipsis;color:var(--lilac)}
+.pref-pick select:hover{color:white}
+.pref-box .check small,.pref-box .hint,.pref-hint{font-weight:400;font-size:13px;color:#b1afbd;line-height:1.4;margin-top:4px}
+.pref-hint{margin:8px 8px 0}
+.pref-box .check input{width:42px;height:25px}
+.pref-box .check input:before{width:19px;height:19px}
+.pref-box .check input:checked:before{transform:translateX(17px)}
+.pref-box .lbl{font-size:14px;font-weight:510;color:var(--text);margin-bottom:8px}
+.pref-box input.inp,.pref-box textarea{font-size:14px;background:#11111585}
+.pref-box input.inp[type=number]{width:100px;padding:6px 8px;text-align:right;color:var(--lilac);border-radius:9px}
+.pref-box details>summary{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:24px;color:var(--lilac);font-weight:500}
+.pref-box summary svg{width:16px;height:16px;transition:rotate .2s}
+.pref-box details[open] summary svg{rotate:90deg}
+.pref-box details[open]>:not(summary){animation:open .22s}
+.pref-box .url{background:transparent;border:0;padding:0;margin-top:4px;border-radius:0}
+.pref-box .url button{background:#c4abff15;color:var(--lilac)}
+.pref-box .url button:hover{background:#c4abff2e}
+.pref-box .mono{font-size:13px;overflow-x:auto;scrollbar-width:thin;text-overflow:clip;color:#bdbbc8;user-select:all;min-width:0}
+.pref-box .note{font-size:13px;line-height:1.45;margin-top:10px;align-items:flex-start}
+.pref-box .field-error{display:block;border:0;padding:0 0 10px;color:var(--bad);font-size:13px;margin-top:5px}
+.pref-box .field-error:empty{display:none}
+
+#s-load-error{margin-bottom:14px}
+#s-fields:disabled{opacity:.52}
+#t-set :is(input,textarea,select,button,summary){scroll-margin-block:14px 176px}
+@container(max-width:720px){
+ #s-fields{grid-template-columns:minmax(0,1fr)}
+ .pref-stack{gap:22px}
+ #t-set .phead{margin-bottom:20px}
+}
+@container(max-width:340px){
+ .pref-box{padding-inline:12px}
+ .pref-head{font-size:17px;gap:8px}
+ .pref-head button{font-size:13px}
+ .pref-pick select{max-width:55%}
+ .pref-pick,.pref-box .check{gap:8px}
+}
+
 #wmode button{padding-inline:3px;min-width:0}
 @media(max-width:350px){#wmode button{font-size:12px;padding-inline:1px}}
 </style></head>
@@ -370,6 +491,8 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
   <symbol id="i-grip" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14"/></symbol>
+  <symbol id="i-island" viewBox="0 0 24 24"><rect x="1" y="5" width="22" height="14" rx="7"/><path d="M7 11v2m3-4v6m4-5v4m3-3v2"/></symbol>
+  <symbol id="i-designs" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3 6h5m5 0h8M3 18h10m5 0h3M13 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm5 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></symbol>
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3ZM17 10l5 5m-5 0 5-5"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
@@ -464,19 +587,27 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       </div>
     </section>
     <section class="studio">
-      <div class="barHead between"><h2>Виджет OBS</h2><button id="looks" class="icon discrete" title="Настройки виджета" aria-label="Настройки виджета"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg></button></div>
-      <button id="preview" class="preview" title="Параметры виджета">
-        <span id="theme-preview" data-preview hidden></span>
-        <span class="island" id="island"><img id="widget-art" alt=""><strong class="cut" id="widget-title"></strong><span class="wave" id="preview-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
-        <span class="hidden" id="widget-off">Виджет скрыт</span>
-      </button>
-      <div class="segment" id="wmode">
-        <button data-mode="cover">Обложка</button><button data-mode="mini">Мини</button>
-        <button data-mode="clip">Клип</button><button data-mode="off">Скрыт</button>
+      <div class="barHead between"><h2>Виджет OBS</h2><div class="studio-tools flex">
+        <button id="designs" class="icon discrete" aria-controls="widget-gallery" aria-expanded="false" title="Выбрать дизайн виджета" aria-label="Выбрать дизайн виджета"><svg aria-hidden="true"><use href="#i-designs"/></svg></button>
+        <button id="looks" class="icon discrete" title="Настройки виджета" aria-label="Настройки виджета"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg></button>
+      </div></div>
+      <div id="studio-pages" class="design-pages">
+        <div id="studio-controls">
+          <button id="preview" class="preview" title="Параметры виджета">
+            <span id="theme-preview" data-preview hidden></span>
+            <span class="island" id="island"><img id="widget-art" alt=""><strong class="cut" id="widget-title"></strong><span class="wave" id="preview-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+            <span class="hidden" id="widget-off">Виджет скрыт</span>
+          </button>
+          <div class="segment" id="wmode">
+            <button data-mode="cover">Обложка</button><button data-mode="mini">Мини</button>
+            <button data-mode="clip">Клип</button><button data-mode="off">Скрыт</button>
+          </div>
+          <label class="flex expand" for="w-expand"><span>Раскрывать на</span>
+            <input type="range" id="w-expand" min="0" max="60" step="1"><span id="w-expand-val"></span>
+          </label>
+        </div>
+        <div id="widget-gallery" class="hidden" role="group" aria-label="Оформление виджета"></div>
       </div>
-      <label class="flex expand" for="w-expand"><span>Раскрывать на</span>
-        <input type="range" id="w-expand" min="0" max="60" step="1"><span id="w-expand-val"></span>
-      </label>
     </section>
   </div>
 </section>
@@ -595,75 +726,97 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 </section>
 
 <!-- ============ Настройки ============ -->
-<section id="t-set" class="hidden canvas page"><div class="phead"><h1>Настройки</h1><span class="save-note" id="s-status" role="status">Автосохранение</span><button type="button" class="tint hidden" id="s-status-retry">Повторить</button></div>
+<section id="t-set" class="hidden canvas page">
+  <div class="phead"><h1>Настройки</h1>
+    <div class="pref-save"><svg aria-hidden="true"><use href="#i-check"/></svg><span class="save-note" id="s-status" role="status">Автосохранение</span><button type="button" class="tint hidden" id="s-status-retry">Повторить</button></div>
+  </div>
   <div class="note hidden" id="s-load-error" role="alert">
     <span>Не удалось загрузить настройки.</span>
     <button class="pbtn" id="s-retry">Повторить</button>
   </div>
   <fieldset id="s-fields" disabled>
-  <div class="card form">
-    <div class="rowh"><b>Звук</b></div>
-    <div><span class="lbl">Себе — наушники</span><select id="s-dev-self"></select></div>
-    <div><span class="lbl">На стрим — устройство, которое захватывает OBS</span><select id="s-dev-stream"></select><div class="hint">Смена устройства вступит в силу со следующего трека.</div></div>
-    <label class="check"><input type="checkbox" id="s-norm"><span>Одинаковая громкость треков
-      <small>Применяется со следующего трека. Плеер выравнивает громкость уже при первом прослушивании.
-        Для заранее измеренных треков он применяет точную поправку. Громкость «Себе» и «На стрим» регулируется отдельно.</small></span></label>
-    <label><span class="lbl">Подготовить заранее</span><select id="s-prefetch">
-      <option value="3">3 трека</option><option value="4">4 трека</option><option value="5" selected>5 треков</option>
-    </select></label>
-    <div class="note"><svg class="i"><use href="#i-warn"/></svg><div>«Звук рабочего стола» в OBS захватывает
-      устройство по умолчанию. Если «себе» — оно же, музыка попадёт в эфир дважды. Выключите его в OBS
-      или выберите для «себе» другое устройство.</div></div>
-    <details><summary>Как вывести музыку отдельной дорожкой</summary><ol>
-      <li>Поставьте VB-Cable (бесплатно, vb-audio.com/Cable) и перезапустите Плеер.</li>
-      <li>«На стрим» — <b>CABLE Input</b>.</li>
-      <li>В OBS: источник «Захват входного аудиопотока» → устройство <b>CABLE Output</b>.</li>
-      <li>Нельзя музыку в запись — «Расширенные свойства аудио» → снимите у источника дорожку записи.</li>
-    </ol></details>
-  </div>
-  <div class="card form">
-    <div class="rowh" id="look-heading"><b>Виджет OBS</b></div>
-    <label><span class="lbl">Оформление</span><select id="s-widget-theme">
-      <option value="island">Островок</option><option value="vinyl">Винил</option>
-      <option value="poster">Постер</option><option value="orbit">Орбита</option>
-      <option value="spectrum">Спектр</option><option value="cassette">Кассета</option>
-    </select></label>
-    <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Анимации обложек и переходов</span></label>
-    <label class="check"><input type="checkbox" id="s-music-glow"><span>Свечение виджета в такт музыке
-      <small>Мягкий свет в цвет обложки. Слева и справа он плавно следует за громкостью своего канала.</small></span></label>
-  </div>
-  <div class="card form">
-    <div class="rowh between"><b>Заказы зрителей</b><button class="tint" data-goto="ban">Стоп-лист</button></div>
-    <label class="check"><input type="checkbox" id="s-first"><span>Заказ играет сразу
-      <small>Трек плейлиста прерывается и сыграет после заказов. Заказы зрителей друг друга не прерывают.</small></span></label>
-    <div class="grid3">
-      <div><span class="lbl">Просмотров от</span><input class="inp" type="number" min="0" id="s-views"></div>
-      <div><span class="lbl">Лайков от</span><input class="inp" type="number" min="0" id="s-likes"></div>
-      <div><span class="lbl">Длина до, мин</span><input class="inp" type="number" min="0" max="600" id="s-max"></div>
+    <div class="pref-stack">
+      <section>
+        <h2 class="pref-head" style="--badge:#da435d"><svg aria-hidden="true"><use href="#i-phones"/></svg>Звук</h2>
+        <div class="pref-box">
+          <label class="pref-pick">Себе<select id="s-dev-self"></select></label>
+          <label class="pref-pick">На стрим<select id="s-dev-stream"></select></label>
+          <label class="check"><input type="checkbox" id="s-norm"><span>Одинаковая громкость треков
+            <small>Сглаживает разницу между тихими и громкими песнями.</small></span></label>
+          <label class="pref-pick">Подготовить заранее<select id="s-prefetch">
+            <option value="3">3 трека</option><option value="4">4 трека</option><option value="5" selected>5 треков</option>
+          </select></label>
+          <details><summary>Отдельная дорожка в OBS<svg><use href="#i-right"/></svg></summary><ol>
+            <li>Установите VB-Cable с vb-audio.com/Cable и перезапустите плеер.</li>
+            <li>В строке «На стрим» выберите <b>CABLE Input</b>.</li>
+            <li>В OBS добавьте «Захват входного аудиопотока» и выберите <b>CABLE Output</b>.</li>
+            <li>Чтобы исключить музыку из записи, откройте «Расширенные свойства аудио» и снимите у источника флажок дорожки записи.</li>
+          </ol>
+          <div class="note"><svg><use href="#i-warn"/></svg>Если «Звук рабочего стола» захватывает ваши наушники, музыка попадёт в эфир дважды. Отключите этот захват или выберите другое устройство для себя.</div></details>
+        </div>
+        <p class="pref-hint">Смена устройств и выравнивание громкости действуют со следующего трека.</p>
+      </section>
+      <section id="look-heading">
+        <h2 class="pref-head"><svg aria-hidden="true"><use href="#i-island"/></svg>Виджет OBS<button id="s-designs" class="icon discrete" aria-controls="widget-gallery" aria-expanded="false" title="Выбрать дизайн виджета" aria-label="Выбрать дизайн виджета"><svg aria-hidden="true"><use href="#i-designs"/></svg></button></h2>
+        <div id="set-pages" class="design-pages">
+          <div class="pref-box" id="set-controls">
+            <label class="pref-pick">Оформление<select id="s-widget-theme">
+              <option value="island">Островок</option><option value="vinyl">Винил</option>
+              <option value="poster">Постер</option><option value="orbit">Орбита</option>
+              <option value="spectrum">Спектр</option><option value="cassette">Кассета</option>
+            </select></label>
+            <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Анимации обложек и переходов</span></label>
+            <label class="check"><input type="checkbox" id="s-music-glow"><span>Свечение в такт музыке
+              <small>Цвет берётся с обложки. Каждая сторона реагирует на свой канал.</small></span></label>
+          </div>
+        </div>
+      </section>
+      <section>
+        <h2 class="pref-head" style="--badge:#268975"><svg aria-hidden="true"><use href="#i-link"/></svg>Ссылки для OBS</h2>
+        <div class="pref-box">
+          <div>Панель управления
+            <div class="hint">Добавьте как пользовательскую док-панель браузера.</div>
+            <div class="url"><span class="mono" id="u-panel"></span><button class="mini" data-copy="u-panel" title="Скопировать адрес панели" aria-label="Скопировать адрес панели"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
+          <div>Виджет для зрителей
+            <div class="hint">Источник «Браузер» · 500 × 440, для мини — 500 × 170.</div>
+            <div class="url"><span class="mono" id="u-widget"></span><button class="mini" data-copy="u-widget" title="Скопировать адрес виджета" aria-label="Скопировать адрес виджета"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
+          <details><summary>Крупный виджет · 2×<svg><use href="#i-right"/></svg></summary>
+            <p class="hint">Задайте размер 1000 × 880, для мини — 1000 × 340. Уменьшите виджет до нужного размера в сцене OBS.</p>
+            <div class="url"><span class="mono" id="u-widget-hd"></span><button class="mini" data-copy="u-widget-hd" title="Скопировать адрес виджета 2×" aria-label="Скопировать адрес виджета 2×"><svg class="i"><use href="#i-copy"/></svg></button></div>
+          </details>
+        </div>
+      </section>
     </div>
-    <div class="hint" style="margin-top:-4px">0 — без проверки. Треки плейлистов пороги не проверяют.</div>
-    <div><span class="lbl">Разрешённые сайты</span><textarea id="s-sites" placeholder="Один сайт в строке"></textarea>
-      <div class="hint">Поддомены тоже: youtube.com пускает music.youtube.com. Название песни ищется на YouTube.</div></div>
-    <div><span class="lbl">Прокси</span><input class="inp" id="s-proxy" placeholder="http://127.0.0.1:2080">
-      <div class="hint">Только http://. Нужен, если YouTube не играет (из России без VPN поток не приходит).</div></div>
-  </div>
-  <div class="card form">
-    <div class="rowh between"><b>Twitch</b><button class="tint" data-goto="tw">Награды</button></div>
-    <div><span class="lbl">Client ID приложения Twitch</span>
-      <div class="secret"><input class="inp" id="s-client-id" placeholder="Вставьте Client ID из dev.twitch.tv/console/apps" maxlength="100" type="password" autocomplete="off" spellcheck="false" aria-label="Client ID Twitch"><button type="button" class="icon" aria-label="Показать Client ID" title="Показать Client ID" aria-pressed="false" id="s-reveal"><svg class="i"><use href="#i-eye"/></svg></button></div>
-      <div class="hint">Нужен для входа в Twitch и создания наград. При смене Client ID потребуется заново войти на вкладке Twitch.</div></div>
-  </div>
-  <div class="card form">
-    <div class="rowh"><b>Ссылки для OBS</b></div>
-    <div><span class="lbl">Эта панель — «Док-панели» → «Пользовательские док-панели браузера»</span>
-      <div class="url"><span class="mono" id="u-panel"></span><button class="mini" data-copy="u-panel" title="Скопировать"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
-    <div><span class="lbl">Виджет OBS — 500×440 для всех тем и клипов, 500×170 для мини-режима</span>
-      <div class="url"><span class="mono" id="u-widget"></span><button class="mini" data-copy="u-widget" title="Скопировать"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
-    <details><summary>Крупный виджет · 2×</summary>
-      <p class="hint">Для чёткой картинки задайте ширину источника 1000 и высоту 880 (для мини — 340). Уменьшите виджет до нужного размера в сцене OBS.</p>
-      <div class="url"><span class="mono" id="u-widget-hd"></span><button class="mini" data-copy="u-widget-hd" title="Скопировать адрес 2×"><svg class="i"><use href="#i-copy"/></svg></button></div>
-    </details>
-  </div>
+    <div class="pref-stack">
+      <section>
+        <h2 class="pref-head" style="--badge:#327dda"><svg aria-hidden="true"><use href="#i-lists"/></svg>Заказы зрителей<button class="tint" data-goto="ban">Стоп-лист</button></h2>
+        <div class="pref-box">
+          <label class="check"><input type="checkbox" id="s-first"><span>Заказ играет сразу
+            <small>Плейлист продолжится после заказов. Заказы друг друга не прерывают.</small></span></label>
+          <label class="pref-number">Минимум просмотров<input class="inp" type="number" inputmode="numeric" min="0" id="s-views" aria-describedby="error-music_min_views"></label><span class="field-error" id="error-music_min_views"></span>
+          <label class="pref-number">Минимум лайков<input class="inp" type="number" inputmode="numeric" min="0" id="s-likes" aria-describedby="error-music_min_likes"></label><span class="field-error" id="error-music_min_likes"></span>
+          <label class="pref-number">Длина трека до, мин<input class="inp" type="number" inputmode="numeric" min="0" max="600" id="s-max" aria-describedby="error-music_max_minutes"></label><span class="field-error" id="error-music_max_minutes"></span>
+        </div>
+        <p class="pref-hint">0 отключает ограничение. Ограничения действуют только на заказы.</p>
+      </section>
+      <section>
+        <h2 class="pref-head" style="--badge:#8b42de"><svg aria-hidden="true"><use href="#i-twitch"/></svg>Twitch<button class="tint" data-goto="tw">Награды</button></h2>
+        <div class="pref-box"><div>
+          <label class="lbl" for="s-client-id">Client ID приложения Twitch</label>
+          <div class="secret"><input class="inp" id="s-client-id" placeholder="Вставьте Client ID" maxlength="100" type="password" autocomplete="off" spellcheck="false" aria-label="Client ID Twitch"><button type="button" class="icon" aria-label="Показать Client ID" title="Показать Client ID" aria-pressed="false" id="s-reveal"><svg class="i"><use href="#i-eye"/></svg></button></div>
+          <p class="hint">Нужен для входа и создания наград. После смены ID войдите в Twitch заново.</p>
+        </div></div>
+      </section>
+      <section>
+        <h2 class="pref-head" style="--badge:#576376"><svg aria-hidden="true"><use href="#i-cloud"/></svg>Источники музыки</h2>
+        <div class="pref-box">
+          <div><label class="lbl" for="s-sites">Разрешённые сайты</label><textarea id="s-sites" aria-describedby="error-music_sites" placeholder="Один сайт в строке" spellcheck="false"></textarea>
+            <span class="field-error" id="error-music_sites"></span><p class="hint">Поддомены разрешены автоматически. Поиск по названию работает через YouTube.</p></div>
+          <div><label class="lbl" for="s-proxy">Прокси</label><input class="inp" id="s-proxy" aria-describedby="error-music_proxy" placeholder="http://127.0.0.1:2080" inputmode="url" spellcheck="false">
+            <span class="field-error" id="error-music_proxy"></span><p class="hint">Только HTTP. Для прямого подключения оставьте поле пустым.</p></div>
+        </div>
+      </section>
+    </div>
   </fieldset>
 
 </section>
@@ -801,7 +954,11 @@ function go(name, open = false) {
   if (sorting) cancelSort();
   if (menu.open) menu.close();
   const changed = tab !== name;
-  if (changed) { flushEdits(); clearBan(); }
+  if (changed) {
+    if (galleryButton) showGallery(null);
+    flushEdits();
+    clearBan();
+  }
   tab = name;
   if (name !== "lists" || !open) setDetail(false);
   document.querySelectorAll(".tab").forEach(b => {
@@ -833,6 +990,153 @@ $("devices").onclick = () => go("set");
 $("looks").onclick = $("preview").onclick = () => {
   go("set"); $("look-heading").scrollIntoView({block:"start"});
 };
+// Один набор образцов для дока и настроек. У каждого своя разметка, звук и обложка общие.
+const gallery = $("widget-gallery");
+const tiles = [];
+let galleryButton = null, inspecting = null;
+const sampleWave = [.28,.58,.94,.65,.36,.53];
+function inspectTile(tile) {
+  if (inspecting === tile) return;
+  if (inspecting) {
+    inspecting.button.classList.remove("inspecting");
+    inspecting.button.style.setProperty("--rx","0deg");
+    inspecting.button.style.setProperty("--ry","0deg");
+    drawTile(inspecting,false);
+  }
+  inspecting = tile;
+  tile?.button.classList.add("inspecting");
+  if (tile) drawTile(tile,true);
+}
+function tiltTile(tile, event) {
+  if (event.pointerType === "touch") return;
+  inspectTile(tile);
+  const r = tile.button.firstChild.getBoundingClientRect();
+  const unit = n => Math.max(0,Math.min(1,n));
+  const x = unit((event.clientX-r.left)/r.width), y = unit((event.clientY-r.top)/r.height);
+  const style = tile.button.style;
+  style.setProperty("--rx", (0.5-y)*17+"deg");
+  style.setProperty("--ry", (x-0.5)*22+"deg");
+  style.setProperty("--x", x*100+"%");
+  style.setProperty("--y", y*100+"%");
+}
+function islandSample(host) {
+  const img = h("img",{alt:""}), title = h("b",{class:"cut"}), artist = h("small",{class:"cut"});
+  let lastArt;
+  img.onerror = () => { if (img.getAttribute("src")!=="/icon.png") img.src="/icon.png"; };
+  const bars = h("span",{class:"wave"},sampleWave.map(()=>h("i")));
+  const elapsed = h("span"), left = h("span"), clock = h("span",{class:"design-clock"},elapsed,h("i"),left);
+  host.append(h("span",{class:"design-island"},img,h("span",{class:"col"},title,artist),bars,clock));
+  return {
+    render(n,src) {
+      if (lastArt!==src) img.src=lastArt=src;
+      title.textContent=n.title || "Без названия"; artist.textContent=n.artist || n.playlist || "";
+      elapsed.textContent=fmt(n.elapsed || 0);
+      left.textContent="−"+fmt((n.duration || 0)-(n.elapsed || 0));
+      clock.style.setProperty("--done",(n.duration ? 100*n.elapsed/n.duration : 0)+"%");
+    },
+    sound: wave => MusicMeter.paint([bars.children],wave)
+  };
+}
+function themeSample(host,name) {
+  host.setAttribute("data-preview","");
+  const view = WidgetThemes.mount(host);
+  view.select(name);
+  return {
+    render(n,src,active) {
+      view.render("expanded",n,active && !!n.playing,null,active && S?.cover_transition !== false);
+      view.art(src);
+      view.progress(n.elapsed || 0,n.duration || 0);
+    },
+    sound:view.sound
+  };
+}
+function makeGallery() {
+  for (const option of $("s-widget-theme").options) {
+    const name=option.value, label=option.textContent;
+    const host=h("span"), art=h("span",{class:"design-art"},host);
+    const face=h("span",{class:"design-face","aria-hidden":"true"},art,h("span",{class:"design-label",text:label},icon("check")));
+    const button=h("button",{type:"button",class:"design","aria-label":label,"data-design":name},face);
+    const tile={name,button,...(name==="island" ? islandSample(host) : themeSample(host,name))};
+    button.onpointermove = event => tiltTile(tile,event);
+    button.onpointerleave = button.onpointercancel = () => { if (inspecting===tile) inspectTile(null); };
+    button.onclick = () => chooseDesign(name);
+    tiles.push(tile);
+    gallery.append(button);
+  }
+}
+function drawTile(tile,active) {
+  const track = S?.now || {title:"CP Плеер",artist:"Виджет OBS"};
+  tile.render(track,coverSrc || "/icon.png",active);
+  if (!active || !meterVisible) tile.sound(sampleWave);
+}
+function refreshGallery() {
+  if (!galleryButton) return;
+  gallery.style.setProperty("--cover",$("t-now").style.getPropertyValue("--cover") || "none");
+  const edit = edits.get("widget_theme");
+  const name = (!edit?.error && edit?.body.widget_theme) || S?.widget_theme || "island";
+  for (const tile of tiles) {
+    tile.button.setAttribute("aria-pressed",String(tile.name===name));
+    drawTile(tile,tile===inspecting);
+  }
+}
+function chooseDesign(name) {
+  if (S?.instance == null || !galleryButton) return;
+  const previous = edits.get("widget_theme");
+  const saved = name !== (S.widget_theme || "island") || previous
+    ? queueEdit(gallery,"widget_theme",name,0) : null;
+  $("s-widget-theme").value=name;
+  showGallery(null);
+  return saved;
+}
+function showGallery(button) {
+  if (galleryButton===button) return;
+  const trigger = button || galleryButton;
+  const settings = trigger===$("s-designs");
+  const pane = $(settings ? "set-pages" : "studio-pages");
+  const controls = $(settings ? "set-controls" : "studio-controls");
+  const open = !!button;
+  const from = open ? controls : gallery, to = open ? gallery : controls;
+  const start = pane.offsetHeight;
+  galleryButton = button;
+  inspectTile(null);
+  if (open) {
+    pane.append(gallery);
+    if (!tiles.length) makeGallery();
+  } else trigger.focus({preventScroll:true});
+  trigger.setAttribute("aria-expanded",String(open));
+  trigger.title = open ? "Закрыть галерею" : "Выбрать дизайн виджета";
+  trigger.setAttribute("aria-label",trigger.title);
+  trigger.replaceChildren(icon(open ? "x" : "designs"));
+  pop(trigger.firstChild);
+  for (const el of [pane,from,to]) el.getAnimations?.().forEach(a=>a.cancel());
+  to.inert=false;
+  to.classList.remove("exiting");
+  to.classList.remove("hidden");
+  from.inert=true;
+  from.classList.add("exiting");
+  const exit = animate(from,[{opacity:1,translate:"0 0"},{opacity:0,translate:(open ? -20 : 20)+"px 0"}],155);
+  const hide = () => {
+    if (!from.inert) return;
+    from.classList.add("hidden");
+    from.classList.remove("exiting");
+  };
+  if (exit) exit.onfinish=hide; else hide();
+  refreshGallery();
+  const end = to.offsetHeight;
+  const slide = animate(to,[{opacity:0,translate:(open ? 24 : -24)+"px 0"},{opacity:1,translate:"0 0"}],300);
+  animate(pane,[{height:start+"px",overflow:"clip"},{height:end+"px",overflow:"clip"}],300);
+  if (open) {
+    const reveal = () => {
+      if (galleryButton===button && pane.getBoundingClientRect().bottom > innerHeight - (settings ? 175 : 100))
+        pane.scrollIntoView({block:"nearest",behavior:slide ? "smooth" : "instant"});
+    };
+    if (slide) slide.onfinish=reveal; else reveal();
+  }
+}
+for (const b of [$("designs"),$("s-designs")]) b.onclick=()=>showGallery(galleryButton ? null : b);
+document.addEventListener("keydown",event=>{
+  if (event.key==="Escape" && galleryButton && !menu.open) showGallery(null);
+});
 function connectLabel(label, status, online, limited = false) {
   text("user-name", label);
   text("dj", status);
@@ -875,13 +1179,16 @@ function clearMeter() {
   panelMeter.reset();
   MusicMeter.paint(panelBars);
   themePreview?.sound();
+  inspecting?.sound(sampleWave);
   previewLights();
 }
 function drawMeter(levels) {
-  if (!S?.now?.playing || S.paused || document.hidden || tab !== "now") return clearMeter();
+  if (!S?.now?.playing || S.paused || document.hidden || (tab !== "now" && !inspecting)) return clearMeter();
   const frame = panelMeter.sample(levels);
   if (!frame) return clearMeter();
   meterVisible = true;
+  inspecting?.sound(frame.wave);
+  if (tab !== "now") return;
   MusicMeter.paint(panelBars,frame.wave);
   if (S.widget !== "off") {
     themePreview?.sound(frame.wave);
@@ -937,6 +1244,7 @@ async function tick() {
 function applyState(s) {
   if (typeof Artwork !== "undefined") Artwork.warm(s);
   if (S && s.instance !== S.instance) {
+    if (galleryButton) showGallery(null);
     lib = null; libRev = 0; histRev = -1; lastNotice = null; twClientId = null;
     discardEdits();
     resetPlaylistDelete();
@@ -960,6 +1268,8 @@ function applyState(s) {
       S?.now?.eid !== s.now.eid || S?.now?.session !== s.now.session) clearMeter();
   else if (!s.music_glow && S.music_glow) previewLights();
   S = s;
+  if (tab==="set" && settingsInstance===s.instance && s.widget_theme && !edits.has("widget_theme"))
+    $("s-widget-theme").value=s.widget_theme;
   renderLibraryWarning(s);
   const warning = s.history_blocked ? "Не удалось прочитать историю заказов. Восстановление Twitch приостановлено. Проверьте history.json и history.pending.json."
     : s.history_dirty ? "История заказов не сохранена в history.json. Плеер повторит запись автоматически. Не закрывайте его до сохранения." : "";
@@ -1032,6 +1342,7 @@ function renderCover(s, changed) {
       if (entry === pendingCover && entry.url) {
         renderCover(S, false);
         themePreview?.art(coverSrc);
+        refreshGallery();
       }
     });
   }
@@ -1098,6 +1409,7 @@ function renderNow(s) {
     }
   }
   renderCover(s, changed);
+  refreshGallery();
   base = n?.elapsed || 0; at = performance.now(); dur = n?.duration || 0; moving = !!n?.playing;
   const playing = !!n && !s.paused, label = playing ? "Пауза" : "Продолжить";
   if (playing !== lastPlaying) {
@@ -2006,6 +2318,7 @@ async function loadSettings() {
     sel.replaceChildren(h("option", {value: "", text: first}),
       ...names.map(n => h("option", {value: n, text: n + (s.devices.includes(n) ? "" : " — не найдено")})));
     sel.value = cur;
+    sel.title = sel.selectedOptions?.[0]?.textContent || "";
   };
   fill($("s-dev-self"), "Системное по умолчанию", s.device_self);
   fill($("s-dev-stream"), "Нет — один выход на всё", s.device_stream);
@@ -2016,7 +2329,9 @@ async function loadSettings() {
   $("s-sites").value = s.music_sites.join("\n"); $("s-proxy").value = s.music_proxy || "";
   $("s-first").checked = s.orders_first; $("s-norm").checked = s.normalize;
   $("s-prefetch").value = String(s.prefetch_count ?? 5);
-  $("s-widget-theme").value = s.widget_theme || "island";
+  const themeEdit = edits.get("widget_theme");
+  const pendingTheme = themeEdit?.field === gallery && themeEdit.error ? null : themeEdit?.body.widget_theme;
+  $("s-widget-theme").value = pendingTheme || s.widget_theme || "island";
   $("s-cover-transition").checked = s.cover_transition !== false;
   $("s-music-glow").checked = s.music_glow === true;
   $("u-panel").textContent = s.panel_url; $("u-widget").textContent = s.widget_url;
@@ -2028,6 +2343,9 @@ async function loadSettings() {
 const edits = new Map();
 let writing = null;
 function saveStatus() {
+  for (const key of ["music_min_views","music_min_likes","music_max_minutes","music_sites","music_proxy"]) {
+    text("error-"+key,edits.get(key)?.error || "");
+  }
   for (const id of ["s-status","tw-status","reward-status"]) {
     const list = [...edits.values()].filter(e => e.status === id);
     const error = list.find(e => e.error)?.error;
@@ -2088,6 +2406,10 @@ async function drainEdits() {
         };
         toast(e.error,e.retry,7000,"Повторить");
       }
+      if (key === "widget_theme" && e.field === gallery) {
+        $("s-widget-theme").value = r.ok ? e.body.widget_theme : S?.widget_theme || "island";
+        refreshGallery();
+      }
       saveStatus();
     }
     return drainEdits();
@@ -2099,7 +2421,7 @@ function queueEdit(field, key, value, delay, error = "") {
   if (instance == null || (S && instance !== S.instance)) return;
   const reward = key === "reward";
   const body = reward ? {cmd:"tw_update", instance, rid:editRid, ...value} : {instance, [key]:value};
-  const status = reward ? "reward-status" : field.id.startsWith("s-") ? "s-status" : "tw-status";
+  const status = reward ? "reward-status" : (field === gallery || field.id.startsWith("s-")) ? "s-status" : "tw-status";
   const old = edits.get(key);
   if (old) {
     clearTimeout(old.timer);
@@ -2126,11 +2448,12 @@ for (const [id,key] of Object.entries({
   const number = ["views","likes","max"].includes(id);
   const change = delay => {
     const v = String(field.value).trim();
+    if (key.startsWith("device_")) field.title = field.selectedOptions?.[0]?.textContent || "";
     const value = ["first","norm","cover-transition","music-glow"].includes(id) ? field.checked
       : number || id === "prefetch" ? +v : id === "sites" ? v.split("\n").map(x => x.trim()).filter(Boolean) : v;
     let error = "";
     if (number && (!v || !Number.isInteger(value) || value < 0 || value > (id === "max" ? 600 : 2000000000)))
-      error = "Проверьте число в выделенном поле";
+      error = id === "max" ? "Введите целое число от 0 до 600" : "Введите целое число от 0 до 2 000 000 000";
     if (id === "sites" && value.length > 50) error = "Можно указать до 50 сайтов";
     if (id === "proxy" && v) {
       try { if (new URL(v).protocol !== "http:" || !v.startsWith("http://")) throw Error(); }
