@@ -155,6 +155,7 @@ pub(super) fn local(e: &mut Engine, origin: Origin, url: String) -> Entry {
     );
     let t = Track {
         initial: None,
+        secondary: None,
         checked: Instant::now(),
         meta: entry.meta.clone(),
         site: "localhost".into(),

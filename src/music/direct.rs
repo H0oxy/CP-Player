@@ -176,6 +176,7 @@ async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
 pub async fn playlist(page: &str, settings: &Value) -> Option<Track> {
     format(page)?;
     allow(page, settings).ok()?;
+    let _permit = background_permit(&BACKGROUND).await.ok()?;
     probe(page, string(settings, "music_proxy")).await
 }
 

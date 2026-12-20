@@ -19,8 +19,10 @@ const MAX_LAG: usize = RATE / 4;
 const KEEP: usize = RATE / 10;
 const WINDOW: usize = 2048;
 mod devices;
+mod normalize;
 mod spectrum;
 use devices::Devices;
+pub use normalize::LiveGain;
 
 #[derive(Debug)]
 pub struct StreamUnavailable(String);
@@ -87,6 +89,7 @@ struct Buffers {
     callbacks: [Option<(Instant, Instant)>; 2],
     last_frame: Option<Instant>,
     volume: [f32; 2],
+    live_gain: Option<LiveGain>,
     failure: Option<String>,
     warning: Option<String>,
 }
@@ -106,6 +109,7 @@ impl Default for Buffers {
             callbacks: [None; 2],
             last_frame: None,
             volume: [0.5, 0.7],
+            live_gain: None,
             failure: None,
             warning: None,
         }
@@ -121,6 +125,12 @@ impl Buffers {
         if n == 0 {
             return 0;
         }
+        // Only this primary callback advances the meter. Use the same
+        // normalized stereo pair on both outputs, before user volumes.
+        let mut live = self.live_gain.as_ref().map(|g| g.0.lock());
+        if let Some(level) = &mut live {
+            level.prime(&self.pcm);
+        }
         let mut bytes = self.pcm.drain(..n * FRAME);
         let mut next = || i16::from_le_bytes([bytes.next().unwrap(), bytes.next().unwrap()]);
         for pair in out[..n * 2].as_chunks_mut::<2>().0 {
@@ -129,6 +139,10 @@ impl Buffers {
                 self.tail.pop_front();
             }
             self.tail.push_back(frame);
+            let frame = match &mut live {
+                Some(level) => level.apply(frame),
+                None => frame,
+            };
             if let Some(copy) = &mut self.mirror {
                 if copy.len() == MAX_LAG {
                     copy.drain(..MAX_LAG - KEEP);
@@ -197,6 +211,10 @@ impl Playback {
 
     pub fn require_stream(&self) {
         self.buffers.lock().stream_required = true;
+    }
+
+    pub fn normalize_live(&self, gain: LiveGain) {
+        self.buffers.lock().live_gain = Some(gain);
     }
 
     pub fn resume_position(&self) -> f64 {

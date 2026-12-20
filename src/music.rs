@@ -1,6 +1,7 @@
 //! Resolve catalog metadata and signed stream URLs using the standalone yt-dlp.
 pub mod direct;
 pub mod fallback;
+mod sources;
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -196,10 +197,11 @@ pub fn timing(trace: Option<(u64, Instant)>, stage: &str) {
     }
 }
 
+static BACKGROUND: Semaphore = Semaphore::const_new(2);
+
 async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
     // Shared across lookups from the player, Twitch and simultaneous imports.
     static SLOTS: Semaphore = Semaphore::const_new(3);
-    static BACKGROUND: Semaphore = Semaphore::const_new(2);
     ensure!(
         http(query)
             || query.starts_with("ytsearch1:")
@@ -486,6 +488,7 @@ pub struct Track {
     pub meta: Value,
     pub site: String,
     pub audio: Stream,
+    pub secondary: Option<sources::Secondary>,
     pub video: Option<Stream>,
     pub proxy: String,
 }
@@ -531,6 +534,7 @@ fn parse_track(info: &Value, proxy: &str) -> Result<Track> {
         meta,
         site: host(string(info, "webpage_url")),
         audio: Stream::from_format(audio, info)?,
+        secondary: sources::secondary(info, audio),
         video,
         proxy: proxy.into(),
     })

@@ -30,7 +30,6 @@ use tokio::{
 
 const REFUND_BEFORE: f64 = 30.;
 const RETRIES: u8 = 2;
-const LOOKAHEAD: usize = 2;
 type Ready = Arc<OnceCell<Result<Arc<Track>, music::Unavailable>>>;
 
 struct Preload {
@@ -67,6 +66,7 @@ struct Entry {
     heard: f64,
     resume_at: f64,
     gain: Option<f64>,
+    live_gain: Option<crate::audio::LiveGain>,
     sought_forward: bool,
     fulfilled: bool,
     received: Option<Instant>,
@@ -216,6 +216,7 @@ pub struct Engine {
     playback: Playback,
     draining: bool,
     prepared: Option<Start>,
+    reconnecting: bool,
     paused: bool,
     fails: u8,
     generation: u64,
@@ -255,6 +256,7 @@ impl Engine {
             playback: Playback::new(),
             draining: false,
             prepared: None,
+            reconnecting: false,
             paused: false,
             fails: 0,
             generation: 0,
@@ -287,6 +289,7 @@ impl Engine {
             heard: 0.,
             resume_at: 0.,
             gain: None,
+            live_gain: None,
             sought_forward: false,
             fulfilled: false,
             received: None,
@@ -335,6 +338,7 @@ impl Engine {
             item.heard += self.playback.heard();
         }
         self.prepared = None;
+        self.reconnecting = false;
         self.draining = false;
         self.generation += 1;
         self.playback = self.playback.successor();
@@ -532,14 +536,19 @@ impl Engine {
         }
     }
 
+    fn prefetch_count(&self) -> usize {
+        self.s["prefetch_count"].as_u64().unwrap_or(5).clamp(3, 5) as usize
+    }
+
     // Predict take_next without advancing a playlist or consuming an order.
     fn lookahead(&mut self) -> Vec<Entry> {
-        let mut next: Vec<_> = self.orders.iter().take(LOOKAHEAD).cloned().collect();
+        let count = self.prefetch_count();
+        let mut next: Vec<_> = self.orders.iter().take(count).cloned().collect();
         let Some((p, i)) = self.lib.peek() else {
             return next;
         };
         let (pid, len) = (p.id.clone(), p.tracks.len());
-        for offset in 0..len.min(LOOKAHEAD - next.len()) {
+        for offset in 0..len.min(count - next.len()) {
             let index = (i + offset) % len;
             if offset == 0
                 && let Some((e, _)) = &self.resume
@@ -594,10 +603,16 @@ impl Engine {
             wanted.insert(current.audio_key());
             wanted.insert(current.key());
         }
-        let mut next = self.lookahead();
+        // A request about to interrupt a playlist owns the network until
+        // the first frame is ready. Keep the current copy for resuming.
+        let mut next = if immediate.is_some() || self.reconnecting {
+            Vec::new()
+        } else {
+            self.lookahead()
+        };
         // Wait until the current decoder has claimed its slot. A priority
         // request can reuse the same file even under a different entry ID.
-        if self.current.is_none() {
+        if self.current.is_none() || self.reconnecting {
             self.cache.prime(None);
         } else if immediate.is_none() && self.playback.live() {
             self.cache.prime(next.first().map(|item| {
@@ -630,7 +645,7 @@ impl Engine {
         next.retain(|e| {
             let fresh = wanted.insert(e.key());
             wanted.insert(e.audio_key());
-            fresh && Some(e.id) != immediate
+            fresh
         });
         self.cache.retain_jobs(&wanted);
         let mut old = std::mem::take(&mut self.upcoming);
@@ -676,7 +691,9 @@ impl Engine {
         }
         for job in old {
             // A promoted item shares its in-flight lookup with play_current.
-            if self.current.as_ref().is_some_and(|e| e.id == job.item.id) && !job.task.is_finished()
+            if (self.current.as_ref().is_some_and(|e| e.id == job.item.id)
+                || Some(job.item.id) == immediate)
+                && !job.task.is_finished()
             {
                 job.promoted.send_replace(true);
                 self.upcoming.push(job);
@@ -783,6 +800,7 @@ impl Engine {
             item.origin = Origin::Replay;
             item.received = None;
             item.gain = None;
+            item.live_gain = None;
             item.id = self.id();
             self.paused = false;
             self.select_entry(item, 0.);
@@ -979,6 +997,7 @@ impl Engine {
             view["elapsed"] = json!(self.elapsed());
             view["playing"] = json!(live);
             view["loading"] = json!(!self.paused && !live);
+            view["reconnecting"] = json!(self.reconnecting && !live);
             view["playlist"] = json!(name);
             view["clip"] = json!(track.is_some_and(|t| t.video.is_some()));
             view["session"] = json!(self.session);
@@ -1002,6 +1021,7 @@ impl Engine {
 
     pub fn widget_snapshot(&self) -> Value {
         json!({"instance":self.instance,"now":self.now(false),"paused":self.paused,
+            "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})
     }
 
@@ -1017,6 +1037,7 @@ impl Engine {
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
             "queue":queue,"next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
+            "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "stream_device":!string(&self.s,"device_stream").is_empty(),"widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})
     }
 }
@@ -1027,6 +1048,49 @@ enum Failure {
     Stream(anyhow::Error),
 }
 
+// yt-dlp and FFmpeg report socket failures as text. Limit long retries
+// to transient failures on the recording that was already audible.
+fn connection_lost(error: &anyhow::Error) -> bool {
+    if error.is::<music::Unavailable>() {
+        return false;
+    }
+    if error.is::<tokio::time::error::Elapsed>() {
+        return true;
+    }
+    let message = format!("{error:#}").to_lowercase();
+    [
+        "timed out",
+        "timeout",
+        "connection reset",
+        "connection aborted",
+        "connection refused",
+        "connection to tcp",
+        "network is unreachable",
+        "network unreachable",
+        "network is down",
+        "network is offline",
+        "no route to host",
+        "failed to resolve",
+        "getaddrinfo",
+        "temporary failure in name resolution",
+        "name or service not known",
+        "name resolution",
+        "remote end closed",
+        "server disconnected",
+        "unexpected eof",
+        "http error 502",
+        "http error 503",
+        "http error 504",
+        "server returned 5xx",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway timeout",
+        "нет данных от ffmpeg",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+}
+
 impl Engine {
     fn retry(&mut self, attempt: u8, error: &anyhow::Error) -> bool {
         let pos = self.position + self.playback.resume_position();
@@ -1034,7 +1098,7 @@ impl Engine {
         crate::log(format!(
             "Сеанс {}: {pos:.3} с, попытка {}: {error}",
             self.session,
-            attempt + 1
+            u16::from(attempt) + 1
         ));
         let Some(e) = &mut self.current else {
             return false;
@@ -1043,15 +1107,21 @@ impl Engine {
         self.playback = self.playback.successor();
         self.draining = false;
         e.heard += heard;
-        if attempt < RETRIES && !error.is::<music::Unavailable>() {
-            if attempt == 0 && pos > 0. {
+        let interrupted = pos > 0. || e.heard > 0.;
+        if (attempt < RETRIES && !error.is::<music::Unavailable>())
+            || (interrupted && connection_lost(error))
+        {
+            if interrupted && !self.reconnecting {
                 self.notice(format!(
                     "Звук прервался на {pos:.1} с. Восстанавливаю воспроизведение"
                 ));
+                self.reconnecting = true;
+                self.wake();
             }
             return true;
         }
-        if pos > 0. || e.heard > 0. {
+        self.reconnecting = false;
+        if interrupted {
             if self.cache.file(&e.audio_key()).is_none() {
                 e.ready = Ready::default();
             }

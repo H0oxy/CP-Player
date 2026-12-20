@@ -180,7 +180,7 @@ impl Engine {
     }
 
     fn check_for(&mut self, query: String) -> Arc<Check> {
-        let imminent = !self.paused && self.orders.len() < LOOKAHEAD;
+        let imminent = !self.paused && self.orders.len() < self.prefetch_count();
         self.checks.retain(|c| c.strong_count() > 0);
         if let Some(check) = self
             .checks
@@ -287,6 +287,7 @@ mod tests {
         let stream = |age| {
             Arc::new(Track {
                 initial: None,
+                secondary: None,
                 checked: Instant::now() - age,
                 meta: meta.clone(),
                 site: "youtube.com".into(),

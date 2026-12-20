@@ -76,6 +76,7 @@ pub fn settings(dir: &Path) -> Value {
         "music_sites": ["youtube.com", "youtu.be", "rutube.ru", "vk.com", "vkvideo.ru", "soundcloud.com"],
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
         "widget_mode": "cover", "widget_expand": 8, "normalize": true, "orders_first": false,
+        "cover_transition": true, "music_glow": true, "prefetch_count": 5,
         "blacklist": [], "rewards": []
     });
     match load_config::<serde_json::Map<String, Value>>(&path) {
@@ -91,6 +92,7 @@ pub fn settings(dir: &Path) -> Value {
                     }
                     "music_max_minutes" => value.as_u64().is_some_and(|n| n <= 600),
                     "widget_expand" => value.as_u64().is_some_and(|n| n <= 60),
+                    "prefetch_count" => value.as_u64().is_some_and(|n| (3..=5).contains(&n)),
                     "widget_mode" => widget_mode(&value),
                     "music_sites" | "blacklist" | "rewards" => {
                         let Some(list) = value.as_array_mut() else {

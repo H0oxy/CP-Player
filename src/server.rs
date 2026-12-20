@@ -362,6 +362,9 @@ async fn get_settings(State(server): State<Server>) -> Json<Value> {
         "device_stream",
         "orders_first",
         "normalize",
+        "cover_transition",
+        "music_glow",
+        "prefetch_count",
     ] {
         out[k] = e.s[k].clone();
     }
@@ -442,9 +445,21 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
         }
         changes.insert("music_proxy".into(), json!(proxy));
     }
-    for k in ["normalize", "orders_first"] {
+    if let Some(v) = d.get("prefetch_count") {
+        let count = v
+            .as_u64()
+            .filter(|n| (3..=5).contains(n))
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        changes.insert("prefetch_count".into(), json!(count));
+    }
+    for k in [
+        "normalize",
+        "orders_first",
+        "cover_transition",
+        "music_glow",
+    ] {
         if let Some(v) = d.get(k) {
-            changes.insert(k.into(), json!(v == true));
+            changes.insert(k.into(), json!(v.as_bool().ok_or(StatusCode::BAD_REQUEST)?));
         }
     }
     for k in ["device_self", "device_stream"] {
@@ -1192,6 +1207,44 @@ mod tests {
             assert_eq!(reply["ok"], false);
             assert!(text(&reply["error"]).contains("player.json"));
             assert_eq!(app.inner.lock().s, before);
+        }
+    }
+
+    #[tokio::test]
+    async fn playback_preferences_round_trip_to_panel_and_both_widget_transports() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        assert_eq!(app.inner.lock().s["prefetch_count"], 5);
+        for invalid in [
+            json!({"prefetch_count":2}),
+            json!({"prefetch_count":6}),
+            json!({"music_glow":"false"}),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(post_request("/api/settings", invalid))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let prefs = json!({"cover_transition":false,"music_glow":true,"prefetch_count":4});
+        assert_eq!(
+            json_response(&router, post_request("/api/settings", prefs.clone())).await["ok"],
+            true
+        );
+        for saved in [
+            store::settings(dir.path()),
+            json_response(&router, get_request("/api/settings")).await,
+        ] {
+            for (key, value) in prefs.as_object().unwrap() {
+                assert_eq!(&saved[key], value);
+            }
+        }
+        let e = app.inner.lock();
+        for state in [e.snapshot(), e.widget_snapshot()] {
+            assert_eq!(state["cover_transition"], false);
+            assert_eq!(state["music_glow"], true);
         }
     }
 

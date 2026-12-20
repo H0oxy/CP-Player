@@ -134,7 +134,7 @@ fn fast_probe(url: &str) -> bool {
 }
 
 impl Source {
-    fn decoder(&self, seek: f64, fast: bool) -> Result<Child> {
+    fn decoder(&self, stream: &Stream, seek: f64, fast: bool) -> Result<Child> {
         let mut cmd = ffmpeg();
         if let Some(path) = &self.local {
             cmd.args(["-protocol_whitelist", "file"]);
@@ -145,14 +145,14 @@ impl Source {
         } else {
             if fast {
                 cmd.args(["-probesize", "32768", "-analyzeduration", "100000"]);
-                if url::Url::parse(&self.track.audio.url)
+                if url::Url::parse(&stream.url)
                     .is_ok_and(|url| url.path().to_ascii_lowercase().ends_with(".wav"))
                 {
                     cmd.args(["-seekable", "0"]);
                 }
             }
             music::direct::restrict(&mut cmd, &self.track);
-            remote(&mut cmd, &self.track.audio, &self.track.proxy, seek);
+            remote(&mut cmd, stream, &self.track.proxy, seek);
         }
         cmd.arg("-vn");
         if let Some(filter) = audio::filter(self.gain) {
@@ -174,9 +174,18 @@ impl Source {
         {
             return Ok(pcm);
         }
-        let mut fast = self.local.is_none() && seek == 0. && fast_probe(&self.track.audio.url);
+        if self.local.is_some() {
+            return self.open_stream(&self.track.audio, seek).await;
+        }
+        self.track
+            .fastest(|stream| self.open_stream(stream, seek))
+            .await
+    }
+
+    async fn open_stream(&self, stream: &Stream, seek: f64) -> Result<Prepared> {
+        let mut fast = self.local.is_none() && seek == 0. && fast_probe(&stream.url);
         loop {
-            let mut child = self.decoder(seek, fast)?;
+            let mut child = self.decoder(stream, seek, fast)?;
             let errors = tokio::spawn(diagnostics(child.stderr.take().unwrap()));
             let mut bytes = Vec::with_capacity(16384);
             let stdout = child.stdout.as_mut().unwrap();
@@ -207,8 +216,8 @@ impl Source {
                 fast = false;
                 continue;
             }
-            if self.local.is_none() && self.track.audio.url.contains("googlevideo.com") {
-                bail!(
+            if self.local.is_none() && stream.url.contains("googlevideo.com") {
+                return Err(anyhow::anyhow!("{error}")).context(
                     "YouTube не отдаёт звук. Проверьте, что googlevideo.com и youtube.com идут через один маршрут или VPN"
                 );
             }
@@ -466,8 +475,8 @@ impl Cache {
         // A speculative failure is not a failed playback attempt.
         source.prepare(seek).await
     }
-    pub fn gain(&self, key: &str) -> f64 {
-        self.data.lock().gains[key].as_f64().unwrap_or_default()
+    pub fn gain(&self, key: &str) -> Option<f64> {
+        self.data.lock().gains[key].as_f64()
     }
 
     fn reserve(&self, size: usize) -> Result<OwnedSemaphorePermit> {
@@ -570,6 +579,24 @@ impl Cache {
 }
 
 async fn download(cache: &Cache, t: &Track, expected: f64) -> Result<(CacheFile, f64)> {
+    // Never download two entire copies in parallel. Prefer the stream
+    // which actually supplied PCM if the song has already started.
+    let (first, other) = t.streams();
+    let result = download_stream(cache, t, first, expected).await;
+    if result.is_err()
+        && let Some(stream) = other
+    {
+        return download_stream(cache, t, stream, expected).await;
+    }
+    result
+}
+
+async fn download_stream(
+    cache: &Cache,
+    t: &Track,
+    stream: &Stream,
+    expected: f64,
+) -> Result<(CacheFile, f64)> {
     let temp = tempfile::Builder::new()
         .prefix("cp-player-")
         .suffix(".mka")
@@ -583,7 +610,7 @@ async fn download(cache: &Cache, t: &Track, expected: f64) -> Result<(CacheFile,
     let mut cmd = ffmpeg();
     cmd.args(["-progress", "pipe:2", "-stats_period", "5"]);
     music::direct::restrict(&mut cmd, t);
-    remote(&mut cmd, &t.audio, &t.proxy, 0.);
+    remote(&mut cmd, stream, &t.proxy, 0.);
     // FFmpeg's -fs can overshoot and still return success on a partial file.
     // Reserve bytes before every write, keeping stderr drained concurrently.
     let mut child = cmd
@@ -685,6 +712,7 @@ mod tests {
     pub(super) fn track(url: String, seconds: u32) -> Arc<Track> {
         Arc::new(Track {
             initial: None,
+            secondary: None,
             checked: std::time::Instant::now(),
             meta: json!({"url":url,"duration":seconds}),
             site: "localhost".into(),

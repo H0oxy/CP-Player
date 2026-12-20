@@ -8,6 +8,7 @@ pub(super) struct Start {
     local: bool,
     expected: f64,
     gain: f64,
+    live_gain: Option<crate::audio::LiveGain>,
     seek: f64,
 }
 
@@ -66,13 +67,17 @@ async fn prepare(
     let seek = cached
         .as_ref()
         .map_or(requested, |c| requested.min((c.seconds - 0.5).max(0.)));
-    let gain = item.gain.unwrap_or_else(|| {
-        if settings["normalize"] == true {
-            cache.gain(&key)
-        } else {
-            0.
-        }
-    });
+    // Keep the gain mode across seeks, order interruptions and reconnects.
+    // A measured zero is different from a missing measurement.
+    let (gain, live_gain) = if let Some(gain) = item.gain {
+        (gain, item.live_gain.clone())
+    } else if settings["normalize"] != true {
+        (0., None)
+    } else if let Some(gain) = cache.gain(&key) {
+        (gain, None)
+    } else {
+        (0., Some(crate::audio::LiveGain::default()))
+    };
     let source = Source {
         track: track.clone(),
         local: cached.map(|c| c.path),
@@ -93,6 +98,7 @@ async fn prepare(
         local,
         expected,
         gain,
+        live_gain,
         seek,
     })
 }
@@ -100,7 +106,7 @@ async fn prepare(
 pub(super) async fn prepare_head(inner: &Shared, generation: u64, id: u64) {
     for number in 0..=RETRIES {
         if number > 0 {
-            sleep(Duration::from_millis(if number == 1 { 350 } else { 1200 })).await;
+            sleep(retry_delay(number)).await;
         }
         let (mut item, proxy) = {
             let e = inner.lock();
@@ -164,6 +170,7 @@ async fn attempt(
         local,
         expected,
         gain,
+        live_gain,
         seek,
     } = match start {
         Some(ready) => ready,
@@ -184,8 +191,12 @@ async fn attempt(
         }
         current.fill(&track);
         current.gain = Some(gain);
+        current.live_gain = live_gain.clone();
         if expected > 0. {
             current.meta["duration"] = json!(expected);
+        }
+        if let Some(gain) = live_gain {
+            e.playback.normalize_live(gain);
         }
         e.position = seek;
         e.session += 1;
@@ -209,10 +220,20 @@ async fn attempt(
         },
     );
     tokio::pin!(play);
-    // Do not open a second connection until the output receives audio.
+    // Start the full cache download only after the output receives audio.
     let first = async {
         playback.first_output().await;
-        inner.lock().wake();
+        {
+            let mut e = inner.lock();
+            if e.generation != generation {
+                return;
+            }
+            if e.reconnecting {
+                e.reconnecting = false;
+                e.notice("Воспроизведение восстановлено");
+            }
+            e.wake();
+        }
         timing(item.trace(), "first_output");
         cache.fetch(
             key.clone(),
@@ -282,10 +303,25 @@ async fn attempt(
     Ok(())
 }
 
+fn retry_delay(number: u8) -> Duration {
+    Duration::from_millis(match number {
+        0 => 0,
+        1 => 350,
+        2 => 1200,
+        3 => 2000,
+        4 => 4000,
+        5 => 8000,
+        _ => 15000,
+    })
+}
+
 pub(super) async fn play_current(inner: &Shared, generation: u64) {
-    for number in 0..=RETRIES {
+    let mut number = 0;
+    loop {
         if number > 0 {
-            sleep(Duration::from_millis(if number == 1 { 350 } else { 1200 })).await;
+            // The outer select drops this sleep (or a pending lookup) on
+            // pause, skip, seek or a new selection.
+            sleep(retry_delay(number)).await;
         }
         let item = {
             let mut e = inner.lock();
@@ -294,10 +330,14 @@ pub(super) async fn play_current(inner: &Shared, generation: u64) {
             }
             // The cache may have finished during the retry delay. Keep its stream
             // metadata for offline playback. Otherwise obtain a fresh signed URL.
+            let current = e.current.as_ref().unwrap();
+            // Verified direct files have a stable URL and a fixed demuxer.
+            // Keep both on recovery instead of re-running catalogue extraction.
             if number > 0
-                && e.cache
-                    .file(&e.current.as_ref().unwrap().audio_key())
-                    .is_none()
+                && !current
+                    .track()
+                    .is_some_and(|t| t.meta["direct_format"].is_string() && t.proxy == e.proxy)
+                && e.cache.file(&current.audio_key()).is_none()
             {
                 e.current.as_mut().unwrap().ready = Ready::default();
             }
@@ -321,7 +361,11 @@ pub(super) async fn play_current(inner: &Shared, generation: u64) {
                     ));
                 }
                 Err(Failure::Stream(error)) => {
+                    if e.playback.played() >= 3. {
+                        number = 0;
+                    }
                     if e.retry(number, &error) {
+                        number = number.saturating_add(1);
                         continue;
                     }
                 }

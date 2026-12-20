@@ -473,8 +473,11 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
     <div><span class="lbl">Себе — наушники</span><select id="s-dev-self"></select></div>
     <div><span class="lbl">На стрим — устройство, которое захватывает OBS</span><select id="s-dev-stream"></select></div>
     <label class="check"><input type="checkbox" id="s-norm"><span>Одинаковая громкость треков
-      <small>Как в Spotify: каждый трек один раз меряется после скачивания и играет с постоянной поправкой — тихие громче,
-        громкие тише, без перегруза. Трек, который не успел скачаться, первый раз играет как есть.</small></span></label>
+      <small>Применяется со следующего трека. Плеер выравнивает громкость уже при первом прослушивании.
+        Для заранее измеренных треков он применяет точную поправку. Громкость «Себе» и «На стрим» регулируется отдельно.</small></span></label>
+    <label><span class="lbl">Подготовить заранее</span><select id="s-prefetch">
+      <option value="3">3 трека</option><option value="4">4 трека</option><option value="5" selected>5 треков</option>
+    </select></label>
     <div class="note"><svg class="i"><use href="#i-warn"/></svg><div>«Звук рабочего стола» в OBS захватывает
       устройство по умолчанию. Если «себе» — оно же, музыка попадёт в эфир дважды. Выключите его в OBS
       или выберите для «себе» другое устройство.</div></div>
@@ -484,6 +487,12 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
       <li>В OBS: источник «Захват входного аудиопотока» → устройство <b>CABLE Output</b>.</li>
       <li>Нельзя музыку в запись — «Расширенные свойства аудио» → снимите у источника дорожку записи.</li>
     </ol></details>
+  </div>
+  <div class="card form">
+    <div class="rowh"><b>Виджет OBS</b></div>
+    <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Плавная смена обложек</span></label>
+    <label class="check"><input type="checkbox" id="s-music-glow" checked><span>Свечение островка в такт музыке
+      <small>Цвет зависит от обложки, яркость меняется вместе с музыкой.</small></span></label>
   </div>
   <div class="card form">
     <div class="rowh"><b>Заказы зрителей</b></div>
@@ -696,7 +705,8 @@ function renderNow(s) {
   const n = s.now;
   const title = n ? n.title : "Тишина";
   if ($("np-title").textContent !== title) $("np-title").textContent = title;
-  $("np-artist").textContent = n ? [n.artist, n.site].filter(Boolean).join(" · ") || " "
+  $("np-artist").textContent = n?.reconnecting ? "Восстанавливаю связь…"
+                                 : n ? [n.artist, n.site].filter(Boolean).join(" · ") || " "
                                  : (s.paused ? "Пауза" : "Заказов нет, плейлист пуст");
   const chip = $("np-chip");
   chip.classList.toggle("hidden", !n);
@@ -720,7 +730,7 @@ function renderNow(s) {
     $("np-bg").style.backgroundImage = src ? `url("${src.replace(/["\\\n]/g, encodeURIComponent)}")` : "none";
   }
   base = n ? n.elapsed : 0; at = performance.now(); dur = n ? n.duration : 0; moving = !!(n && n.playing);
-  $("np-bar").classList.toggle("loading", !!(n && n.loading));
+  $("np-bar").classList.toggle("loading", !!(n && (n.loading || n.reconnecting)));
   const playing = !!n && !s.paused;
   $("play-ico").firstChild.setAttribute("href", playing ? "#i-pause" : "#i-play");
   $("b-play").title = playing ? "Пауза" : "Продолжить";
@@ -1253,6 +1263,9 @@ async function loadSettings() {
   $("s-views").value = s.music_min_views; $("s-likes").value = s.music_min_likes; $("s-max").value = s.music_max_minutes;
   $("s-sites").value = s.music_sites.join("\n"); $("s-proxy").value = s.music_proxy;
   $("s-first").checked = s.orders_first; $("s-norm").checked = s.normalize;
+  $("s-prefetch").value = String(s.prefetch_count ?? 5);
+  $("s-cover-transition").checked = s.cover_transition !== false;
+  $("s-music-glow").checked = s.music_glow !== false;
   $("u-panel").textContent = s.panel_url; $("u-widget").textContent = s.widget_url;
 }
 $("s-save").onclick = async () => {
@@ -1262,6 +1275,8 @@ $("s-save").onclick = async () => {
     music_min_views: +$("s-views").value || 0, music_min_likes: +$("s-likes").value || 0,
     music_max_minutes: +$("s-max").value || 0,
     orders_first: $("s-first").checked, normalize: $("s-norm").checked,
+    prefetch_count: +$("s-prefetch").value, cover_transition: $("s-cover-transition").checked,
+    music_glow: $("s-music-glow").checked,
     music_sites: $("s-sites").value.split("\n").map(x => x.trim()).filter(Boolean),
     music_proxy: $("s-proxy").value.trim()
   });

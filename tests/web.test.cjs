@@ -8,7 +8,7 @@ const vm = require("node:vm");
 function element() {
   const classes = new Set();
   return {
-    children: [], dataset: {}, value: "", style: { setProperty() {} },
+    children: [], dataset: {}, value: "", style: { setProperty(k, v) { this[k] = v; } },
     get firstChild() { return this.children[0] ?? this; },
     get lastChild() { return this.children.at(-1) ?? this; },
     set className(v) { v.split(" ").forEach(c => classes.add(c)); },
@@ -261,12 +261,132 @@ test("sustained mids keep the crest through small bass fluctuations but yield to
   }
 });
 
+test("artwork waits for the next image and ignores stale loads, missing covers and errors", async () => {
+  const images = [];
+  class Image { constructor() { images.push(this); } }
+  const state = {instance: 1, widget: "cover", expand: 8,
+    now: {eid: 1, session: 8, playing: true, elapsed: 0, title: "Test", thumbnail: "one"}};
+  const {get, tick, timers} = await page("widget", {"/api/state":state}, {Image});
+  const island = get("island"), has = c => island.classList.contains(c);
+  const art = () => island.style[has("art-b") ? "--art-b" : "--art-a"];
+  const next = async src => {
+    state.now = {...state.now, eid: state.now.eid + 1, thumbnail: src};
+    await tick();
+    return images.at(-1);
+  };
+  assert.ok(has("cover-motion") && has("nothumb"));
+  images[0].onload();
+  assert.equal(art(), 'url("one")');
+  const late = await next("two");
+  assert.equal(art(), 'url("one")');
+  const third = await next("three");
+  third.onload(); late.onload();
+  assert.ok(has("art-b") && !has("nothumb"));
+  assert.equal(art(), 'url("three")');
+  assert.equal(get("clipbox").style.backgroundImage, art());
+  const count = images.length;
+  state.cover_transition = false;
+  await tick();
+  assert.equal(images.length, count);
+  assert.ok(!has("cover-motion") && has("music-glow"));
+  (await next("four")).onload();
+  assert.equal(art(), 'url("four")');
+  assert.ok(!has("art-b"));
+  const slow = await next("slow");
+  timers.get(650)();
+  assert.ok(has("nothumb"));
+  slow.onload();
+  assert.equal(art(), 'url("slow")');
+  (await next("missing")).onerror();
+  assert.ok(has("nothumb"));
+  await next(null);
+  assert.equal(art(), "none");
+  state.now.thumbnail = "late metadata";
+  await tick();
+  images.at(-1).onload();
+  assert.equal(art(), 'url("late metadata")');
+});
+
+test("glow follows the live bands in both layouts without changing any wave height", async () => {
+  for (const expand of [0, 8]) {
+    const state = {instance: 1, widget: "cover", expand,
+      now: {eid: 1, session: 1, playing: true, elapsed: 0, title: "Test"}};
+    const {get, tick, run} = await page("widget", {"/api/state":state});
+    const unlit = await page("widget", {"/api/state":{...state, music_glow:false}});
+    const draw = run("drawLevels"), control = unlit.run("drawLevels");
+    const heights = run("() => bars[0].map(b => b.style.height).join()");
+    const reference = unlit.run("() => bars[0].map(b => b.style.height).join()");
+    const opacity = name => +get(name).style.opacity;
+    const dark = () => assert.ok(["bass-light","melody-light","halo"].every(id => opacity(id) === 0));
+    let time = 0;
+    function sample(db) {
+      draw(db, time += 33); control(db, time);
+      assert.equal(heights(), reference());
+      assert.equal(+unlit.get("halo").style.opacity, 0);
+    }
+    assert.equal(get("island").dataset.state, expand ? "expanded" : "compact");
+    for (let i=0; i<90; ++i) sample(Array(5).fill(-38));
+    const bass = opacity("bass-light"), halo = opacity("halo");
+    sample([-4,-38,-38,-38,-38]);
+    assert.ok(opacity("bass-light") > bass && opacity("halo") > halo);
+    const melody = opacity("melody-light");
+    sample([-38,-38,-4,-38,-38]);
+    assert.ok(opacity("melody-light") > melody);
+    sample(Array(5).fill(-120));
+    dark();
+    sample([-4,-38,-38,-38,-38]);
+    assert.ok(opacity("halo") > 0);
+    state.music_glow = false;
+    await tick();
+    dark();
+    sample(Array(5).fill(-8));
+    dark();
+    assert.ok(get("island").classList.contains("cover-motion"));
+    state.music_glow = true;
+    await tick();
+    sample(Array(5).fill(-4));
+    assert.ok(opacity("halo") > 0);
+    state.now.playing = false;
+    await tick();
+    dark();
+  }
+});
+
+test("settings save independent OBS effects and numeric prefetch depth, and reconnects are visible", async () => {
+  const state = {instance: 3, rev:0, queue:[], notices:[],
+    now:{eid:7, title:"A", artist:"Singer", duration:100, elapsed:0, reconnecting:true}};
+  const settings = {ok:true, devices:[], music_sites:[], music_proxy:""};
+  const {get, run, tick, posts} = await page("panel", {"/api/state":state, "/api/settings":settings});
+  assert.equal(get("np-artist").textContent, "Восстанавливаю связь…");
+  assert.ok(get("np-bar").classList.contains("loading"));
+  state.now.reconnecting = false;
+  await tick();
+  assert.equal(get("np-artist").textContent, "Singer");
+  assert.ok(!get("np-bar").classList.contains("loading"));
+  await run("loadSettings()");
+  const transition = get("s-cover-transition"), glow = get("s-music-glow"), depth = get("s-prefetch");
+  assert.ok(transition.checked && glow.checked);
+  assert.equal(depth.value, "5");
+  for (const n of [3, 4, 5]) {
+    depth.value = String(n); transition.checked = n === 3; glow.checked = n === 4;
+    await get("s-save").onclick();
+    const saved = posts.at(-1);
+    assert.equal(saved.prefetch_count, n);
+    assert.equal(saved.cover_transition, n === 3);
+    assert.equal(saved.music_glow, n === 4);
+    Object.assign(settings, saved);
+    await run("loadSettings()");
+    assert.equal(depth.value, String(n));
+    assert.equal(transition.checked, n === 3);
+    assert.equal(glow.checked, n === 4);
+  }
+});
+
 test("wave highlights follow the current artwork even when the previous image loads late", async () => {
   const images = [];
   class Image { constructor() { images.push(this); } }
   const {run} = await page("widget", {"/api/state":{instance:1, widget:"cover"}}, {Image});
   run(`
-    document.documentElement.style.setProperty = function(k, v) { this[k] = v; };
     document.createElement = () => ({ getContext: () => ({
       drawImage(img) { this.pixels = img.pixels; },
       getImageData() { return {data: this.pixels}; }
@@ -286,6 +406,19 @@ test("wave highlights follow the current artwork even when the previous image lo
   run('tint("third"); tint(null)');
   images[2].pixels = [0,255,0,255];
   images[2].onload();
+  assert.deepEqual(palette(), fallback);
+  run('tint("white")');
+  images[3].pixels = [255,255,255,255];
+  images[3].onload();
+  assert.equal(palette()[0], "rgb(255,255,255)");
+  assert.equal(run("document.documentElement.style['--art-level']"), "0.5");
+  run('tint("dark")');
+  images[4].pixels = [48,24,12,255];
+  images[4].onload();
+  assert.match(palette()[0], /^rgb\(196,/);
+  assert.equal(run("document.documentElement.style['--art-level']"), "1");
+  run('tint("cors")');
+  images[5].onerror();
   assert.deepEqual(palette(), fallback);
 });
 

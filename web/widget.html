@@ -7,14 +7,14 @@
      Вид (обложка / клип / скрыт) — кнопками на панели. Состояние, заказы и уровни приходят по одному соединению. -->
 <style>
   :root{--tint:#b59cff;--rgb:181,156,255;--spring:cubic-bezier(.3,1.32,.48,1);--ease:cubic-bezier(.4,0,.2,1)}
-  html,body{margin:0;background:transparent;overflow:hidden;font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
+  html,body{height:100%;margin:0;background:transparent;overflow:hidden;font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
     -webkit-font-smoothing:antialiased;color:#fff}
   #stage{display:flex;justify-content:center;padding-top:10px}
 
   /* --- сам островок: чёрная капсула, форма меняется пружиной --- */
-  #island{position:relative;overflow:hidden;background:#000;box-sizing:border-box;
+  #island{position:relative;background:#000;box-sizing:border-box;
     width:120px;height:36px;border-radius:18px;opacity:0;transform:scale(.6);filter:blur(4px);
-    box-shadow:0 0 0 1px rgba(255,255,255,.07),0 10px 30px rgba(0,0,0,.45);
+    box-shadow:0 0 0 1px rgba(255,255,255,.07),0 2px 7px rgba(0,0,0,.45);
     transition:width .62s var(--spring),height .62s var(--spring),border-radius .62s var(--spring),
                opacity .35s var(--ease),transform .55s var(--spring),filter .35s var(--ease)}
   #island[data-state="pill"]{opacity:1;transform:none;filter:none}
@@ -23,6 +23,15 @@
   #island[data-state="expanded"]{width:480px;height:148px;border-radius:44px;opacity:1;transform:none;filter:none}
   #island[data-state="clip"]{width:480px;height:418px;border-radius:40px;opacity:1;transform:none;filter:none}
   #island[data-state="hidden"]{transition-duration:.45s,.45s,.45s,.3s,.45s,.3s}
+  .surface{position:absolute;inset:0;border-radius:inherit;overflow:hidden;background:#000}
+
+  /* Узкая кайма остаётся внутри отступов источника OBS. Свет лежит за текстом и видео. */
+  .light{position:absolute;inset:0;border-radius:inherit;opacity:0;pointer-events:none;transition:opacity 65ms linear}
+  #halo{box-shadow:0 0 2px 1px rgba(var(--rgb),.65),0 0 8px 1px rgba(var(--rgb),.65)}
+  #bass-light{background:radial-gradient(ellipse 35% 125% at 7% 94%,rgba(var(--light-rgb),.62),transparent 90%)}
+  #melody-light{background:radial-gradient(ellipse 34% 125% at 100% 52%,rgba(var(--light-rgb),.5),transparent 90%)}
+  #island[data-state="clip"] #bass-light,#island[data-state="clip"] #melody-light{top:64%}
+  #island:not(.music-glow) .light{display:none}
 
   /* содержимое проявляется, когда форма почти готова, и гаснет раньше неё */
   .layer{position:absolute;inset:0;opacity:0;filter:blur(6px);transform:scale(.96);pointer-events:none;
@@ -37,12 +46,25 @@
   /* подложка — размытая обложка: цвета обложки растекаются по всему островку */
   .glow{position:absolute;inset:-40px;background-size:cover;background-position:center;pointer-events:none;
     filter:blur(30px) saturate(1.6) brightness(.78);opacity:0;transition:opacity .7s var(--ease) .1s}  /* светлая обложка не должна съесть белый текст */
-  #island[data-state="compact"] .glow,#island[data-state="notice"] .glow{opacity:.38}
-  #island[data-state="expanded"] .glow,#island[data-state="clip"] .glow{opacity:.45}
+  #island[data-state="compact"] .glow,#island[data-state="notice"] .glow{opacity:calc(.38 * var(--art-level,.75))}
+  #island[data-state="expanded"] .glow,#island[data-state="clip"] .glow{opacity:calc(.45 * var(--art-level,.75))}
+
+  /* Подложка и обе обложки переключают один и тот же кадр без провала в чёрный. */
+  .art{position:relative;overflow:hidden;flex:none;background:#1c1c1e}
+  .art::before,.art::after,.glow::before,.glow::after{
+    content:"";position:absolute;inset:0;background:center/cover no-repeat var(--art-a,none)}
+  .art::after,.glow::after{background-image:var(--art-b,none);opacity:0}
+  .art::before,.art::after{background-color:#1c1c1e}
+  .glow::after{background-color:#000}
+  .art::after,.art-b .art::before{transform:scale(1.09)}
+  .art-b .art::after,.art-b .glow::after{opacity:1;transform:none}
+  .cover-motion .art::before,.cover-motion .art::after{transition:opacity .42s var(--ease),transform .55s cubic-bezier(.15,.7,.25,1)}
+  .cover-motion .glow::after{transition:opacity .55s var(--ease)}
+  .order-only .glow::before,.order-only .glow::after{display:none}
 
   /* --- компактный вид --- */
   .compact{display:flex;align-items:center;gap:10px;padding:0 14px 0 10px}
-  .c-cover{width:32px;height:32px;border-radius:9px;object-fit:cover;flex:none;background:#1c1c1e}
+  .c-cover{width:32px;height:32px;border-radius:9px}
   .compact .mq{flex:1;font-size:14.5px;font-weight:600;letter-spacing:.1px}
 
   /* --- «добавлен трек»: новый заказ --- */
@@ -68,15 +90,15 @@
   #island[data-state="clip"] .expanded{padding-top:12px;padding-left:12px;padding-right:12px}
   #island[data-state="clip"] .row,#island[data-state="clip"] .prog{padding-left:6px;padding-right:10px}
   .row{display:flex;align-items:center;gap:14px}
-  .e-cover{width:72px;height:72px;border-radius:16px;object-fit:cover;flex:none;background:#1c1c1e;
+  .e-cover{width:72px;height:72px;border-radius:16px;
     box-shadow:0 6px 18px rgba(0,0,0,.5)}
   .e-info{min-width:0;flex:1}
   .expanded .mq{font-size:19px;font-weight:600;line-height:1.25}
-  .e-sub{font:500 14px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;color:rgba(235,235,245,.6);margin-top:3px;
+  .e-sub{font:500 14px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;color:rgba(235,235,245,.78);margin-top:3px;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .e-sub b{color:var(--tint);font-weight:600}
   .prog{display:flex;align-items:center;gap:10px;margin-top:14px;font:600 12px "Segoe UI Variable Text","Segoe UI",sans-serif;
-    color:rgba(235,235,245,.55);font-variant-numeric:tabular-nums}
+    color:rgba(235,235,245,.78);font-variant-numeric:tabular-nums}
   .track{flex:1;height:5px;border-radius:3px;background:rgba(255,255,255,.18);overflow:hidden}
   .track i{display:block;height:100%;width:0;border-radius:3px;transition:width .25s linear;  /* шаг 4 раза в секунду, плавно */
     background:linear-gradient(90deg,rgba(var(--rgb),.95),rgba(255,255,255,.95))}
@@ -88,7 +110,7 @@
   .nothumb .c-cover,.nothumb .e-cover{display:none}
   .nothumb .compact .note,.nothumb .expanded .note{display:grid}
   .compact .note{width:32px;height:32px}
-  .expanded .note{width:56px;height:56px;border-radius:14px}
+  .expanded .note{width:72px;height:72px;border-radius:16px}
 
   /* --- бегущая строка для длинных названий: один проезд до конца и обратно, по расписанию (JS) --- */
   .mq{min-width:0;overflow:hidden;white-space:nowrap;
@@ -109,13 +131,21 @@
   .live:not(.still) .bars i:nth-child(3){transition-duration:20ms,.45s}
   .expanded .bars{height:40px;align-self:flex-start}
   .expanded .bars i{background-size:100% 40px}
-  @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+  @media (prefers-reduced-motion:reduce){
+    *{animation:none!important}
+    .light{display:none}
+    .cover-motion .art::before,.cover-motion .art::after,.cover-motion .glow::after{transition:none}
+  }
 </style></head><body>
 <div id="stage">
   <div id="island" data-state="hidden">
+    <div class="light" id="halo"></div>
+    <div class="surface">
     <div class="glow" id="glow"></div>
+    <div class="light" id="bass-light"></div>
+    <div class="light" id="melody-light"></div>
     <div class="layer compact">
-      <img class="c-cover" alt=""><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
+      <div class="art c-cover"></div><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
       <div class="mq"><span class="t"></span></div>
       <div class="bars"><i></i><i></i><i></i><i></i><i></i><i></i></div>
     </div>
@@ -130,7 +160,7 @@
     <div class="layer expanded">
       <div class="clipbox" id="clipbox"><video id="video" muted autoplay playsinline></video></div>
       <div class="row">
-        <img class="e-cover" alt=""><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
+        <div class="art e-cover"></div><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
         <div class="e-info">
           <div class="mq"><span class="t"></span></div>
           <div class="e-sub" id="sub"></div>
@@ -138,6 +168,7 @@
         <div class="bars"><i></i><i></i><i></i><i></i><i></i><i></i></div>
       </div>
       <div class="prog"><span id="el">0:00</span><div class="track"><i id="fill"></i></div><span id="left"></span></div>
+    </div>
     </div>
   </div>
 </div>
@@ -162,6 +193,7 @@ function setState(s) {
     return;
   }
   state = s; I.dataset.state = s;
+  if (s === "notice" || s === "pill") dimLights();
   if (s === "compact" || s === "expanded" || s === "clip") mqSoon(1500);  // форма устоялась — проехать название
 }
 function hide() {
@@ -204,45 +236,95 @@ setInterval(marqueeRun, 500);
 
 /* --- цвет и содержимое ----------------------------------------------------------------------------- */
 let tintVersion = 0;
-function setTint(rgb, top) {
+function setTint(rgb, top, artLevel = .75) {
   const v = rgb.map(Math.round).join(",");
+  // На светлых обложках подсвечиваем края мягче, чтобы время и подпись остались читаемыми.
+  const scale = Math.min(1, 142 / (.25 * rgb[0] + .65 * rgb[1] + .1 * rgb[2]));
+  document.documentElement.style.setProperty("--art-level", String(artLevel));
+  document.documentElement.style.setProperty("--light-rgb", rgb.map(c => Math.round(c * scale)).join(","));
   document.documentElement.style.setProperty("--rgb", v);
   document.documentElement.style.setProperty("--tint", `rgb(${v})`);
   document.documentElement.style.setProperty("--wave-top", `rgb(${top.map(Math.round).join(",")})`);
 }
-function tint(src) {  // цвет волны — самый «живой» цвет обложки, как у iOS
+function tint(src, keepPrevious = false) {  // цвет волны — самый «живой» цвет обложки, как у iOS
   const version = ++tintVersion;
-  setTint([181, 156, 255], [240, 203, 255]);
+  function fallback() {
+    if (version === tintVersion) setTint([181, 156, 255], [240, 203, 255]);
+  }
+  if (!src || !keepPrevious) fallback();
   if (!src) return;
   const img = new Image();
   img.crossOrigin = "anonymous";  // обложки YouTube и SoundCloud отдаются с CORS; нет — останется фиолетовый
+  img.onerror = fallback;
   img.onload = () => {
     if (version !== tintVersion) return;
     try {
       const c = document.createElement("canvas"); c.width = c.height = 16;
       const x = c.getContext("2d"); x.drawImage(img, 0, 0, 16, 16);
       const d = x.getImageData(0, 0, 16, 16).data;
-      let r = 0, g = 0, b = 0, w = 0;
+      let r = 0, g = 0, b = 0, w = 0, brightness = 0;
       let tr = 0, tg = 0, tb = 0, tw = 0;
       for (let i = 0; i < d.length; i += 4) {
         const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
         const k = (((mx - mn) / 255) ** 2 * (mx / 255) + .002) * d[i + 3] / 255;
         r += d[i] * k; g += d[i + 1] * k; b += d[i + 2] * k; w += k;
         // Светлые участки обложки задают цвет верхушек. Короткие полоски видят только середину градиента.
-        const light = k * ((d[i] + 2 * d[i + 1] + d[i + 2]) / 1020) ** 4;
+        const luma = (d[i] + 2 * d[i + 1] + d[i + 2]) / 1020;
+        brightness += luma * d[i + 3] / 255;
+        const light = k * luma ** 4;
         tr += d[i] * light; tg += d[i + 1] * light; tb += d[i + 2] * light; tw += light;
       }
-      if (!w) return;
+      if (!w) return fallback();
       let rgb = [r / w, g / w, b / w];
       const l = Math.max(...rgb);
-      if (l < 170) rgb = rgb.map(v => v + (255 - v) * (170 - l) / 255);  // тёмный цвет на чёрном не виден — осветлить
+      // Тёмные обложки осветляем с сохранением оттенка, на светлых приглушаем только подложку.
+      if (l < 196) rgb = rgb.map(v => 196 - (l - v) * Math.min(2.6, 196 / Math.max(1, l)));
+      const artLevel = 1 - .5 * fade(.5, .92, brightness / (d.length / 4));
       const top = tw && l >= 120 ? [tr / tw, tg / tw, tb / tw] : rgb;
-      setTint(rgb, top.map((v, i) => .6 * v + .15 * rgb[i] + .25 * 255));
-    } catch (e) {}
+      setTint(rgb, top.map((v, i) => .6 * v + .15 * rgb[i] + .25 * 255), artLevel);
+    } catch { fallback(); }
   };
   img.src = src;
 }
 const cssUrl = u => `url("${u.replace(/["\\\n]/g, encodeURIComponent)}")`;
+
+let artwork = "", requestedArt = "", pendingArt = null, artTimer = 0;
+function showArtwork(src) {
+  const image = src ? cssUrl(src) : "none";
+  const nextB = !!(artwork && src) && !I.classList.contains("art-b");
+  I.style.setProperty(nextB ? "--art-b" : "--art-a", image);
+  if (!src) I.style.setProperty("--art-b", "none");
+  I.classList.toggle("art-b", nextB);
+  I.classList.toggle("nothumb", !src);
+  $("clipbox").style.backgroundImage = image;
+  tint(src, !!artwork);
+  artwork = src;
+}
+function cancelArtwork() {
+  clearTimeout(artTimer);
+  pendingArt = null;
+}
+function loadArtwork(src) {
+  cancelArtwork();
+  requestedArt = src || "";
+  if (!src) return showArtwork("");
+  if (artwork === src) return;
+  // Показываем старую обложку только на время быстрой загрузки. Название
+  // сменилось уже с первым звуком, поэтому не оставляем чужую картинку надолго.
+  const img = pendingArt = new Image();
+  img.decoding = "async";
+  const finish = value => {
+    if (img !== pendingArt) return;
+    cancelArtwork();
+    showArtwork(value);
+  };
+  img.onload = () => finish(src);
+  img.onerror = () => finish("");
+  if (artwork) artTimer = setTimeout(() => {
+    if (img === pendingArt) showArtwork("");
+  }, 650);
+  img.src = src;
+}
 
 function fill(n) {
   document.querySelectorAll(".t").forEach(t => t.textContent = n.title);
@@ -252,12 +334,9 @@ function fill(n) {
     sub.append(sub.textContent ? " · " : "", "заказал ");
     const b = document.createElement("b"); b.textContent = n.user; sub.append(b);
   }
-  I.classList.toggle("nothumb", !n.thumbnail);
-  document.querySelectorAll(".c-cover,.e-cover").forEach(img => {
-    if (n.thumbnail) img.src = n.thumbnail; else img.removeAttribute("src");
-  });
-  $("glow").style.backgroundImage = $("clipbox").style.backgroundImage = n.thumbnail ? cssUrl(n.thumbnail) : "none";
-  tint(n.thumbnail);
+  I.classList.remove("order-only");
+  $("glow").style.backgroundImage = "";
+  loadArtwork(n.thumbnail);
   requestAnimationFrame(marquees);
 }
 
@@ -280,7 +359,10 @@ function notice(a) {
   const image = accepted && a.thumbnail;
   I.classList.toggle("n-nothumb", !image);
   if (image) $("n-cover").src = image; else $("n-cover").removeAttribute("src");
-  if (!eid) $("glow").style.backgroundImage = image ? cssUrl(image) : "none";
+  if (!eid) {
+    I.classList.add("order-only");
+    $("glow").style.backgroundImage = image ? cssUrl(image) : "none";
+  }
   noticeUntil = performance.now() + NOTICE_MS;
   render();
   clearTimeout(noticeTimer);
@@ -362,6 +444,8 @@ let instance, poll = null, missed = 0, lastPush = -Infinity, lastLevels = -Infin
 const liveUpdates = () => events?.readyState === 1 && performance.now() - lastPush < 950;
 function resetPlayer() {
   clearTimeout(pauseTimer); pauseTimer = 0;
+  cancelArtwork();
+  showArtwork("");
   resetBars();
   clearNotices();
   eid = null; booted = moving = false;
@@ -393,10 +477,14 @@ function applyState(s, pushed) {
     resetPlayer(); instance = s.instance; failedClip = null;
     connectOrders(s.orders_seq || 0);
   }
+  I.classList.toggle("cover-motion", s.cover_transition !== false);
+  I.classList.toggle("music-glow", s.music_glow !== false);
+  if (s.music_glow === false) dimLights();
   if (s.widget !== mode) { mode = s.widget; stopClip(); if (mode === "off") clearNotices(); }
   if (!pushed && s.orders_seq > cursor) recoverOrders();
   const n = s.now;
   if (!n || mode === "off") {
+    if (pendingArt) cancelArtwork();
     resetBars();
     booted = true;
     clearTimeout(pauseTimer); pauseTimer = 0;
@@ -404,6 +492,7 @@ function applyState(s, pushed) {
     return render();
   }
   if (!n.playing) {  // пауза, перемотка или следующий трек ищется: островок держит то, что звучало, волна стоит
+    if (pendingArt && n.eid !== eid) { cancelArtwork(); requestedArt = null; }
     resetBars();
     moving = false; I.classList.add("still");
     stopClip();
@@ -423,7 +512,7 @@ function applyState(s, pushed) {
     // открытый виджет (OBS перезагрузил источник посреди трека) считает время от начала трека — сразу капсула.
     // Заказ, который заиграл сразу, сначала показан как «добавлен трек» — раскрытие считается после этого
     expandUntil = Math.max(performance.now(), noticeUntil) + (booted ? s.expand : s.expand - n.elapsed) * 1000;
-  }
+  } else if ((n.thumbnail || "") !== requestedArt) loadArtwork(n.thumbnail);
   base = n.elapsed; at = performance.now(); dur = n.duration; moving = true;
   I.classList.remove("still");
   const key = n.eid + ":" + n.session;  // перемотка или пауза — клип заново с нового места
@@ -446,11 +535,26 @@ function progress() {  // 4 раза в секунду, а не каждый к�
 }
 
 // Пять частотных диапазонов дают шесть точек волны в обоих размерах островка.
+const bassLight = $("bass-light"), melodyLight = $("melody-light"), halo = $("halo");
+function dimLights() {
+  bassLight.style.opacity = melodyLight.style.opacity = halo.style.opacity = "0";
+}
+function pulseLights(values, loudest) {
+  if (!I.classList.contains("music-glow") || !barsVisible()) return;
+  // Берём уже сглаженные значения, не меняя форму волны и не запрашивая звук повторно.
+  const gate = fade(-80, -57, loudest);
+  const bass = gate * fade(.19, .9, .86 * values[0] + .14 * values[1]);
+  const melody = gate * fade(.18, .86, Math.max(values[2], .65 * values[3] + .35 * values[4]));
+  bassLight.style.opacity = bass.toFixed(2);
+  melodyLight.style.opacity = melody.toFixed(2);
+  halo.style.opacity = Math.max(bass, .8 * melody).toFixed(2);
+}
 const meters = Array.from({length:5}, () => ({mean:null, spread:3, db:-100, value:0}));
 const bars = [...document.querySelectorAll(".bars")].map(b => [...b.children]);
 const barsVisible = () => moving && state !== "hidden" && state !== "pill" && state !== "notice";
 let meterKey = null, meterTime = null, midFocus = 0;
 function resetBars(key = null) {
+  dimLights();
   meterKey = key;
   meterTime = null;
   midFocus = 0;
@@ -526,6 +630,7 @@ function drawLevels(lv, now = performance.now()) {
     m.value += (target - m.value) * (1 - Math.exp(-dt / (target > m.value ? attack : release)));
     return m.value;
   });
+  pulseLights(values, loudest);
   waveShape(values, dt).forEach((value, i) => {
     const height = (10 + 87.5 * value).toFixed(1) + "%";
     for (const group of bars) group[i].style.height = height;

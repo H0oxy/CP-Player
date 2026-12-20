@@ -70,6 +70,7 @@ async fn switch_latency() {
         let meta = json!({"title":"local","url":url,"duration":0.6,"repeatable":true});
         let track = Arc::new(Track {
             initial: None,
+            secondary: None,
             checked: Instant::now(),
             meta: meta.clone(),
             site: "localhost".into(),

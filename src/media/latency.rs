@@ -117,7 +117,7 @@ async fn remote_pcm_latency() {
                     let prepared = source.prepare(0.).await.unwrap();
                     (prepared.child, prepared.errors, prepared.bytes)
                 } else {
-                    let mut child = source.decoder(0., false).unwrap();
+                    let mut child = source.decoder(&source.track.audio, 0., false).unwrap();
                     let errors = tokio::spawn(diagnostics(child.stderr.take().unwrap()));
                     let mut pcm = Vec::with_capacity(16384);
                     child

@@ -1,5 +1,24 @@
 # CP Player local latency measurements
 
+## Playback and first-play loudness in 0.8.0
+
+The player prepares three to five upcoming entries (default five) with at most two background downloads. A priority order promotes matching preparation and suspends unrelated preloads until audio is ready. The current playlist keeps playing during that wait. A loopback test checked the first five entries and excluded the sixth.
+
+These are medians from ten isolated runs per version on the same Windows output with muted local WAV playback and leveling disabled. Action times start at the playback command. Intervals measure successive output callbacks across the transition, including the normal device period of about 10 ms. They do not measure silence or include a Twitch round trip.
+
+| Transition | 0.7.7 | 0.8.0 |
+| --- | ---: | ---: |
+| New priority order, command to first output | 39.94 ms | 37.79 ms |
+| Cached priority order, command to first output | 9.48 ms | 9.97 ms |
+| Ready playlist entry, callback interval | 9.99 ms | 10.00 ms |
+| Ready queued order, callback interval | 9.99 ms | 10.01 ms |
+
+Ready transitions stayed within the same device period. The small sample does not establish a general speedup for new orders.
+
+With no local copy, two comparable audio streams for the same recording can compete to deliver decoded PCM. The losing decoder stops once the winner is ready. In five loopback FFmpeg runs with an artificial 450 ms delay on the primary WAV and no delay on the alternate, median time to first PCM fell from 482 ms with only the primary to 28 ms with both. This excludes the audio device. Actual availability and delay depend on the catalogue and network.
+
+On a first play without a stored measurement, a K-weighted 400 ms window updates every 100 ms. The gain targets −14 LUFS and limits sample peaks to −1 dBFS. This is a sample guard, with no true-peak guarantee. FFmpeg's EBU R128 meter measured two eight-second versions of a synthetic music mix at −26.2 and −10.2 LUFS before leveling and −14.3 and −14.1 LUFS after it. The difference fell from 16.0 to 0.2 LU. The test uses an in-memory render and independent metering, so it excludes device latency.
+
 ## Sustained music accents in 0.7.7
 
 The widget still receives the same five levels. It now uses the contrast between the 500–1800 Hz and 1800–5200 Hz bands to keep a melodic peak in place through small fluctuations. A strong attack overrides this preference. The outer bars decay faster than the center. All time constants use elapsed milliseconds. The bass bar interpolates over 20 ms in CSS and the other five over 80 ms.

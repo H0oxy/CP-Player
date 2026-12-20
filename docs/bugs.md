@@ -1,5 +1,19 @@
 # Bugs and pitfalls
 
+## First plays have inconsistent volume
+
+- **Symptom** Uncached songs could start much louder or quieter than previously downloaded tracks.
+- **Cause** A missing loudness measurement and a measured correction of zero both returned zero. The first play bypassed leveling.
+- **Fix** Keep a measured correction, including zero, for the entire track. Otherwise use a running K-weighted estimate before splitting the two outputs when normalization is enabled. Keep its state through interruptions and seeks.
+- **Verification** Tests exercise both outputs, silence, peaks, the disabled path and recovery. FFmpeg measured a 0.2 LU difference between two initially 16 LU apart versions of the same mix. See [measurements](latency.md#playback-and-first-play-loudness-in-080).
+
+## Artwork can wash out the timer or dim the music wave
+
+- **Symptom** On the White Album the artist and time were hard to read. Dark covers produced dull bars. A late image could also arrive after a new track started.
+- **Cause** One background opacity and an unrestricted highlight brightness did not cover the range of real artwork. Loading images and sampling colors finish asynchronously.
+- **Fix** Dim the blurred backdrop according to the average brightness, lift dark accents and ignore stale results. Use the default tint when the browser prevents pixel access. A slow or missing image falls back to the note.
+- **Verification** Checked five real covers in both layouts in Edge, including bright white, saturated green, dark red and a cross-origin image with restricted pixels. The web tests cover late responses and independent switches for transitions and glow.
+
 ## The music wave loses a sustained accent to small fluctuations
 
 - **Symptom** The tallest bar moved back and forth during sustained notes. In one 58-frame passage of Gravity the fourth bar led for only 21 frames.
@@ -18,7 +32,8 @@
 
 - **Symptom** Music stops early and the next track starts. A viewer order may be marked played.
 - **Cause** In 0.6.6 the first bytes from FFmpeg ruled out the "no audio" error. Any subsequent end of the PCM pipe set the completion flag. The player never checked the exit status, and a fresh stream URL was only retried for an exception after 30 minutes. Even a clean exit can carry a truncated download.
-- **Fix** The Rust player drains diagnostics in parallel, checks the decoder exit status and compares actual rendered frames plus the seek offset with the expected duration. A tolerance of 0.35 to 2 seconds allows for timestamp and metadata rounding. The cache also checks FFmpeg's output duration. The same queue entry gets two retries from its rendered position with a complete cached file or refreshed URL. If playback already started and both fail, the player pauses with a notice. A manual skip still works. If no frames ever played, the ordinary failed-start and refund rules apply.
+- **Fix** The Rust player drains diagnostics in parallel, checks the decoder exit status and compares actual rendered frames plus the seek offset with the expected duration. A tolerance of 0.35 to 2 seconds allows for timestamp and metadata rounding. The cache also checks FFmpeg's output duration. Retry from the rendered position with a complete cached file or a refreshed URL. After two short retries, a recognized network outage on an interrupted entry triggers waits of 2, 4, 8 and then 15 seconds between attempts. Other persistent failures pause the entry with a notice. A manual skip still works. If no frames ever played, the ordinary failed-start and refund rules apply.
+- **Outage test** A loopback server cut the stream after 0.750 seconds, rejected the cache request and both fast retries with HTTP 503, then recovered. Playback resumed at 0.750 seconds and the order received a single final reply.
 - **Verification** A simulated FFmpeg error after 0.25 seconds of a 180-second track returned success in the original player. The Rust regression test covers unsuccessful exit, short successful output, valid completion after a seek, and unknown duration. A loopback HTTP test with real FFmpeg, yt-dlp and CPAL truncates a three-second order at 0.75 seconds, checks the resumed offset, and verifies a single final reply. A separate test checks that failed retries preserve the order, next item and position.
 - **Unknown duration** In 0.7.1 the player rejects unverified audio shorter than three seconds and compares a streamed ending against an independent cache download or a second metadata lookup. A loopback test sends a 0.75-second WAV with no catalogue duration and verifies that playback resumes on the same entry. If the origin delivers identical, valid truncated copies of at least three seconds with no authoritative duration, the intended length remains unknowable.
 

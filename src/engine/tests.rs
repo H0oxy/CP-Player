@@ -27,24 +27,25 @@ fn lookahead_follows_orders_and_playlist_edits_without_consuming_them() {
             .map(|t| t.meta["title"].clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(titles(&mut e), [json!("Song 2"), json!("Song 3")]);
+    assert_eq!(titles(&mut e), ["Song 2", "Song 3", "Song 4", "Song 1"]);
+    e.s["prefetch_count"] = json!(3);
     e.command(&json!({"cmd":"pl_move","url":track(4)["url"],"to":1}));
-    assert_eq!(titles(&mut e), [json!("Song 4"), json!("Song 2")]);
+    assert_eq!(titles(&mut e), ["Song 4", "Song 2", "Song 3"]);
     let a = enqueue(&mut e, 5);
-    assert_eq!(titles(&mut e), [json!("Song 5"), json!("Song 4")]);
+    assert_eq!(titles(&mut e), ["Song 5", "Song 4", "Song 2"]);
     let b = enqueue(&mut e, 6);
     let c = enqueue(&mut e, 7);
     e.command(&json!({"cmd":"q_move","eid":c,"to":0}));
-    assert_eq!(titles(&mut e), [json!("Song 7"), json!("Song 5")]);
+    assert_eq!(titles(&mut e), ["Song 7", "Song 5", "Song 6"]);
     e.command(&json!({"cmd":"remove","eid":a}));
-    assert_eq!(titles(&mut e), [json!("Song 7"), json!("Song 6")]);
+    assert_eq!(titles(&mut e), ["Song 7", "Song 6", "Song 4"]);
     e.position = 42.;
     e.play_now(c);
-    assert_eq!(titles(&mut e), [json!("Song 6"), json!("Song 1")]);
+    assert_eq!(titles(&mut e), ["Song 6", "Song 1", "Song 4"]);
     e.finish(true);
     e.take_next();
     assert_eq!(e.current.as_ref().unwrap().id, b);
-    assert_eq!(titles(&mut e), [json!("Song 1"), json!("Song 4")]);
+    assert_eq!(titles(&mut e), ["Song 1", "Song 4", "Song 2"]);
     e.finish(true);
     e.take_next();
     assert_eq!(e.position, 41.);
@@ -54,6 +55,42 @@ fn lookahead_follows_orders_and_playlist_edits_without_consuming_them() {
     e.lib.set_pos(&other, 1);
     assert_eq!(titles(&mut e), [json!("Song 9"), json!("Song 8")]);
     assert_eq!(e.lib.peek().unwrap().1, 1);
+}
+
+#[tokio::test]
+async fn priority_request_promotes_its_lookup_and_cancels_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let (mut head, mut other) = {
+        let mut e = app.inner.lock();
+        let pid = e.lib.active.clone();
+        e.lib.add(&pid, vec![track(1)]);
+        e.take_next();
+        e.s["orders_first"] = json!(true);
+        let head_id = enqueue(&mut e, 2);
+        enqueue(&mut e, 3);
+        let mut job = |i: usize| {
+            let (promoted, rx) = tokio::sync::watch::channel(false);
+            let item = e.orders[i].clone();
+            e.upcoming.push(Preload {
+                item,
+                task: tokio::spawn(std::future::pending()),
+                promoted,
+            });
+            rx
+        };
+        let head = job(0);
+        let other = job(1);
+        e.prefetch_next();
+        assert_eq!(e.upcoming.len(), 1);
+        assert_eq!(e.upcoming[0].item.id, head_id);
+        assert_eq!(e.current.as_ref().unwrap().meta, track(1));
+        e.upcoming.pop().unwrap().task.abort();
+        (head, other)
+    };
+    head.changed().await.unwrap();
+    assert!(*head.borrow());
+    assert!(other.changed().await.is_err());
 }
 
 #[tokio::test]
@@ -83,6 +120,33 @@ async fn unavailable_preload_refunds_once_and_does_not_skip_the_next_order() {
 }
 
 #[test]
+fn extended_network_retries_respect_manual_pause_and_skip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let first = enqueue(&mut e, 1);
+    let next = enqueue(&mut e, 2);
+    e.take_next();
+    e.position = 19.5;
+    for n in [0, 1, 2, 3, 5, u8::MAX] {
+        assert!(e.retry(n, &anyhow::anyhow!("getaddrinfo failed")));
+        assert_eq!(e.snapshot()["now"]["eid"], first);
+        assert_eq!(e.snapshot()["now"]["reconnecting"], true);
+        assert_eq!(e.elapsed(), 19.5);
+        assert!(replies.try_recv().is_err());
+    }
+    let generation = e.generation;
+    e.command(&json!({"cmd":"pause","eid":first}));
+    assert!(e.paused && !e.reconnecting && e.generation != generation);
+    e.command(&json!({"cmd":"skip","eid":first}));
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().id, next);
+    assert!(!e.paused && !e.reconnecting);
+    assert_eq!(replies.try_recv().unwrap(), ("1".into(), false));
+    assert!(replies.try_recv().is_err());
+}
+
+#[test]
 fn failed_reconnect_keeps_order_position_and_next_item() {
     let dir = tempfile::tempdir().unwrap();
     let (app, mut answers) = App::new(dir.path());
@@ -93,7 +157,7 @@ fn failed_reconnect_keeps_order_position_and_next_item() {
     e.position = 45.25;
     assert!(e.retry(0, &anyhow::anyhow!("reset")));
     assert!(e.retry(1, &anyhow::anyhow!("timeout")));
-    assert!(!e.retry(2, &anyhow::anyhow!("offline")));
+    assert!(!e.retry(2, &anyhow::anyhow!("HTTP Error 404: not found")));
     assert_eq!(e.snapshot()["now"]["eid"], first);
     assert_eq!(e.snapshot()["queue"][0]["eid"], next);
     assert_eq!(e.elapsed(), 45.25);
@@ -316,6 +380,7 @@ async fn arriving_orders_are_cached_while_playing_and_switch_offline() {
         item.meta["duration"] = json!(3.);
         let t = Track {
             initial: None,
+            secondary: None,
             checked: Instant::now(),
             meta: item.meta.clone(),
             site: "localhost".into(),
@@ -355,12 +420,15 @@ async fn arriving_orders_are_cached_while_playing_and_switch_offline() {
         add(&mut e, 2);
         add(&mut e, 3);
         let third = add(&mut e, 4);
+        add(&mut e, 5);
+        add(&mut e, 6);
+        add(&mut e, 7);
         e.command(&json!({"cmd":"q_move","eid":third,"to":0}));
         e.wake();
         (e.cache.clone(), third)
     };
     timeout(Duration::from_secs(3), async {
-        while [2, 4]
+        while [2, 3, 4, 5, 6]
             .iter()
             .any(|n| cache.file(&url_key(&format!("{base}/{n}.wav"))).is_none())
         {
@@ -369,7 +437,7 @@ async fn arriving_orders_are_cached_while_playing_and_switch_offline() {
     })
     .await
     .unwrap();
-    assert!(cache.file(&url_key(&format!("{base}/3.wav"))).is_none());
+    assert!(cache.file(&url_key(&format!("{base}/7.wav"))).is_none());
     assert_eq!(app.inner.lock().snapshot()["now"]["eid"], first);
     server.abort();
     let _ = server.await;
@@ -404,6 +472,7 @@ async fn cached_order_survives_offline_catalog_and_missing_cable() {
     let meta = json!({"url":url,"title":"Offline copy","duration":1.,"repeatable":true});
     let track = Arc::new(Track {
         initial: None,
+        secondary: None,
         checked: Instant::now(),
         meta: meta.clone(),
         audio: Stream {
@@ -472,7 +541,7 @@ async fn cached_order_survives_offline_catalog_and_missing_cable() {
         e.generation
     };
     timeout(Duration::from_secs(8), async {
-        while cache.gain(&key) == 0. {
+        while cache.gain(&key).is_none() {
             sleep(Duration::from_millis(25)).await;
         }
     })
@@ -482,6 +551,89 @@ async fn cached_order_survives_offline_catalog_and_missing_cable() {
     assert_eq!(replies.try_recv().unwrap(), ("offline".into(), true));
     assert_eq!(app.inner.lock().previous.back().unwrap().gain, Some(0.));
     assert!(dir.path().join("loudness.json").exists());
+}
+
+#[tokio::test]
+#[ignore = "Uses a loopback outage, FFmpeg and muted Windows audio"]
+async fn auto_resume_waits_out_a_long_outage_and_answers_once() {
+    use axum::{Router, response::IntoResponse, routing::get};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/music.wav", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let requests = count.clone();
+    let routes = Router::new().route(
+        "/music.wav",
+        get(move |headers| {
+            let n = requests.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n == 0 {
+                    return ([("content-type", "audio/wav")], wav(33075)).into_response();
+                }
+                // First cache copy and the two normal retries all fail.
+                if n <= 3 {
+                    return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                full(headers).await
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let id = {
+        let mut e = app.inner.lock();
+        e.s["volume_self"] = json!(0.);
+        e.s["volume_stream"] = json!(0.);
+        let mut item = regression::local(&mut e, Origin::Order("resume".into()), url.clone());
+        let id = item.id;
+        let track = Arc::get_mut(&mut item.ready)
+            .unwrap()
+            .get_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap();
+        Arc::get_mut(track).unwrap().meta["direct_format"] = json!("wav");
+        e.select_entry(item, 0.);
+        id
+    };
+    let worker = tokio::spawn(run(app.inner.clone()));
+    let start = Instant::now();
+    let mut interrupted = false;
+    timeout(Duration::from_secs(14), async {
+        loop {
+            {
+                let e = app.inner.lock();
+                assert_eq!(e.current.as_ref().unwrap().id, id);
+                assert!(!e.paused && replies.try_recv().is_err());
+                interrupted |= e.reconnecting;
+                if interrupted && e.session == 2 && e.playback.live() && !e.reconnecting {
+                    assert!((e.position - 0.75).abs() < 0.001);
+                    assert!(e.current.as_ref().unwrap().live_gain.is_some());
+                    println!(
+                        "resumed at {:.3} s after {:?}, {} requests",
+                        e.position,
+                        start.elapsed(),
+                        count.load(Ordering::SeqCst)
+                    );
+                    break;
+                }
+            }
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(5), replies.recv())
+            .await
+            .unwrap(),
+        Some(("resume".into(), true))
+    );
+    assert!(replies.try_recv().is_err());
+    assert_eq!(app.inner.lock().log.len(), 1);
+    worker.abort();
+    server.abort();
 }
 
 #[tokio::test]
@@ -514,6 +666,7 @@ async fn check_recovery(duration: f64) {
         let item = engine.entry(Origin::Order("oid".into()), meta.clone(), "tester".into());
         let track = Track {
             initial: None,
+            secondary: None,
             checked: Instant::now(),
             meta,
             site: "localhost".into(),
