@@ -174,6 +174,15 @@ async fn portable_with_bundled_tools() -> Result<()> {
         levels.len() == 5 && levels.iter().any(|v| *v > -80.),
         "{levels:?}"
     );
+    let stereo = get("api/levels?stereo=true")
+        .send()
+        .await?
+        .json::<Vec<f32>>()
+        .await?;
+    ensure!(
+        stereo.len() == 7 && stereo[5..].iter().any(|v| *v > -80.),
+        "{stereo:?}"
+    );
     ensure!(now["clip"] == true, "{now}");
     let clip = get(&format!("clip?eid={}&t=0", now["eid"]))
         .send()

@@ -43,7 +43,7 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:var(--knob);height
 input[type=range]::-moz-range-track{height:5px;background:#fff3;border-radius:8px}input[type=range]::-moz-range-progress{height:5px;background:#f4f3f7;border-radius:8px}input[type=range]::-moz-range-thumb{background:white;border:0}
 input[type=range]:hover::-webkit-slider-thumb{transform:scale(1.22)}
 .scrub input[type=range]{--knob:10px;--empty:#ffffff3d}
-.transport{grid-area:buttons;display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:clamp(12px,1.9vh,26px);align-self:end}.transport>button{color:#eae7f1;width:42px;height:42px}.transport>button svg{width:26px;height:26px}.transport .more{border:1px solid #ffffff30;background:#ffffff0b;width:33px;height:33px;margin:0 4px}.more:hover{background:#fff2}.transport .more svg{width:21px}
+.transport{grid-area:buttons;display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:clamp(12px,1.9vh,26px);align-self:end}.transport>button{color:#eae7f1;width:42px;height:42px}.transport>button svg{width:26px;height:26px}.transport #b-ban{color:var(--sub,#bab6c5)}.transport #b-ban:is(:hover,.armed){color:#ff737b;background:#ff54601a}
 .central{gap:clamp(22px,3vw,50px);justify-content:center}.central .icon{width:49px;height:49px;color:white}.central .icon svg{width:33px;height:33px}.central .pause{width:clamp(54px,7.3vh,70px);height:auto;aspect-ratio:1;background:#faf9ff;color:#151319;box-shadow:0 4px 13px #0002}.central .pause:hover{box-shadow:0 0 0 5px #fff2}.central .pause svg{width:29px;height:29px}
 .wave{display:inline-flex;gap:2px;height:18px;align-items:center;flex:none;color:rgb(var(--art))}.wave i{width:3px;border-radius:3px;height:28%;background:currentColor;animation:wave var(--speed) ease-in-out infinite alternate;animation-delay:var(--delay)}.wave i:nth-child(2){height:55%}.wave i:nth-child(3){height:76%}.wave i:nth-child(4){height:42%}
 @keyframes wave{from{transform:scaleY(.5)}to{transform:scaleY(var(--peak))}}.stopped .wave i{animation:none;height:21%}
@@ -84,7 +84,7 @@ dialog[open]{animation:open .2s ease-out}dialog::backdrop{background:#0007;backd
 .dockNav{display:flex;position:fixed;bottom:max(10px,env(safe-area-inset-bottom));width:min(95%,480px);left:50%;transform:translateX(-50%);border-radius:34px;padding:5px;gap:2px;z-index:6}.dockNav .tab{height:53px;padding:0 2px;margin:0;gap:3px;flex-direction:column;border-radius:30px;font-size:11px;letter-spacing:-.01em;text-align:center}.dockNav .tab span{display:block}.dockNav .tab.on{color:#d7bdff;background:#ffffff19}.dockNav .tab svg{width:21px;height:21px;color:inherit}
 main{scroll-padding-bottom:100px}.below{padding-bottom:99px}.page{padding-bottom:180px;padding-top:23px}.miniplayer{bottom:83px;left:2.5%;width:95%;padding:7px 12px 7px 8px;gap:9px;border-radius:21px}.miniplayer img{width:39px;height:39px}.miniplayer .icon{width:33px;height:33px}.miniplayer .icon svg{width:21px;height:21px}.toast{bottom:150px}.phead{margin-bottom:20px}
 .hero{--size:clamp(108px,25vw,148px);grid-template-areas:"art meta" "time time" "buttons buttons";gap:0 18px;padding:23px 0 17px}.meta{padding:0}.meta h1,.meta h1.long{font-size:clamp(25px,5.5vw,32px);line-height:1.12;margin:9px 0 5px;display:-webkit-box;white-space:normal;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
-.meta h1.long{font-size:clamp(21px,4.9vw,28px)}.playing,.origin{font-size:12px}.artist{font-size:16px}.bigart{border-radius:13px}.transport{margin-top:3px;padding:0 2px}.central{gap:clamp(16px,5vw,32px)}.central .icon svg{width:29px;height:29px}.central .pause svg{width:24px;height:24px}.transport>button svg{width:24px;height:24px}.transport .more{width:30px;height:30px}.scrub{margin-top:13px}.counter{font-size:12px}
+.meta h1.long{font-size:clamp(21px,4.9vw,28px)}.playing,.origin{font-size:12px}.artist{font-size:16px}.bigart{border-radius:13px}.transport{margin-top:3px;padding:0 2px}.central{gap:clamp(16px,5vw,32px)}.central .icon svg{width:29px;height:29px}.central .pause svg{width:24px;height:24px}.transport>button svg{width:24px;height:24px}.scrub{margin-top:13px}.counter{font-size:12px}
 .sliderbox label,.sliderbox small{font-size:13px}.sliderbox{column-gap:5px}.sliderbox input[type=range]{--knob:13px}.sliderbox .icon svg{width:19px;height:19px}.mixpanel{padding:10px 0 8px;gap:25px;margin-bottom:12px}.song{min-height:61px;padding:8px 6px;margin:0 -6px}.artbox{width:42px;height:42px}.song:before{left:58px}.tracktxt b{font-size:14px}.tracktxt small{margin-top:1px}.song .grip{display:none}.requested{width:89px;font-size:12px}.barHead{margin-bottom:4px}.queue .barHead h2,.studio h2{font-size:19px}.following{margin-top:15px}.following .barHead h2{font-size:18px}.studio .preview{height:115px}.group{padding:0 13px}.grid{grid-template-columns:1fr 1fr;gap:18px 14px}.record{gap:16px;margin-bottom:18px}.record .flex{margin-top:10px}.record h1{font-size:23px}.record .pill{padding:10px 12px}.phead h1{font-size:28px}.phead .pill{padding:9px 13px}.hero .origin{display:none}.onlyDock{display:flex}.coverInfo{font-size:12px;color:#cdc6d9;margin-top:8px;gap:5px;max-width:100%;justify-content:flex-start}.coverInfo svg{width:13px;height:13px}.wave{height:16px}
 }
 @media(min-width:681px){.mobileHead,.coverInfo{display:none}}
@@ -134,6 +134,9 @@ body.grabbing,body.grabbing *{cursor:grabbing!important;user-select:none!importa
 .heartbit{position:fixed;z-index:18;border-radius:50%;pointer-events:none;background:#fd89b8;width:5px;height:5px;box-shadow:0 0 6px #ff5f8c66}
 input[type=range]:active{--thick:7px}.segment{position:relative;isolation:isolate}.segment button{position:relative}.segment button.on{transition:background .22s}
 .wash::before,.page{animation:none}
+@media (prefers-reduced-motion:no-preference){
+  #t-now.cover-motion :is(.wash,.preview)::before{transition:background-image .78s ease-in-out}
+}
 .following .song{padding-right:8px}.toast{font-size:13px}
 @media(max-width:680px){.song[data-lane] .grip{margin:0 -5px 0 -7px;width:26px;height:39px}.song .grip svg{width:18px!important}.toast{bottom:86px}.song[data-lane] .tracktxt small{gap:4px}}
 @media(max-width:390px){.song[data-lane] .grip{width:24px}.page .song[data-lane] .grip{margin-right:0}.toast{padding:10px 12px;gap:11px;font-size:12px}}
@@ -220,7 +223,7 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
 :root{--dim:#b8b6c1;--bg:var(--base);--raised:#ffffff10;--line-hi:#ffffff27;--accent-bg:#c9abff23;--accent-hi:var(--lilac);--on-accent:#251737;--danger:var(--bad);--danger-bg:#ff797921;--warn:#ffd08c;--warn-bg:#e89b3a17;--off:#9998a8;--faint:var(--mute);--heart:#fc7bab;--hover:#ffffff12}
 .hidden{display:none!important}
 ul.list{list-style:none;padding:0;margin:0}
-.i.f,#b-back svg,#b-skip svg,#mini-next svg,#mini-play svg,#pl-listen svg{fill:currentColor;stroke:none}
+.i.f,#b-back svg,#b-skip svg,#mini-back svg,#mini-next svg,#mini-play svg,#pl-listen svg{fill:currentColor;stroke:none}
 .on .dot,.identity.on i{background:var(--ok)}
 .dot,.identity .avatar i{background:var(--bad)}
 .identity .col{text-overflow:ellipsis;overflow:hidden}
@@ -285,7 +288,13 @@ button:is(.tile,.plist,.brand):disabled{opacity:1}
 .sw{position:relative;height:26px;width:44px;background:#53535c;border-radius:20px;flex:none}
 .sw:after{content:"";position:absolute;background:white;left:3px;top:3px;width:20px;height:20px;border-radius:50%;transition:transform .15s}
 .sw.on{background:#36bc70}.sw.on:after{transform:translateX(18px)}
-.save{position:sticky;bottom:96px;width:100%;min-height:42px;box-shadow:0 4px 18px #0006;z-index:1}
+[aria-invalid="true"]{outline:2px solid #ff787e}
+.save-note{font-size:12px;color:#b9b4c6;line-height:1.35;overflow-wrap:anywhere}
+.save-note.error{color:#ff9097}
+.save-note:empty{display:none}
+.secret{position:relative;width:100%;min-width:0}.secret .inp{padding-right:44px}
+.secret .icon{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:34px;height:34px}
+.secret .icon[aria-pressed=true]{color:var(--tint)}
 #t-set,#t-tw,#t-ban{max-width:920px}
 #t-set{scroll-padding-bottom:148px}
 .list .item:not(.song){display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
@@ -306,7 +315,7 @@ em{font-style:normal;color:var(--lilac)}
 .toast.out{opacity:0;transition:opacity .25s}#mini.show~#toasts{bottom:100px}
 dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--danger)}
 @media(max-width:680px){
- #toasts{bottom:91px}#mini.show~#toasts{bottom:152px}.save{bottom:151px}
+ #toasts{bottom:91px}#mini.show~#toasts{bottom:152px}
  .card{padding:14px}.list .item:not(.song){gap:8px}
  .record .flex{gap:5px}.record .pill{min-height:35px;font-size:13px}
  .song .icon{flex:none}
@@ -351,6 +360,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><g stroke="none" fill="currentColor"><circle cx="4.7" cy="12" r="1.85"/><circle cx="12" cy="12" r="1.85"/><circle cx="19.3" cy="12" r="1.85"/></g></symbol>
   <symbol id="i-twitch" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" fill-rule="evenodd" d="M5 2h17v12l-5 5h-4l-3 3H7v-3H2V7zm2 2v11h4v3l3-3h3l3-3V4zm4 3h2v5h-2zm5 0h2v5h-2z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
   <symbol id="i-grip" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14"/></symbol>
@@ -409,7 +419,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
           <div class="central flex"><button id="b-back" class="icon" title="Сначала или предыдущий" aria-label="Сначала или предыдущий"><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button>
             <button class="icon pause" id="b-play" title="Пауза"><svg class="i f" id="play-ico"><use href="#i-pause"/></svg></button>
             <button id="b-skip" class="icon" title="Следующий" aria-label="Следующий"><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button></div>
-          <button id="b-more" class="icon more" title="Действия с треком" aria-label="Действия с треком"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg></button>
+          <button id="b-ban" class="icon" title="В стоп-лист и пропустить" aria-label="В стоп-лист и пропустить"><svg class="i" aria-hidden="true"><use href="#i-ban"/></svg></button>
         </div>
       </div>
       <div class="ask hidden" id="like-ask">
@@ -528,8 +538,8 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <div class="card form">
     <div class="rowh"><b>Аккаунт Twitch</b></div>
     <div><span class="lbl">Client ID приложения Twitch</span>
-      <div class="field"><input class="inp" id="tw-client-id" placeholder="Вставьте Client ID из dev.twitch.tv/console/apps" maxlength="100" autocomplete="off">
-        <button class="pbtn" id="tw-client-save">Сохранить</button></div></div>
+      <div class="field"><div class="secret"><input class="inp" id="tw-client-id" placeholder="Вставьте Client ID из dev.twitch.tv/console/apps" maxlength="100" type="password" autocomplete="off" spellcheck="false" aria-label="Client ID Twitch"><button type="button" class="icon" aria-label="Показать Client ID" title="Показать Client ID" aria-pressed="false" id="tw-reveal"><svg class="i"><use href="#i-eye"/></svg></button></div>
+      </div><div class="save-note" id="tw-status" role="status"></div><button type="button" class="tint hidden" id="tw-status-retry">Повторить</button></div>
     <details><summary>Как получить Client ID</summary><ol>
       <li>Откройте <b>dev.twitch.tv/console/apps</b> и войдите в свой аккаунт Twitch.</li>
       <li>Нажмите «Register Your Application».</li>
@@ -546,8 +556,8 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   </div>
   <div class="h">Награды «заказ музыки» <span class="count" id="tw-count">0</span></div>
   <div class="note hidden" id="tw-unsaved" role="alert">
-    <span>Изменения уже в Twitch. Сохраните привязку наград на этом компьютере до выхода.</span>
-    <button class="gbtn" id="tw-retry">Сохранить</button>
+    <span>Изменения уже в Twitch. Не удалось записать привязку наград на компьютере.</span>
+    <button class="gbtn" id="tw-retry">Повторить</button>
   </div>
   <ul class="list tw" id="tw-list"></ul>
   <div class="hidden" id="tw-discovered">
@@ -563,7 +573,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     </div>
     <div><span class="lbl">Подсказка зрителю</span><input class="inp" id="tw-prompt" maxlength="200"
       value="Ссылка на YouTube, RuTube, VK… или название песни"></div>
-    <div class="field"><button class="pbtn" id="tw-save">Создать</button><button class="gbtn hidden" id="tw-cancel">Отмена</button></div>
+    <div class="field"><button class="pbtn" id="tw-save">Создать</button><button class="gbtn hidden" id="tw-cancel">Готово</button><span id="reward-status" class="save-note" role="status"></span><button type="button" class="tint hidden" id="reward-status-retry">Повторить</button></div>
     <div class="hint">Зритель пишет ссылку или название, трек встаёт в очередь «Сейчас». Для незавершённых заказов отказ,
       пропуск до 30 с воспроизведения или выход из Плеера запускают возврат баллов. Подтверждение — в «Истории».
       Если Twitch сразу отмечает награду выполненной, вернуть баллы нельзя. Нужен статус компаньона или партнёра.</div>
@@ -571,7 +581,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 </section>
 
 <!-- ============ Настройки ============ -->
-<section id="t-set" class="hidden canvas page"><div class="phead"><h1>Настройки</h1></div>
+<section id="t-set" class="hidden canvas page"><div class="phead"><h1>Настройки</h1><span class="save-note" id="s-status" role="status">Автосохранение</span><button type="button" class="tint hidden" id="s-status-retry">Повторить</button></div>
   <div class="note hidden" id="s-load-error" role="alert">
     <span>Не удалось загрузить настройки.</span>
     <button class="pbtn" id="s-retry">Повторить</button>
@@ -580,7 +590,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <div class="card form">
     <div class="rowh"><b>Звук</b></div>
     <div><span class="lbl">Себе — наушники</span><select id="s-dev-self"></select></div>
-    <div><span class="lbl">На стрим — устройство, которое захватывает OBS</span><select id="s-dev-stream"></select></div>
+    <div><span class="lbl">На стрим — устройство, которое захватывает OBS</span><select id="s-dev-stream"></select><div class="hint">Смена устройства вступит в силу со следующего трека.</div></div>
     <label class="check"><input type="checkbox" id="s-norm"><span>Одинаковая громкость треков
       <small>Применяется со следующего трека. Плеер выравнивает громкость уже при первом прослушивании.
         Для заранее измеренных треков он применяет точную поправку. Громкость «Себе» и «На стрим» регулируется отдельно.</small></span></label>
@@ -606,7 +616,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     </select></label>
     <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Анимации обложек и переходов</span></label>
     <label class="check"><input type="checkbox" id="s-music-glow" checked><span>Свечение виджета в такт музыке
-      <small>Цвет зависит от обложки, яркость меняется вместе с музыкой.</small></span></label>
+      <small>Цвет зависит от обложки. Левая и правая стороны реагируют на свои звуковые каналы.</small></span></label>
   </div>
   <div class="card form">
     <div class="rowh between"><b>Заказы зрителей</b><button class="tint" data-goto="ban">Стоп-лист</button></div>
@@ -626,7 +636,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <div class="card form">
     <div class="rowh between"><b>Twitch</b><button class="tint" data-goto="tw">Награды</button></div>
     <div><span class="lbl">Client ID приложения Twitch</span>
-      <input class="inp" id="s-client-id" placeholder="Вставьте Client ID из dev.twitch.tv/console/apps" maxlength="100" autocomplete="off">
+      <div class="secret"><input class="inp" id="s-client-id" placeholder="Вставьте Client ID из dev.twitch.tv/console/apps" maxlength="100" type="password" autocomplete="off" spellcheck="false" aria-label="Client ID Twitch"><button type="button" class="icon" aria-label="Показать Client ID" title="Показать Client ID" aria-pressed="false" id="s-reveal"><svg class="i"><use href="#i-eye"/></svg></button></div>
       <div class="hint">Нужен для входа в Twitch и создания наград. При смене Client ID потребуется заново войти на вкладке Twitch.</div></div>
   </div>
   <div class="card form">
@@ -635,15 +645,20 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       <div class="url"><span class="mono" id="u-panel"></span><button class="mini" data-copy="u-panel" title="Скопировать"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
     <div><span class="lbl">Виджет OBS — 500×440 для всех тем и клипов, 500×170 для мини-режима</span>
       <div class="url"><span class="mono" id="u-widget"></span><button class="mini" data-copy="u-widget" title="Скопировать"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
+    <details><summary>Крупный виджет · 2×</summary>
+      <p class="hint">Для чёткой картинки задайте ширину источника 1000 и высоту 880 (для мини — 340). Уменьшите виджет до нужного размера в сцене OBS.</p>
+      <div class="url"><span class="mono" id="u-widget-hd"></span><button class="mini" data-copy="u-widget-hd" title="Скопировать адрес 2×"><svg class="i"><use href="#i-copy"/></svg></button></div>
+    </details>
   </div>
   </fieldset>
-  <button class="pbtn save" id="s-save" disabled><svg class="i"><use href="#i-check"/></svg>Сохранить</button>
+
 </section>
 </main>
 
 <div id="mini" class="miniplayer glass">
   <img alt="" id="mini-art">
   <button class="tracktxt" data-goto="now"><b class="cut" id="mini-title"></b><small class="cut" id="mini-artist"></small></button>
+  <button id="mini-back" class="icon" title="Сначала или предыдущий" aria-label="Сначала или предыдущий"><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button>
   <button id="mini-play" class="icon" title="Пауза" aria-label="Пауза"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></button><button id="mini-next" class="icon" title="Следующий" aria-label="Следующий"><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
 </div>
 <nav class="dockNav glass" aria-label="Разделы">
@@ -657,7 +672,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 <dialog id="menu" aria-labelledby="menu-title">
   <div class="dhead between"><h2 id="menu-title"></h2><button id="dismiss" class="icon tiny" title="Закрыть" aria-label="Закрыть"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div id="menu-items"></div>
-  <button class="menuitem danger hidden" id="b-ban"><svg class="i" aria-hidden="true"><use href="#i-ban"/></svg>В стоп-лист и пропустить</button>
+
   <div id="pl-new" class="field hidden"><input class="inp" id="pl-new-name" placeholder="Название плейлиста" maxlength="60">
     <button class="pbtn" id="pl-new-ok">Создать</button></div>
   <div id="q-import" class="hidden">
@@ -700,10 +715,10 @@ function thumb(src) {
   return img;
 }
 
-async function post(path, data) {
+async function post(path, data, keepalive = false) {
   try {
     const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-CP-Player": "1"},
-                                 body: JSON.stringify(data)});
+                                 body: JSON.stringify(data), keepalive});
     if (!r.ok) return {ok: false, error: "Ошибка запроса (" + r.status + ")"};
     return await r.json();
   } catch { return {ok: false, error: "Плеер не отвечает"}; }
@@ -731,18 +746,19 @@ function text(id, value) {
   const x = $(id);
   if (x.textContent !== value) x.textContent = value;
 }
-function toast(message, undo) {
+function toast(message, undo, delay = 5400, label = "Отменить") {
   const t = h("div", {class: "toast flex", text: message});
-  if (undo) t.append(h("button", {class:"tint", text:"Отменить", onclick: () => { t.remove(); undo(); }}));
+  if (undo) t.append(h("button", {class:"tint", text:label, onclick: () => { t.remove(); undo(); }}));
   $("toasts").append(t);
-  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 300); }, 5400);
+  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 300); }, delay);
   while ($("toasts").children.length > 3) $("toasts").firstChild.remove();
+  return t;
 }
 const menu = $("menu");
 function openMenu(title, actions=[], panel="menu-items") {
   text("menu-title", title);
   $("menu-items").replaceChildren(...actions);
-  for (const id of ["menu-items","q-import","pl-new","b-ban"]) $(id).classList.toggle("hidden", id !== panel);
+  for (const id of ["menu-items","q-import","pl-new"]) $(id).classList.toggle("hidden", id !== panel);
   if (!menu.open) menu.showModal();
 }
 function choice(symbol, label, action, danger=false) {
@@ -771,6 +787,7 @@ function go(name, open = false) {
   if (sorting) cancelSort();
   if (menu.open) menu.close();
   const changed = tab !== name;
+  if (changed) { flushEdits(); clearBan(); }
   tab = name;
   if (name !== "lists" || !open) setDetail(false);
   document.querySelectorAll(".tab").forEach(b => {
@@ -872,8 +889,10 @@ async function tick() {
   subscribe();
 }
 function applyState(s) {
+  if (typeof Artwork !== "undefined") Artwork.warm(s);
   if (S && s.instance !== S.instance) {
     lib = null; libRev = 0; histRev = -1; lastNotice = null; twClientId = null;
+    discardEdits();
     resetPlaylistDelete();
     historyApplied = ++historyRequest;
     libraryApplied = ++libraryRequest;
@@ -917,35 +936,46 @@ function applyState(s) {
   else if (tab === "lists") markCurrent();
 }
 
-let coverSrc = null, lastTrack, lastMode, lastPaused, themePreview;
-function renderNow(s) {
-  const n = s.now, title = n?.title || (n ? "Без названия" : "Тишина");
-  const changed = lastTrack !== n?.eid;
-  lastTrack = n?.eid;
-  if (changed) $("like-ask").classList.add("hidden");
-  text("np-title", title);
-  $("np-title").title = title;
-  $("np-title").classList.toggle("long",title.length > 18);
-  text("np-artist",n?.reconnecting ? "Восстанавливаю связь…" : n ? n.artist || n.site || " "
-    : s.paused ? "Пауза" : "Добавьте трек");
-  text("mini-title",title);
-  text("mini-artist",n?.artist || n?.site || "");
-  text("widget-title",n ? title : "CP Плеер");
-  text("state",s.paused ? "На паузе" : n?.loading ? "Загрузка…" : n ? "Сейчас играет" : "Нет музыки");
-  $("content").classList.toggle("stopped", !n?.playing);
-  $("mini").classList.toggle("show",tab !== "now" && !!n);
-  const fromList = n?.kind === "playlist";
-  const info = n?.kind === "manual" ? "Добавлено вручную" : n?.kind === "replay" ? "Повтор"
-    : fromList ? n.playlist : n ? (n.refundable === false ? "Без возврата · " : "Заказал ") + n.user : "";
-  for (const id of ["np-chip","np-origin"]) {
-    const chip = $(id);
-    chip.classList.toggle("hidden", !info);
-    if (chip.title !== info) {
-      chip.title = info;
-      chip.replaceChildren(icon(fromList ? "lists" : "user"), h("span",{text:info}), icon("right"));
-    }
+let coverSrc = null, pendingCover = null, lastTrack, lastMode, lastPlaying, themePreview;
+let loadingTimer;
+function playbackStatus(s, changed) {
+  const n = s.now;
+  const waiting = !s.paused && n?.loading && !n.reconnecting;
+  if (changed || !waiting) {
+    clearTimeout(loadingTimer);
+    loadingTimer = null;
   }
-  const src = n?.thumbnail || "";
+  if (waiting) {
+    if (loadingTimer == null) {
+      loadingTimer = setTimeout(() => {
+        if (!S?.now?.loading || S.paused || S.now.eid !== n.eid) return;
+        text("state", S.now.cached ? "Запуск из кэша" : "Загрузка…");
+        $("np-bar").classList.toggle("loading", !S.now.cached);
+      }, 180);
+      $("np-bar").classList.remove("loading");
+      if (!lastPlaying || $("state").textContent !== "Сейчас играет") text("state", "Подготовка…");
+    }
+    return;
+  }
+  text("state",s.paused ? "На паузе" : n?.reconnecting ? "Нет связи" : n ? "Сейчас играет" : "Нет музыки");
+  $("np-bar").classList.toggle("loading", !!n?.reconnecting);
+}
+function renderCover(s, changed) {
+  const n = s.now;
+  $("t-now").classList.toggle("cover-motion",s.cover_transition !== false);
+  const raw = n?.thumbnail;
+  const entry = raw && typeof Artwork !== "undefined" ? Artwork.get(raw) : null;
+  if (entry !== pendingCover) {
+    pendingCover = entry;
+    if (entry && !entry.url) entry.done.then(() => {
+      // Загрузка обложки не должна сбрасывать часы воспроизведения на время последнего снимка.
+      if (entry === pendingCover && entry.url) {
+        renderCover(S, false);
+        themePreview?.art(coverSrc);
+      }
+    });
+  }
+  const src = entry ? entry.url || entry.preview : raw || "";
   if (src !== coverSrc || changed) {
     const old = $("np-cover");
     if (changed && coverSrc && s.cover_transition !== false && !old.classList.contains("hidden") && old.animate) {
@@ -971,29 +1001,59 @@ function renderNow(s) {
       if (src) pic.src = src; else pic.removeAttribute("src");
     }
     $("np-nocover").classList.toggle("hidden",!!src);
-    $("t-now").style.setProperty("--cover",src ? 'url("' + src.replace(/["\\\r\n]/g,encodeURIComponent) + '")' : "none");
+    if (src || !entry) $("t-now").style.setProperty("--cover",src ? 'url("' + src.replace(/["\\\r\n]/g,encodeURIComponent) + '")' : "none");
     if (changed) {
       animate($("np-title"),[{opacity:0,translate:"0 10px"},{opacity:1,translate:"0 0"}]);
       animate($("mini-title"),[{opacity:0,translate:"0 6px"},{opacity:1,translate:"0 0"}]);
-      animate($("np-bg"),[{opacity:.44},{opacity:1}],500);
     }
   }
+}
+function renderNow(s) {
+  const n = s.now, title = n?.title || (n ? "Без названия" : "Тишина");
+  const changed = lastTrack !== n?.eid;
+  if (changed) {
+    clearBan();
+    $("like-ask").classList.add("hidden");
+  }
+  lastTrack = n?.eid;
+  text("np-title", title);
+  $("np-title").title = title;
+  $("np-title").classList.toggle("long",title.length > 18);
+  text("np-artist",n?.reconnecting ? "Восстанавливаю связь…" : n ? n.artist || n.site || " "
+    : s.paused ? "Пауза" : "Добавьте трек");
+  text("mini-title",title);
+  text("mini-artist",n?.artist || n?.site || "");
+  text("widget-title",n ? title : "CP Плеер");
+  playbackStatus(s,changed);
+  $("content").classList.toggle("stopped", !n?.playing);
+  $("mini").classList.toggle("show",tab !== "now" && !!n);
+  const fromList = n?.kind === "playlist";
+  const info = n?.kind === "manual" ? "Добавлено вручную" : n?.kind === "replay" ? "Повтор"
+    : fromList ? n.playlist : n?.user ? (n.refundable === false ? "Без возврата · " : "Заказал ") + n.user : "";
+  for (const id of ["np-chip","np-origin"]) {
+    const chip = $(id);
+    chip.classList.toggle("hidden", !info);
+    if (chip.title !== info) {
+      chip.title = info;
+      chip.replaceChildren(icon(fromList ? "lists" : "user"), h("span",{text:info}), icon("right"));
+    }
+  }
+  renderCover(s, changed);
   base = n?.elapsed || 0; at = performance.now(); dur = n?.duration || 0; moving = !!n?.playing;
-  $("np-bar").classList.toggle("loading", !!(n && (n.loading || n.reconnecting)));
   const playing = !!n && !s.paused, label = playing ? "Пауза" : "Продолжить";
-  if (playing !== lastPaused) {
+  if (playing !== lastPlaying) {
     $("play-ico").firstChild.setAttribute("href", playing ? "#i-pause" : "#i-play");
     $("mini-play").replaceChildren(icon(playing ? "pause" : "play",true));
     for (const id of ["b-play","mini-play"]) {
       $(id).title = label; $(id).setAttribute("aria-label",label); pop($(id).firstChild);
     }
-    lastPaused = playing;
+    lastPlaying = playing;
   }
   $("b-like").classList.toggle("on",!!n?.liked);
   $("b-like").title = n?.liked ? "Убрать из своего плейлиста" : "В свой плейлист";
   $("b-like").setAttribute("aria-label",$("b-like").title);
   $("b-like").setAttribute("aria-pressed",String(!!n?.liked));
-  for (const b of ["b-like","b-ban","b-more","b-skip"]) $(b).disabled = !n;
+  for (const b of ["b-like","b-ban","b-skip"]) $(b).disabled = !n;
   sk.classList.toggle("off", !dur);
   if (s.widget_theme && s.widget_theme !== "island" && typeof WidgetThemes !== "undefined") {
     themePreview ??= WidgetThemes.mount($("theme-preview"));
@@ -1102,8 +1162,17 @@ for (const w of ["self", "stream"]) {
   });
 }
 
-function art(src) {
-  return src ? thumb(src) : h("span",{class:"placeholder"},icon("note"));
+function art(src, large = false) {
+  if (!src) return h("span",{class:"placeholder"},icon("note"));
+  const image = thumb(src);
+  if (large && typeof Artwork !== "undefined") image.onload = () => {
+    image.onload = null;
+    const entry = Artwork.get(src);
+    entry.done.then(() => {
+      if (image.isConnected && entry.url && entry.url !== src) image.src = entry.url;
+    });
+  };
+  return image;
 }
 function newTrackRow(t, pid, instance, current=false) {
   const q = pid == null, manual = t.kind === "manual";
@@ -1362,19 +1431,33 @@ $("b-like").onclick = () => like();
 $("like-ok").onclick = () => $("like-name").value.trim() && like($("like-name").value.trim());
 $("like-name").onkeydown = e => { if (e.key === "Enter") $("like-ok").click(); if (e.key === "Escape") $("like-no").click(); };
 $("like-no").onclick = () => $("like-ask").classList.add("hidden");
-let banTarget;
-$("b-more").onclick = () => {
-  if (!S?.now) return;
-  banTarget = currentTrack();
-  openMenu(S.now.title,[],"b-ban");
-};
-$("b-ban").onclick = () => {
-  menu.close();
-  const target = banTarget;
-  if (!target) return;
+let banTarget, banTimer, banHint;
+function clearBan() {
+  clearTimeout(banTimer);
+  banHint?.remove();
+  banHint = null;
   banTarget = null;
-  return cmd("ban",target);
+  const b = $("b-ban");
+  b.classList.remove("armed");
+  b.replaceChildren(icon("ban"));
+  b.setAttribute("aria-label", b.title = "В стоп-лист и пропустить");
+}
+$("b-ban").onclick = () => {
+  if (!S?.now) return;
+  const target = currentTrack();
+  if (banTarget?.eid === target.eid && banTarget.instance === target.instance) {
+    clearBan();
+    return cmd("ban", target);
+  }
+  banTarget = target;
+  const b = $("b-ban");
+  b.classList.add("armed");
+  b.replaceChildren(icon("check"));
+  b.setAttribute("aria-label", b.title = "Подтвердить добавление в стоп-лист");
+  banHint = toast("Нажмите ещё раз, чтобы добавить в стоп-лист и пропустить", null, 3000);
+  banTimer = setTimeout(clearBan, 3000);
 };
+$("mini-back").onclick = $("b-back").onclick;
 $("mini-play").onclick = $("b-play").onclick;
 $("mini-next").onclick = $("b-skip").onclick;
 let hintTimeout;
@@ -1497,7 +1580,7 @@ function renderLists() {
   const tile = (p, side) => {
     const current = p.id === lib.active;
     const label = (current ? "Текущий · " : "") + p.tracks.length + " тр.";
-    const image = art(p.tracks[0]?.thumbnail);
+    const image = art(p.tracks[0]?.thumbnail, !side);
     return h("button",{class:side?"plist":"tile",title:p.name,onclick:()=>openPlaylist(p.id)},
       side ? image : h("span",{class:"cover"},image),
       h(side?"span":"b",{class:"cut",text:p.name}),
@@ -1511,7 +1594,7 @@ function renderLists() {
   text("pl-name",p.name);
   text("pl-summary",(p.id === lib.active ? "Текущий плейлист · " : "")+p.tracks.length+" тр.");
   $("pl-background").classList.toggle("hidden",p.id === lib.active || !p.tracks.length);
-  $("pl-cover").replaceChildren(art(p.tracks[0]?.thumbnail));
+  $("pl-cover").replaceChildren(art(p.tracks[0]?.thumbnail, true));
   $("pl-listen").replaceChildren(icon("play",true),p.tracks.length ? "Слушать" : "Выбрать");
   $("pl-src").classList.toggle("hidden",!p.source);
   $("pl-src").lastChild.textContent = p.source ? "Подборка · " + p.source.replace(/^https?:\/\/(www\.)?/, "") : "";
@@ -1713,7 +1796,7 @@ async function loadTwitch() {
   if (request < twitchApplied) return;
   twitchApplied = request;
   tw = latest;
-  if (tw.client_id !== twClientId && document.activeElement !== $("tw-client-id")) {
+  if (!edits.has("client_id") && tw.client_id !== twClientId && document.activeElement !== $("tw-client-id")) {
     $("tw-client-id").value = tw.client_id || "";
     twClientId = tw.client_id;
   }
@@ -1759,57 +1842,61 @@ async function loadTwitch() {
     text: tw.login ? "Наград ещё нет — создайте ниже." : "Сначала войдите в Twitch."}));
 }
 function editReward(r) {
+  if (edits.has("reward")) return toast("Дождитесь сохранения награды или исправьте ошибку");
   editRid = r.id;
   $("tw-title").value = r.title; $("tw-cost").value = r.cost; $("tw-cd").value = r.cooldown; $("tw-prompt").value = r.prompt;
   $("tw-form-title").textContent = "Изменить «" + r.title + "»";
-  $("tw-save").textContent = "Сохранить"; $("tw-cancel").classList.remove("hidden");
+  $("tw-save").classList.add("hidden"); $("tw-cancel").classList.remove("hidden");
   $("tw-form").scrollIntoView({behavior: "smooth"});
 }
 function resetForm() {
   editRid = null;
-  $("tw-form-title").textContent = "Новая награда"; $("tw-save").textContent = "Создать"; $("tw-cancel").classList.add("hidden");
+  $("reward-status").textContent = "";
+  $("tw-save").classList.remove("hidden");
+  $("tw-form-title").textContent = "Новая награда"; $("tw-cancel").classList.add("hidden");
 }
 function delReward(r) {  // два нажатия: confirm() в доке OBS может не работать
+  if (edits.get("reward")?.body.rid === r.id) return toast("Дождитесь сохранения награды или исправьте ошибку");
   if (confirmRw.rid === r.id && Date.now() - confirmRw.at < 4000) { confirmRw.rid = null; cmd("tw_delete", {rid: r.id}); return; }
   confirmRw = {rid: r.id, at: Date.now()};
   twKey = "";
   loadTwitch();
   setTimeout(() => { if (confirmRw.rid === r.id) { confirmRw.rid = null; loadTwitch(); } }, 4100);
 }
-$("tw-client-save").onclick = async () => {
-  const cid = $("tw-client-id").value.trim();
-  const r = await post("/api/settings", {client_id: cid});
-  if (r.ok) twClientId = cid;
-  toast(r.ok ? "Client ID сохранён" : r.error);
-  tick();
-};
-$("tw-login").onclick = () => {
-  const cid = $("tw-client-id").value.trim();
-  twClientId = cid;
-  return cmd("tw_login", {client_id: cid});
+$("tw-login").onclick = async () => {
+  await flushEdits();
+  if (!edits.has("client_id")) return cmd("tw_login", {client_id: $("tw-client-id").value.trim()});
 };
 $("tw-logout").onclick = () => cmd("tw_logout");
 $("tw-open").onclick = () => cmd("tw_open");  // браузер открывает Плеер: док OBS ссылки в новом окне не открывает
-$("tw-cancel").onclick = resetForm;
-$("tw-save").onclick = async () => {
-  const body = {title: $("tw-title").value, cost: +$("tw-cost").value || 1, cooldown: +$("tw-cd").value || 0,
+$("tw-cancel").onclick = async () => {
+  const rid = editRid;
+  await flushEdits();
+  if (editRid === rid && !edits.has("reward")) resetForm();
+};
+function rewardBody() {
+  return {title: $("tw-title").value, cost: +$("tw-cost").value || 1, cooldown: +$("tw-cd").value || 0,
                 prompt: $("tw-prompt").value};
-  const btn = $("tw-save"), editing = editRid;
+}
+$("tw-save").onclick = async () => {
+  if (editRid) return;
+  const btn = $("tw-save");
   btn.disabled = savingReward = true;
-  const r = await cmd(editing ? "tw_update" : "tw_create", editing ? {rid: editing, ...body} : body);
+  const r = await cmd("tw_create", rewardBody());
   savingReward = false;
   if (!r.ok) await loadTwitch();
   btn.disabled = !!tw?.unsaved;
-  if (r.ok) { toast(editing ? "Награда сохранена" : "Награда создана — видна зрителям"); resetForm(); }
+  if (r.ok) { toast("Награда создана — видна зрителям"); resetForm(); }
 };
 
 /* --- настройки --- */
-let settingsRequest = 0, settingsInstance = null, savedClientId = "";
+let settingsRequest = 0, settingsInstance = null;
 $("s-retry").onclick = loadSettings;
 async function loadSettings() {
+  if (settingsInstance != null && [...edits.values()].some(e => e.status === "s-status")) return;
   const request = ++settingsRequest;
   settingsInstance = null;
-  $("s-save").disabled = $("s-fields").disabled = true;
+  $("s-fields").disabled = true;
   $("s-load-error").classList.add("hidden");
   let s;
   try { s = await read("/api/settings"); } catch {}
@@ -1828,45 +1915,171 @@ async function loadSettings() {
   fill($("s-dev-stream"), "Нет — один выход на всё", s.device_stream);
   const cable = s.devices.find(n => /cable input/i.test(n));
   if (cable && !s.device_stream) $("s-dev-stream").options[0].textContent = "Нет — один выход (есть " + cable + ")";
-  savedClientId = $("s-client-id").value = s.client_id || "";
+  if (!edits.has("client_id")) $("s-client-id").value = s.client_id || "";
   $("s-views").value = s.music_min_views; $("s-likes").value = s.music_min_likes; $("s-max").value = s.music_max_minutes;
-  $("s-sites").value = s.music_sites.join("\n"); $("s-proxy").value = s.music_proxy;
+  $("s-sites").value = s.music_sites.join("\n"); $("s-proxy").value = s.music_proxy || "";
   $("s-first").checked = s.orders_first; $("s-norm").checked = s.normalize;
   $("s-prefetch").value = String(s.prefetch_count ?? 5);
   $("s-widget-theme").value = s.widget_theme || "island";
   $("s-cover-transition").checked = s.cover_transition !== false;
   $("s-music-glow").checked = s.music_glow !== false;
   $("u-panel").textContent = s.panel_url; $("u-widget").textContent = s.widget_url;
+  $("u-widget-hd").textContent = s.widget_url ? s.widget_url + "?scale=2" : "";
   settingsInstance = s.instance ?? S?.instance;
-  $("s-save").disabled = $("s-fields").disabled = false;
+  $("s-fields").disabled = false;
 }
-$("s-save").onclick = async () => {
-  if (settingsInstance == null || $("s-save").disabled || (S && settingsInstance !== S.instance)) return;
-  const request = settingsRequest;
-  $("s-save").disabled = true;
-  // В другом окне уже могли поменять Client ID. Повтор старого ID прервёт вход в Twitch.
-  const clientId = $("s-client-id").value.trim();
-  const r = await post("/api/settings", {
-    instance: settingsInstance,
-    client_id: clientId === savedClientId ? undefined : clientId,
-    device_self: $("s-dev-self").value, device_stream: $("s-dev-stream").value,
-    music_min_views: +$("s-views").value || 0, music_min_likes: +$("s-likes").value || 0,
-    music_max_minutes: +$("s-max").value || 0,
-    orders_first: $("s-first").checked, normalize: $("s-norm").checked,
-    prefetch_count: +$("s-prefetch").value, cover_transition: $("s-cover-transition").checked,
-    music_glow: $("s-music-glow").checked, widget_theme: $("s-widget-theme").value,
-    music_sites: $("s-sites").value.split("\n").map(x => x.trim()).filter(Boolean),
-    music_proxy: $("s-proxy").value.trim()
-  });
-  if (request !== settingsRequest) return;
-  $("s-save").disabled = false;
-  if (r.ok && clientId !== savedClientId) {
-    savedClientId = clientId;
-    twClientId = null;
+// Каждый запрос содержит только изменённое поле. Более поздний ввод не затирается ответом.
+const edits = new Map();
+let writing = null;
+function saveStatus() {
+  for (const id of ["s-status","tw-status","reward-status"]) {
+    const list = [...edits.values()].filter(e => e.status === id);
+    const error = list.find(e => e.error)?.error;
+    $(id).classList.toggle("error", !!error);
+    const failed = list.find(e => e.retry);
+    const retry = $(id+"-retry");
+    retry.classList.toggle("hidden", !failed);
+    retry.onclick = failed?.retry || null;
+    text(id, error || (list.length ? "Сохраняю…" : id === "s-status" ? "Автосохранение" : ""));
   }
-  toast(r.ok ? "Сохранено. Устройства — со следующего трека" : r.error);
-  tick();
-};
+}
+function discardEdits() {
+  for (const e of edits.values()) {
+    clearTimeout(e.timer);
+    e.field.removeAttribute("aria-invalid");
+  }
+  edits.clear();
+  settingsInstance = null;
+  resetForm();
+  saveStatus();
+}
+function flushEdits() {
+  for (const e of edits.values()) {
+    clearTimeout(e.timer);
+    e.ready = !e.error;
+  }
+  return drainEdits();
+}
+async function drainEdits() {
+  if (writing) return writing;
+  const entry = [...edits].find(([,e]) => e.ready);
+  if (!entry) return;
+  const [key,e] = entry;
+  const reward = key === "reward";
+  writing = post(reward ? "/api/cmd" : "/api/settings", e.body, true).then(r => {
+    writing = null;
+    if (edits.get(key) === e) {
+      if (r.ok) {
+        edits.delete(key);
+        if (key === "client_id") {
+          twClientId = e.body.client_id;
+          twitchApplied = ++twitchRequest;
+        }
+        if (reward) $("tw-form-title").textContent = "Изменить «" + e.body.title + "»";
+        tick();
+      } else {
+        e.ready = false;
+        e.error = r.error || "Не удалось записать изменения";
+        e.field.setAttribute("aria-invalid","true");
+        e.retry = () => {
+          if (edits.get(key) !== e || !e.retry) return;
+          e.field.removeAttribute("aria-invalid");
+          e.error = "";
+          e.retry = null;
+          e.ready = true;
+          saveStatus();
+          return drainEdits();
+        };
+        toast(e.error,e.retry,7000,"Повторить");
+      }
+      saveStatus();
+    }
+    return drainEdits();
+  });
+  return writing;
+}
+function queueEdit(field, key, value, delay, error = "") {
+  const instance = field.id.startsWith("s-") ? settingsInstance : S?.instance;
+  if (instance == null || (S && instance !== S.instance)) return;
+  const reward = key === "reward";
+  const body = reward ? {cmd:"tw_update", instance, rid:editRid, ...value} : {instance, [key]:value};
+  const status = reward ? "reward-status" : field.id.startsWith("s-") ? "s-status" : "tw-status";
+  const old = edits.get(key);
+  if (old) {
+    clearTimeout(old.timer);
+    old.field.removeAttribute("aria-invalid");
+    if (!error && old.ready && JSON.stringify(old.body) === JSON.stringify(body)) return writing;
+  }
+  const e = {field, status, body, error};
+  edits.set(key,e);
+  saveStatus();
+  if (error) {
+    field.setAttribute("aria-invalid","true");
+    return;
+  }
+  const start = () => { e.timer = null; e.ready = true; return drainEdits(); };
+  if (delay) e.timer = setTimeout(start, delay);
+  else return start();
+}
+for (const [id,key] of Object.entries({
+  "dev-self":"device_self", "dev-stream":"device_stream", prefetch:"prefetch_count", "widget-theme":"widget_theme",
+  first:"orders_first", norm:"normalize", "cover-transition":"cover_transition", "music-glow":"music_glow",
+  views:"music_min_views", likes:"music_min_likes", max:"music_max_minutes", sites:"music_sites", proxy:"music_proxy"
+})) {
+  const field = $("s-"+id);
+  const number = ["views","likes","max"].includes(id);
+  const change = delay => {
+    const v = String(field.value).trim();
+    const value = ["first","norm","cover-transition","music-glow"].includes(id) ? field.checked
+      : number || id === "prefetch" ? +v : id === "sites" ? v.split("\n").map(x => x.trim()).filter(Boolean) : v;
+    let error = "";
+    if (number && (!v || !Number.isInteger(value) || value < 0 || value > (id === "max" ? 600 : 2000000000)))
+      error = "Проверьте число в выделенном поле";
+    if (id === "sites" && value.length > 50) error = "Можно указать до 50 сайтов";
+    if (id === "proxy" && v) {
+      try { if (new URL(v).protocol !== "http:" || !v.startsWith("http://")) throw Error(); }
+      catch { error = "Прокси — только http://хост:порт"; }
+    }
+    return queueEdit(field, key, value, delay, error);
+  };
+  if (number || id === "sites" || id === "proxy") {
+    field.oninput = () => change(500);
+    field.onchange = () => { if (edits.has(key)) return change(0); };
+  } else field.onchange = () => change(0);
+}
+for (const prefix of ["s","tw"]) {
+  const field = $(prefix+"-client-id"), reveal = $(prefix+"-reveal");
+  const mask = () => { field.type = "password"; reveal.setAttribute("aria-pressed","false"); };
+  reveal.onclick = () => {
+    if (field.type === "text") return mask();
+    field.type = "text";
+    reveal.setAttribute("aria-pressed","true");
+    field.focus();
+  };
+  reveal.onpointerdown = e => e.preventDefault();
+  field.onblur = mask;
+  document.addEventListener("visibilitychange", () => { if (document.hidden) mask(); });
+  addEventListener("blur",mask);
+  // Смена Client ID завершает сеанс Twitch. Применяем только законченный ввод.
+  field.onchange = () => {
+    const value = field.value.trim();
+    $(prefix === "s" ? "tw-client-id" : "s-client-id").value = value;
+    return queueEdit(field,"client_id",value,0);
+  };
+  field.onkeydown = e => { if (e.key === "Enter") field.blur(); };
+}
+for (const id of ["tw-title","tw-cost","tw-cd","tw-prompt"]) {
+  const field = $(id);
+  field.oninput = () => {
+    if (!editRid) return;
+    const value = rewardBody();
+    const valid = value.title.trim() && +$("tw-cost").value >= 1 && Number.isInteger(value.cost)
+      && value.cooldown >= 0 && value.cooldown <= 604800 && Number.isInteger(value.cooldown);
+    return queueEdit(field,"reward",value,700,valid ? "" : "Проверьте название, цену и перезарядку");
+  };
+}
+addEventListener("pagehide",flushEdits);
+document.addEventListener("visibilitychange", () => { if (document.hidden) flushEdits(); });
 document.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
   const text = $(b.dataset.copy).textContent;
   try { await navigator.clipboard.writeText(text); }

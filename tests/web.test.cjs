@@ -477,10 +477,13 @@ test("settings save independent OBS effects and numeric prefetch depth, and reco
   assert.equal(depth.value, "5");
   assert.equal(get("s-widget-theme").value,"island");
   get("s-widget-theme").value = "vinyl";
+  await get("s-widget-theme").onchange();
+  assert.deepEqual(posts.at(-1), {instance:3, widget_theme:"vinyl"});
+  settings.widget_theme = "vinyl";
   for (const n of [3, 4, 5]) {
     depth.value = String(n); transition.checked = n === 3; glow.checked = n === 4;
-    await get("s-save").onclick();
-    const saved = posts.at(-1);
+    for (const field of [depth,transition,glow]) await field.onchange();
+    const saved = Object.assign({}, ...posts);
     assert.equal(saved.prefetch_count, n);
     assert.equal(saved.widget_theme, "vinyl");
     assert.equal(saved.cover_transition, n === 3);
@@ -545,7 +548,7 @@ test("widget shows an order immediately, updates it in place and queues the next
   const {get, timers, posts, tick} = await page("widget",data,{EventSource,performance:{now:()=>0}});
   const emit = (seq,id,status,title) => events.onmessage({lastEventId:"1:" + seq,
     data: JSON.stringify({id,seq,status,title,user:"Listener"})});
-  assert.equal(events.url, "/api/orders?instance=1&after=7&updates=true");
+  assert.equal(events.url, "/api/orders?instance=1&after=7&updates=true&stereo=true");
   emit(7, 0, "accepted", "Old");
   assert.equal(posts.length,0);
   emit(8, 1, "received", "Raw");
@@ -571,7 +574,7 @@ test("widget shows an order immediately, updates it in place and queues the next
   state.instance++; state.orders_seq = 0;
   await tick();
   assert.equal(old.closed,true);
-  assert.equal(events.url, "/api/orders?instance=2&after=0&updates=true");
+  assert.equal(events.url, "/api/orders?instance=2&after=0&updates=true&stereo=true");
   old.onmessage({lastEventId:"1:13",data:JSON.stringify({seq:13, id:1, status:"accepted"})});
   assert.equal(posts.length,4);
 });
@@ -755,11 +758,14 @@ test("seek gestures never retarget the next song and ban uses the displayed iden
   await tick();
   bar.onpointerup();
   assert.equal(posts.length,0);
-  get("b-more").onclick();
+  get("b-ban").onclick();
   state.now = {...state.now, eid:9, title:"C"};
   await tick();
   await get("b-ban").onclick();
-  assert.deepEqual(posts,[{cmd:"ban",instance:3,eid:8}]);
+  assert.equal(posts.length,0);
+  await get("b-ban").onclick();
+  await get("mini-back").onclick();
+  assert.deepEqual(posts,[{cmd:"ban",instance:3,eid:9},{cmd:"back",instance:3,eid:9}]);
 });
 
 test("volume serializes writes and skips queued intermediate values", async () => {
@@ -821,15 +827,16 @@ test("playlist deletion requires two clicks on the same playlist and player inst
 test("settings cannot be saved before loading, on failure or from a superseded request", async () => {
   const data = {"/api/state":{instance:1, rev:0, queue:[], notices:[]}};
   const {get, run, posts} = await page("panel", data);
-  const save = get("s-save"), retry = get("s-retry");
+  const save = get("s-fields"), retry = get("s-retry");
+  const change = () => { get("s-sites").oninput(); return get("s-sites").onchange(); };
   await run("loadSettings()");
-  assert.ok(save.disabled && get("s-fields").disabled);
+  assert.ok(save.disabled);
   assert.ok(!get("s-load-error").classList.contains("hidden"));
-  await save.onclick();
+  await change();
   let first;
   data["/api/settings"] = new Promise(resolve => first = resolve);
   const slow = retry.onclick();
-  await save.onclick();
+  await change();
   assert.equal(posts.length, 0);
   const settings = {instance:1, devices:[], music_sites:["youtube.com"], music_proxy:"", client_id:"new"};
   data["/api/settings"] = {...settings, instance:2};
@@ -839,19 +846,19 @@ test("settings cannot be saved before loading, on failure or from a superseded r
   await retry.onclick();
   first({...settings, client_id:"old"});
   await slow;
-  assert.ok(!save.disabled && !get("s-fields").disabled);
+  assert.ok(!save.disabled);
   assert.ok(get("s-load-error").classList.contains("hidden"));
   assert.equal(get("s-client-id").value, "new");
   data["/api/settings"] = {ok:true};
-  await save.onclick();
+  await change();
   assert.equal(posts.length, 1);
   assert.equal(posts[0].instance, 1);
   assert.ok(!("client_id" in posts[0]));
   assert.deepEqual(posts[0].music_sites, ["youtube.com"]);
   get("s-client-id").value = "changed";
-  await save.onclick();
+  await get("s-client-id").onchange();
   assert.equal(posts[1].client_id, "changed");
-  await save.onclick();
+  await change();
   assert.ok(!("client_id" in posts[2]));
 });
 
@@ -991,4 +998,192 @@ test("row menu survives a new arrival and rejects a vanished drag target", async
   await get("menu-items").children[1].onclick();
   assert.equal(posts.length,1);
   assert.match(get("toasts").lastChild.textContent,/изменилась/);
+});
+
+test("autosave serializes changed fields, flushes typing and keeps failed edits", async () => {
+  const state = {instance:5, rev:0, queue:[], notices:[]};
+  const prefs = {instance:5, devices:[], music_sites:["youtube.com"], music_proxy:"", client_id:"old"};
+  const data = {"/api/state":state,"/api/settings":prefs};
+  const {get,run,posts,timers} = await page("panel",data,{URL});
+  await run("loadSettings()");
+  const theme = get("s-widget-theme"), proxy = get("s-proxy"), likes = get("s-likes");
+  let done;
+  data["/api/settings"] = new Promise(resolve => done=resolve);
+  theme.value="orbit";
+  const first = theme.onchange();
+  theme.value="vinyl"; theme.onchange();
+  theme.value="poster"; theme.onchange();
+  likes.value="25"; likes.oninput();
+  likes.value="120"; likes.oninput();
+  assert.equal(posts.length,1);
+  data["/api/settings"]={ok:true};
+  done({ok:true});
+  await first;
+  assert.equal(theme.value,"poster");
+  assert.deepEqual(posts,[{instance:5,widget_theme:"orbit"},{instance:5,widget_theme:"poster"}]);
+  await timers.get(500)();
+  await likes.onchange();
+  assert.deepEqual(posts.slice(2),[{instance:5,music_min_likes:120}]);
+  assert.equal(get("toasts").children.length,0);
+  proxy.value="https://invalid";proxy.oninput();
+  await run("flushEdits()");
+  assert.equal(posts.length,3);
+  assert.equal(proxy["aria-invalid"],"true");
+  data["/api/settings"]={ok:false,error:"Диск заполнен"};
+  proxy.value="http://localhost:9000";proxy.oninput();
+  await run("flushEdits()");
+  assert.equal(get("s-status").textContent,"Диск заполнен");
+  assert.ok(!get("s-status-retry").classList.contains("hidden"));
+  await run("loadSettings()");
+  assert.equal(proxy.value,"http://localhost:9000");
+  data["/api/settings"]={ok:true};
+  await get("s-status-retry").onclick();
+  assert.ok(get("s-status-retry").classList.contains("hidden"));
+  assert.equal(posts.at(-1).music_proxy,"http://localhost:9000");
+  proxy.value="";proxy.oninput();
+  await run("flushEdits()");
+  assert.equal(proxy["aria-invalid"],undefined);
+  assert.deepEqual(posts.at(-1),{instance:5,music_proxy:""});
+  likes.value="44";likes.oninput();
+  await run("applyState({...S,instance:6})");
+  await run("flushEdits()");
+  assert.equal(posts.length,6);
+});
+
+test("client IDs are masked and existing rewards autosave without creating a new reward", async () => {
+  const state = {instance:5, rev:0, queue:[], notices:[]};
+  const {get,run,posts,timers} = await page("panel",{
+    "/api/state":state,"/api/settings":{ok:true},"/api/cmd":{ok:true}
+  });
+  const cid = get("tw-client-id");
+  get("tw-reveal").onclick();
+  assert.equal(cid.type,"text");
+  cid.onblur();
+  assert.equal(cid.type,"password");
+  cid.value="test-id";
+  await cid.onchange();
+  assert.deepEqual(posts[0],{instance:5,client_id:"test-id"});
+  assert.equal(get("s-client-id").value,"test-id");
+  get("tw-title").oninput();
+  assert.equal(posts.length,1);
+  get("tw-form").scrollIntoView=()=>{};
+  run('editReward({id:"r9",title:"A",cost:9,cooldown:30,prompt:"old"})');
+  get("tw-title").value="New title";get("tw-title").oninput();
+  get("tw-cost").value="55";get("tw-cost").oninput();
+  assert.equal(posts.length,1);
+  await timers.get(700)();
+  assert.deepEqual(posts[1],{cmd:"tw_update",instance:5,rid:"r9",title:"New title",cost:55,cooldown:30,prompt:"old"});
+  await get("tw-cancel").onclick();
+  assert.equal(posts.length,2);
+});
+
+test("a prepared transition does not show network loading and a long wait does", async () => {
+  const state = {instance:1, rev:0, queue:[], notices:[], now:{eid:1,playing:true,title:"One"}};
+  const {get,tick,timers} = await page("panel",{"/api/state":state});
+  state.now={eid:2,title:"Two",loading:true,cached:true};
+  await tick();
+  assert.notEqual(get("state").textContent,"Загрузка…");
+  timers.get(180)();
+  assert.equal(get("state").textContent,"Запуск из кэша");
+  assert.ok(!get("np-bar").classList.contains("loading"));
+  state.now={eid:3,title:"Three",loading:true};
+  await tick();
+  timers.get(180)();
+  assert.equal(get("state").textContent,"Загрузка…");
+  state.now.loading=false;state.now.playing=true;
+  await tick();
+  assert.equal(get("state").textContent,"Сейчас играет");
+});
+
+test("stereo lights follow the correct side, release smoothly and keep mono centered", async () => {
+  const state = {instance:1,widget:"cover",now:{eid:1,session:1,title:"A",playing:true}};
+  const {get,run} = await page("widget",{"/api/state":state});
+  const draw=run("drawLevels");
+  let t=0;
+  const sample=(l,r)=>draw([-14,-26,-30,-24,-39,l,r],t+=17);
+  const levels=()=>["bass-light","melody-light"].map(id=>+get(id).style.opacity);
+  for (let i=0;i<30;i++) sample(-8,-120);
+  const peak=levels();
+  assert.ok(peak[0]>.4 && peak[1]===0);
+  sample(-120,-8);
+  assert.ok(levels()[0]<peak[0] && levels()[0]>peak[0]*.7 && levels()[1]>0);
+  for (let i=0;i<80;i++) sample(-120,-8);
+  assert.ok(levels()[0]===0 && levels()[1]>.4);
+  for (let i=0;i<90;i++) sample(-15,-15);
+  assert.equal(levels()[0],levels()[1]);
+  draw([1,2],t+=17);
+  assert.deepEqual(levels(),[0,0]);
+});
+
+test("snare and cymbal transients move their outside bars under a louder bass", async () => {
+  for (const [band,index] of [[3,0],[4,5]]) {
+    const {run}=await page("widget",{"/api/state":{instance:1,widget:"mini",now:{eid:1,playing:true,title:"A"}}});
+    const draw=run("drawLevels"), bars=run("bars[0]");
+    const h=()=>parseFloat(bars[index].style.height);
+    const db=[-10,-24,-23,-39,-39];
+    for(let i=0;i<100;i++)draw(db,i*17);
+    const before=h();
+    db[band]=-29;draw(db,1700);
+    assert.ok(h()>before+20, String(h()-before));
+  }
+});
+
+test("artwork cache reuses decoded covers by video, falls back on 404 and releases old blobs", async () => {
+  const requests=[],revoked=[];
+  let n=0;
+  const context=vm.createContext({
+    AbortController, setTimeout, clearTimeout,
+    Image:class { naturalWidth=1280; async decode() {} },
+    URL:{createObjectURL:()=>"blob:"+(++n), revokeObjectURL:url=>revoked.push(url)},
+    async fetch(url) {
+      requests.push(url);
+      return {ok:!url.includes("/missing0001/maxres"),blob:async()=>({type:"image/jpeg",size:8976})};
+    }
+  });
+  const cache=vm.runInContext(readFileSync(join(__dirname,"../web/artwork.js"),"utf8")+"\nArtwork",context);
+  const src="https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg";
+  cache.warm({cover_preload:[src]});
+  const hot=cache.get(src.replace("mqdefault","hqdefault"));
+  await hot.done;
+  assert.equal(hot.url,"blob:1");
+  assert.deepEqual(requests,[src.replace("mqdefault","maxresdefault")]);
+  await cache.get(src.replace("abcdefghijk","missing0001")).done;
+  assert.match(requests.at(-1),/hqdefault.jpg$/);
+  for(let i=0;i<11;i++)await cache.get("https://example.test/cover"+i+".jpg").done;
+  assert.deepEqual(revoked,["blob:1"]);
+});
+
+test("palette interpolates from the visible color across interrupted transitions and respects the switch", async () => {
+  let frame;
+  const {run,get}=await page("widget",{"/api/state":{instance:1,widget:"cover"}},{
+    performance:{now:()=>0},requestAnimationFrame:cb=>{frame=cb;return 1},cancelAnimationFrame:()=>{frame=null}
+  });
+  const tint=()=>run("document.documentElement.style['--tint']");
+  run("setTint([255,0,0],[255,0,0]);setTint([0,0,255],[0,0,255],.75,true)");
+  assert.equal(tint(),"rgb(255,0,0)");
+  frame(390);
+  assert.equal(tint(),"rgb(180,0,180)");
+  run("setTint([0,255,0],[0,255,0],.75,true)");
+  frame(0);assert.equal(tint(),"rgb(180,0,180)");
+  frame(780);assert.equal(tint(),"rgb(0,255,0)");
+  get("island").classList.remove("cover-motion");
+  run("setTint([255,0,0],[255,0,0],.75,true)");
+  assert.equal(tint(),"rgb(255,0,0)");
+  assert.equal(frame,null);
+});
+
+test("late artwork updates the dock without rewinding playback time", async () => {
+  let ready, now=100;
+  const entry={done:new Promise(resolve=>ready=resolve),preview:""};
+  const state={instance:1,rev:0,queue:[],notices:[],now:{eid:1,playing:true,title:"One",elapsed:8,thumbnail:"one"}};
+  const {get,run}=await page("panel",{"/api/state":state},{
+    Artwork:{get:()=>entry,warm(){}},performance:{now:()=>now}
+  });
+  const start=run("at");
+  now+=750;
+  entry.url="blob:one";
+  ready();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(get("np-cover").src,"blob:one");
+  assert.equal(run("at"),start);
 });

@@ -190,6 +190,8 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     concat!(
+                        include_str!("../web/artwork.js"),
+                        "\n",
                         include_str!("../web/widget-motion.js"),
                         "\n",
                         include_str!("../web/widget-themes.js")
@@ -276,7 +278,7 @@ fn snapshot(server: &Server, widget: bool) -> Value {
 }
 
 async fn updates(State(server): State<Server>) -> Response {
-    Sse::new(state_events(server, false)).into_response()
+    Sse::new(state_events(server, false, false)).into_response()
 }
 
 // Keep one connection per page. Periodic snapshots correct the playback clock,
@@ -284,6 +286,7 @@ async fn updates(State(server): State<Server>) -> Response {
 fn state_events(
     server: Server,
     widget: bool,
+    stereo: bool,
 ) -> impl futures_util::Stream<Item = Result<Event, Infallible>> {
     use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
     let rx = server.app.inner.lock().events.state.subscribe();
@@ -299,7 +302,7 @@ fn state_events(
                 change = rx.changed() => change.ok()?,
                 _ = sleep_until(next) => {},
                 _ = timer.tick(), if meters => {
-                    let values = meter_values(&server);
+                    let values = meter_values(&server, stereo);
                     let event = Event::default().event("levels").json_data(values).unwrap();
                     return Some((Ok(event), (server,rx,next,meters,timer)));
                 }
@@ -322,6 +325,7 @@ struct Cursor {
     after: Option<u64>,
     poll: bool,
     updates: bool,
+    stereo: bool,
 }
 
 async fn orders(
@@ -373,7 +377,11 @@ async fn orders(
     })
     .flatten();
     if query.updates {
-        return Sse::new(stream::select(stream, state_events(server, true))).into_response();
+        return Sse::new(stream::select(
+            stream,
+            state_events(server, true, query.stereo),
+        ))
+        .into_response();
     }
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
@@ -399,14 +407,18 @@ async fn widget_shown(State(server): State<Server>, Json(data): Json<WidgetShown
     StatusCode::NO_CONTENT
 }
 
-fn meter_values(server: &Server) -> Vec<f32> {
+fn meter_values(server: &Server, stereo: bool) -> Vec<f32> {
     // Drop the engine lock before processing the sample window.
     let meter = server.app.inner.lock().meter();
-    meter.levels()
+    let mut values = meter.levels();
+    if !stereo {
+        values.truncate(5);
+    }
+    values
 }
 
-async fn levels(State(server): State<Server>) -> Json<Vec<f32>> {
-    Json(meter_values(&server))
+async fn levels(State(server): State<Server>, Query(query): Query<Cursor>) -> Json<Vec<f32>> {
+    Json(meter_values(&server, query.stereo))
 }
 
 async fn history(State(server): State<Server>) -> Json<Value> {
@@ -590,6 +602,11 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     let cmd = d["cmd"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
     let app = &server.app;
     if cmd.starts_with("tw_") {
+        if d.get("instance")
+            .is_some_and(|id| *id != app.inner.lock().instance)
+        {
+            return Ok(error(RESTARTED));
+        }
         return Ok(match app.twitch.command(&d).await {
             Ok(value) => response(value),
             Err(err) => error(err),

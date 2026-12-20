@@ -190,6 +190,8 @@ const WidgetThemes = (() => {
         document.getElementById("clipbox").append(video);
       }
       k = key;
+      frame.classList.toggle("orbital", k === 2);
+      lights(0,0);
       lastTime = lastDuration = 0;
       current = root = orderId = artwork = null;
       full = card = notice = parent = fullMeter = cardMeter = null;
@@ -271,10 +273,13 @@ const WidgetThemes = (() => {
     }
 
     function tint(color) { tone = color; }
-    function sound(values=silence, glow=0) {
+    function lights(l,r) {
+      set("--left",l.toFixed(3));
+      set("--right",r.toFixed(3));
+    }
+    function sound(values=silence) {
       levels = values;
       if (!root || frame.hidden) return;
-      frame.style.filter = glow > 0 ? "drop-shadow(0 0 "+(glow*9).toFixed(1)+"px rgba(var(--light-rgb,181,156,255),.58))" : "";
       if (mode === "notice") return;
       drawMeter(root===card ? cardMeter : fullMeter,levels,root===full ? 73 : mini() ? 32 : 144);
       if (k===3) {
@@ -378,7 +383,7 @@ const WidgetThemes = (() => {
         if (fx) WidgetMotion.shape(root,k);
       }
       if (state==="notice") {
-        frame.style.filter = "";
+        lights(0,0);
         if (data) order(data);
         return;
       }
@@ -399,7 +404,7 @@ const WidgetThemes = (() => {
         if (!nextFrame) rotate(performance.now());
       }
     }
-    return {select,render,art,progress,sound,tint,leaveNotice};
+    return {select,render,art,progress,sound,lights,tint,leaveNotice};
   }
   return {mount};
 })();

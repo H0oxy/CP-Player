@@ -603,7 +603,7 @@ mod tests {
         output.write(&vec![0; WINDOW * FRAME]).await.unwrap();
         p.buffers.lock().render(&mut muted[..200]);
         p.buffers.lock().render(&mut muted[200..]);
-        assert_eq!(p.levels(), [-120.; 5]);
+        assert_eq!(p.levels(), [-120.; 7]);
         drop(output);
         assert!(p.levels().is_empty());
     }

@@ -18,7 +18,7 @@ use tempfile::TempPath;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch},
     time::timeout,
 };
 
@@ -413,6 +413,9 @@ impl Data {
 pub struct Cache {
     data: Mutex<Data>,
     slots: Semaphore,
+    priority_slot: Semaphore,
+    priority: watch::Sender<String>,
+    analysis: Arc<Semaphore>,
     bytes: Arc<Semaphore>,
     gains: PathBuf,
 }
@@ -433,9 +436,39 @@ impl Cache {
                 decoder: None,
             }),
             slots: Semaphore::new(2),
+            priority_slot: Semaphore::new(1),
+            priority: watch::channel(String::new()).0,
+            analysis: Arc::new(Semaphore::new(1)),
             bytes: Arc::new(Semaphore::new(CACHE_BYTES)),
             gains,
         })
+    }
+
+    pub fn prioritize(&self, key: String) {
+        self.priority.send_if_modified(|old| {
+            if *old == key {
+                return false;
+            }
+            *old = key;
+            true
+        });
+    }
+
+    // The head may change while waiting for a slot. Promote its existing transfer
+    // without restarting it, including when both ordinary slots are occupied.
+    async fn download_slot(&self, key: &str) -> SemaphorePermit<'_> {
+        let mut head = self.priority.subscribe();
+        let normal = self.slots.acquire();
+        tokio::pin!(normal);
+        loop {
+            let first = *head.borrow_and_update() == key;
+            tokio::select! {
+                biased;
+                permit = &mut normal => return permit.unwrap(),
+                permit = self.priority_slot.acquire(), if first => return permit.unwrap(),
+                _ = head.changed() => {}
+            }
+        }
     }
 
     pub fn file(&self, key: &str) -> Option<Cached> {
@@ -525,10 +558,10 @@ impl Cache {
         let cache = self.clone();
         let job_key = key.clone();
         let job = tokio::spawn(async move {
-            let _slot = cache.slots.acquire().await.unwrap();
             let path = if let Some(path) = cached {
                 Some(path)
             } else {
+                let _slot = cache.download_slot(&key).await;
                 match timeout(Duration::from_secs(600), download(&cache, &track, expected))
                     .await
                     .context("время загрузки истекло")
@@ -556,10 +589,15 @@ impl Cache {
                     }
                 }
             };
-            if measure
-                && let Some(path) = path
-                && let Some(gain) = measure_gain(&path.path).await
-            {
+            if !measure {
+                return;
+            }
+            let Some(path) = path else { return };
+            let permit = cache.analysis.clone().acquire_owned().await.unwrap();
+            let Some(gain) = measure_gain(&path.path).await else {
+                return;
+            };
+            let levels = {
                 let mut d = cache.data.lock();
                 let map = d.gains.as_object_mut().unwrap();
                 if map.len() >= 5000
@@ -567,12 +605,20 @@ impl Cache {
                 {
                     map.remove(&old);
                 }
-                map.insert(key.clone(), json!(gain));
+                map.insert(key, json!(gain));
                 d.prime();
-                if let Err(e) = store::write_json(&cache.gains, &d.gains) {
+                d.gains.clone()
+            };
+            // Serialize snapshots on disk without making playback wait on file I/O.
+            let gains = cache.gains.clone();
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                if let Err(e) = store::write_json(&gains, &levels) {
                     crate::log(format!("loudness.json: {e}"))
                 }
-            }
+            })
+            .await
+            .ok();
         });
         d.busy.insert(job_key, job.abort_handle());
     }
@@ -732,6 +778,20 @@ mod tests {
         assert!(!fast_probe("https://cdn.test/video.m3u8?track=a.mp3"));
         assert!(!fast_probe("https://cdn.test/music.mp3/segments"));
         assert!(!fast_probe("https://cdn.test/other.webm"));
+    }
+
+    #[tokio::test]
+    async fn moving_a_track_to_the_head_promotes_an_already_waiting_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path());
+        let _both = cache.slots.acquire_many(2).await.unwrap();
+        let wait = cache.download_slot("next");
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        cache.prioritize("next".into());
+        let _head = timeout(Duration::from_secs(1), wait).await.unwrap();
+        assert_eq!(cache.priority_slot.available_permits(), 0);
+        assert!(futures_util::poll!(Box::pin(cache.download_slot("later"))).is_pending());
     }
 
     #[test]

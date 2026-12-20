@@ -1,4 +1,4 @@
-//! Five stereo RMS bands in dBFS, evaluated only when the widget requests them.
+//! Five stereo RMS bands followed by left and right RMS in dBFS, evaluated only when the widget requests them.
 use super::{RATE, WINDOW};
 use std::{f32::consts::TAU, sync::LazyLock};
 
@@ -20,12 +20,15 @@ pub(super) fn bands(frames: &[[i16; 2]; WINDOW]) -> Vec<f32> {
         sum[1] += i32::from(r);
     }
     let mean = sum.map(|v| v as f32 / WINDOW as f32);
+    let mut channel = [0f32; 2];
     let mut x = [[0f32; 2]; WINDOW];
     // Radix-2 FFT with bit-reversed input and a periodic Hann window.
     for (i, &[l, r]) in frames.iter().enumerate() {
         let j = i.reverse_bits() >> (usize::BITS - WINDOW.ilog2());
         let w = HANN[i] / 32768.;
         x[j] = [(f32::from(l) - mean[0]) * w, (f32::from(r) - mean[1]) * w];
+        channel[0] += x[j][0] * x[j][0];
+        channel[1] += x[j][1] * x[j][1];
     }
     let mut width = 2;
     while width <= WINDOW {
@@ -57,9 +60,12 @@ pub(super) fn bands(frames: &[[i16; 2]; WINDOW]) -> Vec<f32> {
     }
     // Mean across both channels, compensating for window power (3/8).
     let scale = 2. * (3. / 8.) * (WINDOW * WINDOW) as f32;
+    let db = |p: f32| (p.max(1e-12).log10() * 100.).round() / 10.;
     power
-        .map(|p| ((p / scale).max(1e-12).log10() * 100.).round() / 10.)
-        .to_vec()
+        .into_iter()
+        .map(|p| db(p / scale))
+        .chain(channel.map(|p| db(p / (WINDOW as f32 * 0.375))))
+        .collect()
 }
 
 #[cfg(test)]
@@ -79,12 +85,21 @@ mod tests {
             for levels in [&same, &opposite] {
                 assert!((levels[i] + 9.).abs() < 0.3, "{hz}: {levels:?}");
                 assert!(
-                    levels.iter().enumerate().all(|(j, v)| i == j || *v < -34.),
+                    levels[..5]
+                        .iter()
+                        .enumerate()
+                        .all(|(j, v)| i == j || *v < -34.),
                     "{hz}: {levels:?}"
                 );
             }
+            assert_eq!(same[5], same[6]);
+            assert_eq!(opposite[5..], same[5..]);
+            assert!((left[5] + 9.).abs() < 0.3);
+            assert_eq!(left[6], -120.);
+            let right = bands(&tone.map(|[_, r]| [0, r]));
+            assert_eq!(right[5..], [left[6], left[5]]);
             assert!((left[i] + 12.).abs() < 0.3);
         }
-        assert_eq!(bands(&[[32767, -1000]; WINDOW]), [-120.; 5]);
+        assert_eq!(bands(&[[32767, -1000]; WINDOW]), [-120.; 7]);
     }
 }

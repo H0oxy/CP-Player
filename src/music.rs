@@ -288,13 +288,20 @@ fn metadata(e: &Value) -> Value {
             .replace(['_', '-'], " ");
     }
     let mut thumb = string(e, "thumbnail").to_owned();
-    if thumb.is_empty() {
-        if let Some(t) = e["thumbnails"].as_array().and_then(|v| v.last()) {
-            thumb = string(t, "url").to_owned();
+    if let Some(images) = e["thumbnails"].as_array() {
+        let size = |t: &Value| t["width"].as_u64().unwrap_or(0);
+        let width = images.iter().find(|t| string(t, "url") == thumb).map(size);
+        if let Some(best) = images
+            .iter()
+            .filter(|t| !string(t, "url").is_empty())
+            .max_by_key(|t| size(t))
+            && (thumb.is_empty() || width.is_some_and(|w| size(best) > w))
+        {
+            thumb = string(best, "url").to_owned();
         }
-        if thumb.is_empty() && e["ie_key"] == "Youtube" && e["id"].is_string() {
-            thumb = format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", string(e, "id"));
-        }
+    }
+    if thumb.is_empty() && e["ie_key"] == "Youtube" && e["id"].is_string() {
+        thumb = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", string(e, "id"));
     }
     json!({"url":page,"title":title,"artist":first(e,&["artist","channel","uploader"]),
         "duration":e["duration"].as_f64().unwrap_or_default(),"thumbnail":thumb})
@@ -637,6 +644,18 @@ mod tests {
             assert!(check(&bad, &s).is_err());
         }
     }
+    #[test]
+    fn prefer_high_resolution_art_and_preserve_unlisted_originals() {
+        let mut e = json!({"thumbnail":"small", "thumbnails":[
+            {"url":"large", "width":1280}, {"url":"small", "width":120}
+        ]});
+        assert_eq!(metadata(&e)["thumbnail"], "large");
+        e["thumbnail"] = json!("original");
+        assert_eq!(metadata(&e)["thumbnail"], "original");
+        e["thumbnail"] = Value::Null;
+        assert_eq!(metadata(&e)["thumbnail"], "large");
+    }
+
     #[test]
     fn split_or_muxed_formats() {
         let a = json!({"url":"https://a","vcodec":"none","acodec":"opus"});

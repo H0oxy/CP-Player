@@ -68,6 +68,7 @@ async fn priority_request_promotes_its_lookup_and_cancels_the_rest() {
         e.take_next();
         e.s["orders_first"] = json!(true);
         let head_id = enqueue(&mut e, 2);
+        e.orders[0].meta["thumbnail"] = json!("https://example.com/cover.jpg");
         enqueue(&mut e, 3);
         let mut job = |i: usize| {
             let (promoted, rx) = tokio::sync::watch::channel(false);
@@ -84,6 +85,10 @@ async fn priority_request_promotes_its_lookup_and_cancels_the_rest() {
         e.prefetch_next();
         assert_eq!(e.upcoming.len(), 1);
         assert_eq!(e.upcoming[0].item.id, head_id);
+        assert_eq!(
+            e.widget_snapshot()["cover_preload"],
+            json!(["https://example.com/cover.jpg"])
+        );
         assert_eq!(e.current.as_ref().unwrap().meta, track(1));
         e.upcoming.pop().unwrap().task.abort();
         (head, other)
@@ -520,6 +525,9 @@ async fn cached_order_survives_offline_catalog_and_missing_cable() {
         let order = e.entry(Origin::Order("offline".into()), meta, "tester".into());
         assert!(order.ready.get().is_none());
         e.select_entry(order, 0.);
+        e.paused = false;
+        assert_eq!(e.snapshot()["now"]["cached"], true);
+        assert!(e.widget_snapshot()["now"].get("cached").is_none());
         e.current.as_mut().unwrap().meta["duration"] = json!(35.);
         e.command(&json!({"cmd":"seek","t":34.5}));
         assert!((e.position - 0.5).abs() < 0.01);

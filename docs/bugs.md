@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[0.8.6 dock and widget](bugs-0.8.6.md)
+
 [0.8.5 widget fixes](bugs-0.8.5.md) cover transitions, late confirmations and long titles.
 
 [0.8.4 dock fixes](bugs-0.8.4.md) cover queue identity, playlist wraparound, manual entries and narrow layouts.

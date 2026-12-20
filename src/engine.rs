@@ -701,6 +701,8 @@ impl Engine {
         } else {
             self.lookahead()
         };
+        self.cache
+            .prioritize(next.first().map(Entry::audio_key).unwrap_or_default());
         // Wait until the current decoder has claimed its slot. A priority
         // request can reuse the same file even under a different entry ID.
         if self.current.is_none() || self.reconnecting {
@@ -1161,6 +1163,9 @@ impl Engine {
             if let Origin::Playlist(pid) = &e.origin {
                 view["playlist_id"] = json!(pid);
             }
+            if !live && !self.paused {
+                view["cached"] = json!(self.cache.file(&e.audio_key()).is_some());
+            }
             view["url"] = json!(e.url());
             view["site"] = json!(track.map(|t| t.site.as_str()).unwrap_or_default());
             let liked = match self.like_cache.get() {
@@ -1176,8 +1181,33 @@ impl Engine {
         })
     }
 
+    // Warm art in the separate OBS browser without sending titles, order data or playback URLs.
+    fn cover_preload(&self) -> Vec<&str> {
+        let immediate = self.immediate();
+        immediate
+            .into_iter()
+            .chain(
+                self.upcoming
+                    .iter()
+                    .map(|job| &job.item)
+                    .filter(|item| immediate.is_none_or(|head| item.id != head.id)),
+            )
+            .filter(|item| self.current.as_ref().is_none_or(|e| e.id != item.id))
+            .map(|item| {
+                let ready = item.track().map_or("", |t| string(&t.meta, "thumbnail"));
+                if ready.is_empty() {
+                    string(&item.meta, "thumbnail")
+                } else {
+                    ready
+                }
+            })
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .take(self.prefetch_count())
+            .collect()
+    }
+
     pub fn widget_snapshot(&self) -> Value {
-        json!({"instance":self.instance,"now":self.now(false),"paused":self.paused,
+        json!({"cover_preload":self.cover_preload(),"instance":self.instance,"now":self.now(false),"paused":self.paused,
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "widget":self.s["widget_mode"],"widget_theme":self.s["widget_theme"],"expand":self.s["widget_expand"]})
     }
@@ -1202,7 +1232,7 @@ impl Engine {
             .map(|p| p.name.as_str())
             .unwrap_or_default();
         let queue: Vec<_> = self.orders.iter().map(Entry::view).collect();
-        json!({"instance":self.instance,"now":now,"paused":self.paused,"added":self.added,"hist":self.log_rev,
+        json!({"cover_preload":self.cover_preload(),"instance":self.instance,"now":now,"paused":self.paused,"added":self.added,"hist":self.log_rev,
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
             "queue":queue,"next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
             "upcoming":upcoming, "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
@@ -1316,6 +1346,7 @@ pub async fn run(inner: Shared) {
             if !e.paused {
                 e.prefetch_next();
             } else {
+                e.cache.prioritize(String::new());
                 e.cache.prime(None);
             }
             (!e.paused && e.current.is_some()).then_some(e.generation)
