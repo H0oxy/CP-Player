@@ -1700,11 +1700,14 @@ test("the dock gallery previews all nine designs without saving on hover or chan
   assert.equal(run("galleryButton"),get("designs"));
   assert.equal(get("designs")["aria-expanded"],"true");
   assert.equal(gallery.children.length,9);
-  const mist=gallery.children[7], xp=gallery.children[8];
+  const family = ["island","mist","glass"];
+  assert.deepEqual(select.options.slice(0,3).map(option=>option.value),family);
+  assert.deepEqual(gallery.children.slice(0,3).map(tile=>tile.dataset.design),family);
+  const [,mist,glass] = gallery.children;
+  const xp = gallery.children.find(tile=>tile.dataset.design==="xp");
   assert.equal(mist["aria-label"],"Дымка");
   assert.equal(xp["aria-label"],"Windows XP");
   assert.ok(!mist.classList.contains("locked") && !xp.classList.contains("locked"));
-  const glass=gallery.children[6];
   assert.ok(glass.classList.contains("locked"));
   glass.onclick();
   assert.ok(get("menu").open);
@@ -1713,7 +1716,7 @@ test("the dock gallery previews all nine designs without saving on hover or chan
   assert.deepEqual(posts,[]);
   get("menu").close();
   assert.deepEqual(mounted,["panorama","poster","orbit","ticket","cassette","xp"]);
-  const orbit=gallery.children[3];
+  const orbit=gallery.children.find(tile=>tile.dataset.design==="orbit");
   assert.equal(orbit["aria-label"],"Орбита");
   assert.equal(gallery.firstChild["aria-pressed"],"true");
   orbit.onpointermove({pointerType:"mouse",clientX:0,clientY:10});
