@@ -124,7 +124,17 @@ pub fn music_sites(sites: &[Value]) -> Value {
     )
 }
 
+#[cfg(test)]
 pub fn try_settings(dir: &Path) -> Result<Value> {
+    let (settings, missing) = read_settings(dir)?;
+    if missing {
+        ensure_settings(dir, &settings)?;
+    }
+    Ok(settings)
+}
+
+// Reading the port must not create files before this instance owns the listener.
+pub fn read_settings(dir: &Path) -> Result<(Value, bool)> {
     let path = dir.join("player.json");
     let mut s = json!({
         "port": 8735, "language": "auto", "client_id": "", "music_min_views": 0, "music_min_likes": 0,
@@ -197,12 +207,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
                 }
             }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            write_json(&path, &s).context(crate::i18n::text(
-                "Не удалось создать файл настроек player.json",
-                "Could not create the settings file player.json",
-            ))?;
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((s, true)),
         Err(err) => return Err(err).context(crate::i18n::text(
             "Не удалось прочитать player.json. Проверьте доступ к файлу и запустите плеер снова",
             "Could not read player.json. Check file permissions and restart Luma.",
@@ -211,7 +216,20 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
     s["client_id"] = json!(normalize_client_id(
         s["client_id"].as_str().unwrap_or_default()
     ));
-    Ok(s)
+    Ok((s, false))
+}
+
+pub fn ensure_settings(dir: &Path, settings: &Value) -> Result<()> {
+    let path = dir.join("player.json");
+    let message = crate::i18n::text(
+        "Не удалось создать файл настроек player.json",
+        "Could not create the settings file player.json",
+    );
+    prepare_json(&path, settings)
+        .context(message)?
+        .persist_noclobber(path)
+        .context(message)?;
+    Ok(())
 }
 
 /// Only known services have aliases. For other hosts even a trailing
@@ -448,6 +466,19 @@ pub struct Playlist {
     pub tracks: Arc<Vec<Value>>,
 }
 
+impl Playlist {
+    // Positions from the import are hints. A drag, shuffle or removal may
+    // move the track while it waits for a lookup or a batch to complete.
+    pub fn pending_index(&self, index: usize, url: &str) -> Option<usize> {
+        let index = if self.tracks.get(index).is_some_and(|t| t["url"] == url) {
+            index
+        } else {
+            self.tracks.iter().position(|t| t["url"] == url)?
+        };
+        (self.tracks[index]["duration"].as_f64().unwrap_or_default() <= 0.).then_some(index)
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Library {
@@ -463,7 +494,7 @@ pub struct Library {
     #[serde(skip)]
     next_id: u64,
     #[serde(skip)]
-    position_dirty: bool,
+    dirty: bool,
 }
 
 impl Library {
@@ -506,6 +537,11 @@ impl Library {
         self.persist();
     }
 
+    fn save_later(&mut self) {
+        self.rev += 1;
+        self.dirty = true;
+    }
+
     fn persist(&mut self) {
         // Never overwrite a library that was inaccessible at startup.
         if let Some(path) = &self.path {
@@ -514,7 +550,7 @@ impl Library {
     }
 
     fn record_write(&mut self, result: Result<()>) {
-        self.position_dirty = false;
+        self.dirty = false;
         self.save_error = result.err().map(|err| {
             crate::log(format!("playlists.json: {err}"));
             crate::tr!("Изменения плейлистов остались в памяти. Проверьте доступ к playlists.json и повторите сохранение до выхода. {err}",
@@ -524,11 +560,11 @@ impl Library {
 
     // Snapshot only the playlist headers and shared track arrays. Build the
     // file off the playback path. Only publish if no later edit has won.
-    pub async fn flush_position(inner: &crate::Shared) {
+    pub async fn flush_pending(inner: &crate::Shared) {
         let snapshot = {
             let engine = inner.lock();
             let lib = &engine.lib;
-            if !lib.position_dirty || lib.path.is_none() || lib.save_error.is_some() {
+            if !lib.dirty || lib.path.is_none() || lib.save_error.is_some() {
                 return;
             }
             lib.clone()
@@ -540,11 +576,11 @@ impl Library {
         .await
         .map_err(anyhow::Error::from)
         .and_then(|r| r);
-        inner.lock().lib.commit_position(rev, temp);
+        inner.lock().lib.commit_pending(rev, temp);
     }
 
-    fn commit_position(&mut self, rev: u64, temp: Result<tempfile::NamedTempFile>) {
-        if self.position_dirty
+    fn commit_pending(&mut self, rev: u64, temp: Result<tempfile::NamedTempFile>) {
+        if self.dirty
             && self.rev == rev
             && let Some(path) = &self.path
         {
@@ -556,7 +592,7 @@ impl Library {
     }
 
     pub fn flush_on_exit(&mut self) {
-        if self.position_dirty || self.can_retry() {
+        if self.dirty || self.can_retry() {
             self.persist();
         }
     }
@@ -675,23 +711,25 @@ impl Library {
         added
     }
 
-    pub fn update_tracks(&mut self, pid: &str, found: HashMap<String, Value>) {
+    pub fn update_tracks(&mut self, pid: &str, found: Vec<(usize, String, Value)>) {
         let Some(p) = self.get_mut(pid) else { return };
         let mut changed = false;
-        for t in Arc::make_mut(&mut p.tracks) {
-            if let Some(meta) = t["url"].as_str().and_then(|u| found.get(u)) {
-                for k in ["title", "artist", "thumbnail", "duration"] {
-                    if meta[k].as_str().is_some_and(|x| !x.is_empty())
-                        || meta[k].as_f64().is_some_and(|x| x > 0.)
-                    {
-                        t[k] = meta[k].clone();
-                        changed = true;
-                    }
+        for (index, url, mut meta) in found {
+            let Some(i) = p.pending_index(index, &url) else {
+                continue;
+            };
+            for k in ["title", "artist", "thumbnail", "duration"] {
+                if meta[k] != p.tracks[i][k]
+                    && (meta[k].as_str().is_some_and(|x| !x.is_empty())
+                        || meta[k].as_f64().is_some_and(|x| x > 0.))
+                {
+                    Arc::make_mut(&mut p.tracks)[i][k] = meta[k].take();
+                    changed = true;
                 }
             }
         }
         if changed {
-            self.save();
+            self.save_later();
         }
     }
 
@@ -768,8 +806,7 @@ impl Library {
     pub fn set_pos(&mut self, pid: &str, pos: usize) {
         if let Some(p) = self.get_mut(pid).filter(|p| p.pos != pos) {
             p.pos = pos;
-            self.rev += 1;
-            self.position_dirty = true;
+            self.save_later();
         }
     }
 
@@ -944,6 +981,22 @@ mod tests {
     }
 
     #[test]
+    fn reading_the_port_does_not_create_or_replace_settings() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        let (defaults, missing) = read_settings(dir.path()).unwrap();
+        assert!(missing);
+        assert!(!path.exists());
+        let other = json!({"port": 8736, "client_id": "test"});
+        write_json(&path, &other).unwrap();
+        assert!(ensure_settings(dir.path(), &defaults).is_err());
+        assert_eq!(read_json(&path, Value::Null), other);
+        let (saved, missing) = read_settings(dir.path()).unwrap();
+        assert!(!missing);
+        assert_eq!(saved["port"], 8736);
+    }
+
+    #[test]
     fn invalid_settings_remain_intact_until_repaired() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("player.json");
@@ -972,14 +1025,14 @@ mod tests {
             assert_eq!(saved(), 0);
             lib.clone()
         };
-        Library::flush_position(&app.inner).await;
+        Library::flush_pending(&app.inner).await;
         assert_eq!(saved(), 2);
         let temp = prepare_json(stale.path.as_ref().unwrap(), &stale);
         let mut engine = app.inner.lock();
         let lib = &mut engine.lib;
         lib.rename(&pid, "Other");
         lib.set_pos(&pid, 3);
-        lib.commit_position(stale.rev, temp);
+        lib.commit_pending(stale.rev, temp);
         assert_eq!(Library::load(dir.path()).lists[0].name, "Other");
         assert_eq!(saved(), 2);
         lib.flush_on_exit();
@@ -1176,6 +1229,50 @@ mod tests {
     }
 
     #[test]
+    fn late_metadata_follows_exact_urls_and_skips_deleted_or_complete_tracks() {
+        let dir = tempdir().unwrap();
+        let mut lib = Library::load(dir.path());
+        let pid = lib.active.clone();
+        let urls = ["https://x/removed", "https://x/moved", "https://x/known"];
+        lib.add(&pid, urls.iter().map(|url| json!({"url":url})).collect());
+        lib.remove(&pid, urls[0]);
+        lib.remove(&pid, urls[2]);
+        lib.add(&pid, vec![json!({"url":urls[2],"duration":100})]);
+        assert_eq!(lib.get(&pid).unwrap().pending_index(1, urls[1]), Some(0));
+        let rows = urls
+            .iter()
+            .enumerate()
+            .map(|(i, url)| (i, url.to_string(), json!({"duration":i+1})))
+            .collect();
+        lib.update_tracks(&pid, rows);
+        lib.flush_on_exit();
+        let saved = Library::load(dir.path());
+        let tracks = &saved.get(&pid).unwrap().tracks;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0]["url"], urls[1]);
+        assert_eq!(tracks[0]["duration"], 2);
+        assert_eq!(tracks[1]["duration"], 100);
+    }
+
+    #[test]
+    fn unchanged_metadata_neither_copies_the_tracks_nor_schedules_a_save() {
+        let dir = tempdir().unwrap();
+        let mut lib = Library::load(dir.path());
+        let pid = lib.active.clone();
+        let url = "https://x/song";
+        lib.add(&pid, vec![json!({"url":url,"title":"Title","artist":"A"})]);
+        let before = lib.clone();
+        let meta = json!({"title":"Title","artist":"","duration":0});
+        lib.update_tracks(&pid, vec![(0, url.into(), meta)]);
+        assert_eq!(lib.rev, before.rev);
+        assert!(!lib.dirty);
+        assert!(Arc::ptr_eq(
+            &before.get(&pid).unwrap().tracks,
+            &lib.get(&pid).unwrap().tracks
+        ));
+    }
+
+    #[test]
     fn collection_and_background_metadata_do_not_replace_personal_playlist() {
         let dir = tempdir().unwrap();
         let mut lib = Library::load(dir.path());
@@ -1188,10 +1285,11 @@ mod tests {
         lib.add(&mix, vec![t.clone()]);
         lib.update_tracks(
             &mix,
-            HashMap::from([(
+            vec![(
+                0,
                 "https://x/song".to_string(),
                 json!({"title":"Песня","artist":"","duration":4.}),
-            )]),
+            )],
         );
         lib.select(&mix);
         let (p, i) = lib.peek().unwrap();

@@ -1,5 +1,5 @@
 //! A redemption stays pending until Helix confirms its final status.
-use super::{Api, REWARDS, Twitch};
+use super::{Api, REWARDS, Reward, Twitch};
 use anyhow::{Result, ensure};
 use futures_util::{StreamExt, stream};
 use reqwest::Method;
@@ -81,6 +81,23 @@ impl Twitch {
         missing.into_iter().collect()
     }
 
+    fn unconfirmed<'a>(&self, ids: impl Iterator<Item = &'a String>) {
+        let ids: HashSet<_> = ids.map(String::as_str).collect();
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            self.forget(id);
+        }
+        let changed = self.engine.lock().unconfirmed(&ids);
+        if changed {
+            self.notice(crate::i18n::text(
+                "Награда удалена. Twitch не подтвердил списание или возврат баллов",
+                "Reward deleted. Twitch did not confirm whether points were charged or refunded",
+            ));
+        }
+    }
+
     async fn submit(&self, api: &Api, rid: &str, ids: &[String], played: bool) -> Result<()> {
         let rows = api.redemptions(rid, ids, Some(played)).await?;
         let missing = self.confirmed_rows(ids, &rows);
@@ -96,14 +113,7 @@ impl Twitch {
                         "Twitch did not confirm the request status"
                     )
                 );
-                for id in missing {
-                    self.forget(&id);
-                    self.engine.lock().unconfirmed(&id);
-                }
-                self.notice(crate::i18n::text(
-                    "Награда удалена. Twitch не подтвердил списание или возврат баллов",
-                    "Reward deleted. Twitch did not confirm whether points were charged or refunded",
-                ));
+                self.unconfirmed(missing.iter());
             }
         }
         Ok(())
@@ -160,62 +170,91 @@ impl Twitch {
     // Each reward gets its own request and deadline. Keep scanning the rest
     // when a reward is gone, slow, or temporarily unavailable.
     pub(super) async fn scan(&self, api: &Api) -> (Vec<Value>, bool) {
-        let saved: HashMap<_, _> = self.engine.lock().pending_answers().into_iter().collect();
-        let mut checks: HashMap<String, Vec<_>> = HashMap::new();
-        for (id, p) in &self.state.lock().pending {
-            if p.answer.is_none() {
-                checks.entry(p.rid.clone()).or_default().push(id.clone());
+        let saved = self.engine.lock().pending_decisions();
+        let mut checks: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut legacy = Vec::new();
+        for (id, decision) in &saved {
+            match &decision.reward {
+                Some(reward) if reward.broadcaster_id == api.bid => {
+                    checks
+                        .entry(reward.reward_id.clone())
+                        .or_default()
+                        .insert(id.clone());
+                }
+                None => legacy.push(id.clone()),
+                _ => {}
             }
         }
-        let mut rewards = stream::iter(self.ids())
-            .map(|rid| {
-                let pending = checks.remove(&rid).unwrap_or_default();
+        for (id, p) in &self.state.lock().pending {
+            if p.answer.is_none() && !saved.contains_key(id) {
+                checks.entry(p.rid.clone()).or_default().insert(id.clone());
+            }
+        }
+        let linked: HashSet<_> = self.ids().into_iter().collect();
+        for rid in &linked {
+            checks.entry(rid.clone()).or_default();
+        }
+        let mut rewards = stream::iter(checks)
+            .map(|(rid, pending)| {
+                let linked = linked.contains(&rid);
+                let legacy = if linked { &legacy[..] } else { &[] };
                 let saved = &saved;
                 async move {
                     let scan = async {
-                        let rows = match api.unfulfilled(&rid).await {
-                            Ok(rows) => rows,
-                            Err(e) => {
-                                if api.reward(&rid).await?.is_some() {
-                                    return Err(e);
-                                }
-                                // Keep IDs for other accounts in player.json, but don't
-                                // keep polling a deleted reward on this connection.
+                        // The manageable list can omit an existing reward. Only a
+                        // complete list for its owner can confirm a deletion.
+                        let listed = if linked {
+                            Some(api.unfulfilled(&rid).await)
+                        } else {
+                            None
+                        };
+                        let mut rows = match listed {
+                            Some(Ok(rows)) => rows,
+                            _ if api.reward(&rid).await?.is_none() => {
                                 self.state.lock().rewards.retain(|row| row["id"] != rid);
+                                // Only the saved IDs scoped to this reward. Live
+                                // orders and legacy history stay untouched.
+                                self.unconfirmed(
+                                    pending.iter().filter(|id| saved.contains_key(*id)),
+                                );
                                 return Ok((vec![], false));
                             }
+                            Some(Err(e)) => return Err(e),
+                            // Recover saved decisions without admitting new purchases
+                            // from a reward no longer linked to this player.
+                            None => vec![],
                         };
                         let open: HashSet<_> =
                             rows.iter().filter_map(|row| row["id"].as_str()).collect();
                         // A missing row is not a cancellation. Ask for its exact status,
                         // including replies whose acknowledgement was lost on shutdown.
-                        let verify: HashSet<_> = pending
+                        let ids: Vec<_> = pending
                             .iter()
-                            .chain(saved.keys())
+                            .chain(legacy)
                             .filter(|id| !open.contains(id.as_str()))
                             .cloned()
                             .collect();
-                        let ids: Vec<_> = verify.into_iter().collect();
                         let mut incomplete = false;
                         for batch in ids.chunks(50) {
                             let Ok(statuses) = api.redemptions(&rid, batch, None).await else {
                                 return Ok((rows, true));
                             };
-                            // Only a live reservation for this reward needs another
-                            // scan. History can also contain IDs from other channels.
                             let missing = self.confirmed_rows(batch, &statuses);
-                            let still_open = |id: &str| {
-                                statuses.iter().any(|row| {
+                            for id in missing {
+                                let open = statuses.iter().find(|row| {
                                     row["id"] == id
                                         && matches!(
                                             row["status"].as_str(),
                                             Some("UNFULFILLED" | "unfulfilled")
                                         )
-                                })
-                            };
-                            incomplete |= missing
-                                .iter()
-                                .any(|id| pending.contains(id) && !still_open(id));
+                                });
+                                match open {
+                                    Some(row) if saved.contains_key(&id) => rows.push(row.clone()),
+                                    // An unknown legacy ID could belong to any channel.
+                                    None if pending.contains(&id) => incomplete = true,
+                                    _ => {}
+                                }
+                            }
                         }
                         Ok::<_, anyhow::Error>((rows, incomplete))
                     };
@@ -237,14 +276,19 @@ impl Twitch {
                 let Some(id) = row["id"].as_str() else {
                     continue;
                 };
-                if let Some(&answer) = saved.get(id) {
-                    if self.reserve(id, &rid) {
-                        self.answer(id, answer);
+                if let Some(decision) = saved.get(id) {
+                    if decision.matches(api, &rid) && self.reserve(id, &rid) {
+                        self.answer(id, decision.played);
                     }
                 } else if offline {
                     if self.reserve(id, &rid) {
                         let (user, text) = super::eventsub::viewer(&row);
-                        self.engine.lock().offline_refund(id, &user, &text);
+                        self.engine.lock().offline_refund(
+                            id,
+                            &user,
+                            &text,
+                            Some(Reward::new(api, &rid)),
+                        );
                         self.answer(id, false);
                     }
                 } else {

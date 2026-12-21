@@ -91,6 +91,7 @@ struct Entry {
     resume_at: f64,
     gain: Option<f64>,
     live_gain: Option<crate::audio::LiveGain>,
+    reward: Option<crate::twitch::Reward>,
     fulfilled: bool,
     received: Option<Instant>,
 }
@@ -332,6 +333,7 @@ impl Engine {
             resume_at: 0.,
             gain: None,
             live_gain: None,
+            reward: None,
             fulfilled: false,
             received: None,
         }
@@ -430,17 +432,22 @@ impl Engine {
         } else {
             reason
         };
-        self.log.push_back(json!({"id":id,"time":now,"status":status,"decision":decision,
+        let mut row = json!({"id":id,"time":now,"status":status,"decision":decision,
             "oid":oid,"donation":donation,"reason":reason,
             "user":item.user,"title":string(&item.meta,"title"),"artist":string(&item.meta,"artist"),
-            "thumbnail":string(&item.meta,"thumbnail"),"url":item.url(),"duration":item.duration()}));
+            "thumbnail":string(&item.meta,"thumbnail"),"url":item.url(),"duration":item.duration()});
+        if status == "pending"
+            && let Some(reward) = &item.reward
+        {
+            row["broadcaster_id"] = json!(reward.broadcaster_id);
+            row["reward_id"] = json!(reward.reward_id);
+        }
+        self.log.push_back(row);
     }
 
     pub fn pending_answers(&self) -> Vec<(String, bool)> {
-        self.log
-            .iter()
-            .filter(|v| v["status"] == "pending")
-            .filter_map(|v| Some((v["oid"].as_str()?.to_owned(), v["decision"] == "played")))
+        self.pending_rows()
+            .map(|(id, row)| (id.to_owned(), row["decision"] == "played"))
             .collect()
     }
 
@@ -464,6 +471,8 @@ impl Engine {
         if let Some(map) = row.as_object_mut() {
             map.remove("decision");
             map.remove("oid");
+            map.remove("broadcaster_id");
+            map.remove("reward_id");
         }
         if accepted != expected {
             row["reason"] = json!(if accepted {
@@ -571,6 +580,8 @@ impl Engine {
                 if let Some(fields) = v.as_object_mut() {
                     fields.remove("oid");
                     fields.remove("decision");
+                    fields.remove("broadcaster_id");
+                    fields.remove("reward_id");
                 }
                 let url = string(&v, "url");
                 v["liked"] = json!(!url.is_empty() && liked.contains(&url_key(url)));

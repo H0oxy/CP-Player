@@ -10,7 +10,7 @@ accepting requests.
 
 1. Choose how to recognize a request. The default accepts a leading music
    URL or a separate command word followed by a title or a link. The default
-   word is `!трек`. It is case insensitive. Command-only mode requires a
+   word is `!трек` in Russian and `!song` in English. It is case insensitive. Command-only mode requires a
    command. Clearing the prefix in combined mode accepts plain messages.
    With no text, the event must contain an eligible structured music link.
 2. Choose a minimum and optional maximum for each currency. Both bounds
@@ -30,7 +30,8 @@ accepting requests.
   client and an implicit OAuth grant for profile and donation subscriptions.
   Copy the redirect URI exactly from the panel. The dedicated loopback
   callback clears the fragment before posting the token locally. The server
-  checks a single-use random state valid for ten minutes. The player obtains
+  checks a single-use random state valid for ten minutes. A disconnect invalidates
+  pending sign-in and clears credentials after any active callback. The player obtains
   the user's socket token and signs the private donation channel.
 - [DonateX](https://donatex.gg/api-docs/authentication) defaults to a public
   OAuth client using the authorization code grant and PKCE with S256.
@@ -42,7 +43,12 @@ accepting requests.
   It checks the single-use state, exchanges the code on the backend, and
   stores the access and refresh tokens in Windows Credential Manager.
   Before reconnecting with an expiring access token, the player rotates
-  both tokens. A personal external token remains an alternative with full
+  both tokens. If Windows cannot save the new pair, the session keeps using
+  it and retries the write with a delay of 2 to 60 seconds and once on exit.
+  The Services tab warns while the pair remains unsaved. Signing out or
+  replacing the connection cancels the retry. A permanent write failure can
+  require another sign-in after restart.
+  A personal external token remains an alternative with full
   account access. The subscription does not change public online status.
   Music links can come from the dedicated field. Reruns and unsafe events
   are excluded. The **Принимать тестовые донаты** switch under Services →
@@ -91,8 +97,15 @@ every retry. The bot is trusted to report the correct amount and event ID.
 Connections retry automatically. The live adapters do not import historical
 payments. Disconnected intervals can lose events. A bounded local receipt file
 keeps the most recent 4096 submitted IDs across restarts. A receipt records
-submission, not completed playback. The queue and in-flight validation are
-in memory. Check the provider dashboard after a crash or network interruption.
+submission. Playback may still be pending. If history or the receipt file
+cannot be read, the dock shows a warning. A new request or a status check
+retries the read. A local bot can retry with the same ID after recovery.
+
+On a normal exit, the player stops intake and records buffered, checking,
+queued and playing donations as **Interrupted**. These entries follow the
+usual 200-row history limit. Luma does not replay them on restart. A crash
+or a storage failure can still lose in-memory work. Check the provider
+dashboard after an interruption. Only the provider can handle refunds.
 
 Accepted requests use the same source, stop list, duration, likes and views
 policy as points requests. By default donations are inserted ahead of waiting

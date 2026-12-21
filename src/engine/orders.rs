@@ -72,7 +72,18 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
     pub fn received(&mut self, oid: &str, user: &str, text: &str) {
+        self.receive_twitch(oid, user, text, None);
+    }
+
+    pub fn receive_twitch(
+        &mut self,
+        oid: &str,
+        user: &str,
+        text: &str,
+        reward: Option<crate::twitch::Reward>,
+    ) {
         if self.checking.contains_key(oid)
             || self
                 .orders
@@ -88,6 +99,7 @@ impl Engine {
             user.into(),
         );
         let start = Instant::now();
+        item.reward = reward;
         item.received = Some(start);
         if self.traces.len() >= 256 {
             self.traces.pop_front();
@@ -410,6 +422,48 @@ pub async fn donation(
     .await
 }
 
+impl Engine {
+    // Called after the playback task and the donation worker stop. A
+    // selection borrows a queued entry, so it must not be recorded twice.
+    pub(crate) fn interrupt_donations(&mut self, waiting: Vec<crate::donations::Request>) {
+        let mut unfinished = Vec::new();
+        if let Some(item) = self
+            .current
+            .take_if(|e| matches!(e.origin, Origin::Donation(_)))
+        {
+            unfinished.push(item);
+        }
+        for item in std::mem::take(&mut self.orders) {
+            if matches!(item.origin, Origin::Donation(_)) {
+                unfinished.push(item);
+            } else {
+                self.orders.push_back(item);
+            }
+        }
+        for r in waiting {
+            unfinished.push(self.entry(
+                Origin::Donation(Donation {
+                    label: r.label,
+                    test: r.test,
+                }),
+                json!({"title": r.query}),
+                r.user,
+            ));
+        }
+        if unfinished.is_empty() {
+            return;
+        }
+        for item in unfinished {
+            self.record(
+                "interrupted",
+                &item,
+                crate::i18n::text("Плеер закрыт", "Player closed"),
+            );
+        }
+        self.save_history();
+    }
+}
+
 fn check_donation(settings: &Value, donation: &Donation) -> Result<()> {
     anyhow::ensure!(
         settings["donation_rules"]["enabled"] == true,
@@ -431,22 +485,21 @@ fn check_donation(settings: &Value, donation: &Donation) -> Result<()> {
 async fn local_request(inner: Shared, text: String, user: String, origin: Origin) -> Result<()> {
     let item = {
         let mut e = inner.lock();
-        if let Origin::Donation(donation) = &origin {
-            check_donation(&e.s, donation)?;
-            anyhow::ensure!(
-                e.history_available(),
-                crate::i18n::text(
-                    "История заказов недоступна",
-                    "Request history is unavailable"
-                )
-            );
-        } else {
+        if matches!(origin, Origin::Test) {
             anyhow::ensure!(
                 !e.manual_full(),
                 crate::i18n::text("Очередь заполнена", "The queue is full")
             );
         }
         let item = e.entry(origin, json!({"title":text}), user);
+        if let Origin::Donation(donation) = &item.origin
+            && let Err(error) = check_donation(&e.s, donation)
+        {
+            // The payment was already accepted before the settings changed.
+            e.record("refused", &item, &error.to_string());
+            e.save_history();
+            return Err(error);
+        }
         e.event(&item, "received");
         item
     };
@@ -524,6 +577,47 @@ pub async fn order(inner: Shared, oid: String, user: String, text: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_cancels_an_inflight_donation_lookup_without_losing_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let hub = &app.donations;
+        let token = "local-test-key-outside-of-settings-012345";
+        hub.configure(&json!({"action":"connect","provider":"local","token":token}))
+            .unwrap();
+        let check = {
+            let mut e = app.inner.lock();
+            e.s["donation_rules"] = json!({"enabled":true,"priority":true,"mode":"message","command":"",
+                "ranges":[{"currency":"RUB","min":"1","max":""}]});
+            let query = music::query("Song", &e.s).unwrap();
+            e.check_for(query)
+        };
+        // Occupy the shared lookup without ever contacting a catalogue.
+        let hold = check.result.get_or_init(std::future::pending);
+        tokio::pin!(hold);
+        assert!(futures_util::poll!(&mut hold).is_pending());
+        let data =
+            json!({"id":"one","currency":"RUB","amount":10,"username":"Listener","message":"Song"});
+        let auth = format!("Bearer {token}");
+        let worker = hub.start();
+        assert_eq!(hub.local(&auth, &data).unwrap()["accepted"], true);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while Arc::strong_count(&check) == 1 {
+                tokio::task::yield_now().await;
+            }
+            hub.shutdown(worker).await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(Arc::strong_count(&check), 1);
+        let history = app.inner.lock().history();
+        assert_eq!(history["items"].as_array().unwrap().len(), 1);
+        assert_eq!(history["items"][0]["status"], "interrupted");
+        assert_eq!(history["items"][0]["user"], "Listener");
+        assert_eq!(history["items"][0]["title"], "Song");
+        assert_eq!(hub.local(&auth, &data).unwrap()["duplicate"], true);
+    }
 
     #[tokio::test]
     async fn manual_watch_link_reuses_a_saved_song_offline_and_enforces_the_stop_list() {

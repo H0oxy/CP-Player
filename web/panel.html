@@ -207,7 +207,7 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
 
 /* --- история заказов --- */
 .st-played{color:var(--ok)}
-.st-refund,.st-pending,.st-unconfirmed{color:var(--warn)}
+.st-refund,.st-pending,.st-unconfirmed,.st-interrupted,#feed-warning{color:var(--warn)}
 .st-refused{color:var(--danger)}
 .heart{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--off);flex:none}
 .heart:hover{background:var(--hover);color:var(--heart)}
@@ -854,6 +854,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   </div>
   <div id="feed-page" class="hidden">
     <p class="hint" id="feed-tip"></p>
+    <p id="feed-warning" class="hint hidden" role="alert"></p>
     <div id="feed-list"></div>
     <p id="feed-last" role="status" class="pref-hint"></p>
     <p class="pref-hint">Ключи хранятся в диспетчере учётных данных Windows. Плеер читает новые события, пока запущен и подключён. Донаты из истории не загружаются.</p>
@@ -2469,7 +2470,7 @@ $("pl-new-name").onkeydown = e => { if (e.key === "Enter") createPl(); if (e.key
 
 /* --- история заказов --- */
 let histRev = -1, histLibraryRev = -1, historyRequest = 0, historyApplied = 0;
-const STATUS = {skipped:"пропущен",played: "сыграно", refund: "баллы возвращены", refused: "не принят", pending: "Ожидает подтверждения Twitch",
+const STATUS = {interrupted:"прерван",skipped:"пропущен",played: "сыграно", refund: "баллы возвращены", refused: "не принят", pending: "Ожидает подтверждения Twitch",
   unconfirmed: "Возврат не подтверждён", fulfilled: "Выполнено в Twitch"};
 function when(t) {
   const d = new Date(t * 1000), now = new Date(), hm = d.toLocaleTimeString(PanelI18n.lang, {hour: "2-digit", minute: "2-digit"});
@@ -3060,20 +3061,29 @@ async function refreshFeeds(){
   try {data=await read("/api/donations");} catch {}
   if(seq!==feedRequest || !sheet.open)return;
   if (!data?.sources || data.instance!==settingsInstance) return text("feed-last",tr("Не удалось проверить подключение"));
+  const blocked = data.receipts_ready===false || data.history_blocked;
+  const warning = data.receipts_ready===false
+    ? tr("Приём заказов приостановлен. Проверьте доступ к donation-receipts.json. Повторю проверку автоматически.")
+    : data.history_blocked ? tr("Приём заказов приостановлен. Проверьте файлы истории заказов.") : "";
+  text("feed-warning",warning);
+  $("feed-warning").classList.toggle("hidden",!warning);
   const labels={renew:tr("Нужен вход"),paused:tr("Приём выключен"),waiting:tr("Ключ сохранён"),online:tr("Подключено"),connecting:tr("Подключаю…"),off:tr("Не подключено"),retry:tr("Повторяю…"),vault:tr("Проверьте доступ")};
   for(const [name,controls] of providerFields){
     const src=data.sources[name];
     if(!src) continue;
     const {status,address,form,disconnect,result}=controls;
-    status.textContent=labels[src.status]||"";
-    status.classList.toggle("online",src.status==="online");
+    const paused = blocked && src.status==="online";
+    status.textContent=paused ? tr("Приём приостановлен") : src.unsaved ? tr("Доступ не сохранён") : labels[src.status]||"";
+    status.classList.toggle("online",src.status==="online" && !paused && !src.unsaved);
     if(src.saved)controls.field.value="";
     form.classList.toggle("hidden",src.saved);
     disconnect.classList.toggle("hidden",!src.saved);
     if(name==="donationalerts")address.textContent=data.redirect;
     if(name==="donatex" && address.textContent!==data.donatex_redirect)address.textContent=data.donatex_redirect||"";
     if(name==="local")address.textContent=data.endpoint;
-    if(src.saved)statusText(result,() => src.status==="renew"?tr("Не удалось обновить доступ DonateX. Проверьте сеть. Если ошибка повторится, отключите сервис и войдите заново."):src.status==="retry"?tr("Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически."):"");
+    if(src.saved)statusText(result,() => src.unsaved
+      ? tr("Новый ключ DonateX работает до выхода из плеера. Повторю сохранение в Windows автоматически.")
+      : src.status==="renew"?tr("Не удалось обновить доступ DonateX. Проверьте сеть. Если ошибка повторится, отключите сервис и войдите заново."):src.status==="retry"?tr("Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически."):"");
   }
   text("feed-last",data.last||"");
 }

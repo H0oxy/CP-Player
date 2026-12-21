@@ -1494,6 +1494,41 @@ test("healthy OBS connections use header badges and recover their setup prompts 
   assert.equal(get("bridge-audio").textContent,"Проверить");
 });
 
+test("donation storage failures and recovery are visible in both dock languages", async()=>{
+  for (const lang of ["en","ru"]) {
+    const source={saved:true,status:"online",unsaved:true};
+    const feeds={instance:8,ok:true,receipts_ready:false,sources:{donatex:source}};
+    const {run,get}=await page("panel",{
+      "/api/state":{instance:8,lang,language:lang,rev:0,queue:[],notices:[]},
+      "/api/settings":{instance:8,lang,language:lang,music_sites:[],devices:[]},
+      "/api/donations":feeds
+    });
+    await run("loadSettings()");
+    get("open-donations").onclick();get("feed-tab").onclick();
+    await run("refreshFeeds()");
+    const dx=run("providerFields.get('donatex')");
+    const warning=get("feed-warning");
+    assert.equal(run("tr(STATUS.interrupted)"),lang==="en"?"Interrupted":"прерван");
+    assert.match(warning.textContent,/donation-receipts\.json/);
+    assert.ok(!warning.classList.contains("hidden"));
+    assert.equal(dx.status.textContent,lang==="en"?"Requests paused":"Приём приостановлен");
+    assert.ok(!dx.status.classList.contains("online"));
+    feeds.receipts_ready=true;
+    feeds.history_blocked=true;
+    await run("refreshFeeds()");
+    assert.match(warning.textContent,lang==="en"?/history files/:/файлы истории/);
+    feeds.history_blocked=false;
+    await run("refreshFeeds()");
+    assert.ok(warning.classList.contains("hidden"));
+    assert.match(dx.result.textContent,lang==="en"?/retry saving/:/Повторю сохранение/);
+    assert.ok(!dx.status.classList.contains("online"));
+    source.unsaved=false;
+    await run("refreshFeeds()");
+    assert.ok(dx.status.classList.contains("online"));
+    assert.equal(dx.result.textContent,"");
+  }
+});
+
 test("DonateX shows the player's own callback and keeps OAuth and personal keys separate", async()=>{
   const url="http://127.0.0.1:6166/donations/donatex";
   const {run,get,posts}=await page("panel",{

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FILE: &str = "cp-player-bridge.dll";
+pub(super) const FILE: &str = "cp-player-bridge.dll";
 
 pub fn installed() -> bool {
     #[cfg(all(windows, not(test)))]
@@ -25,7 +25,7 @@ pub fn installed() -> bool {
 
 // Rebuilding the same Bridge changes PE timestamps and debug identifiers.
 // Check the product, source IDs and OBS export in earlier builds too.
-pub(super) fn ours(data: &[u8]) -> bool {
+fn ours(data: &[u8]) -> bool {
     if data == DLL {
         return true;
     }
@@ -47,7 +47,7 @@ pub(super) fn ours(data: &[u8]) -> bool {
         && contains(b"obs_module_load\0")
 }
 
-fn checked_file(dir: &Path) -> Result<Option<Vec<u8>>> {
+pub(super) fn checked_file(dir: &Path) -> Result<Option<Vec<u8>>> {
     let path = dir.join(FILE);
     for entry in [
         dir.parent().context(crate::i18n::text(
@@ -106,8 +106,8 @@ fn checked_file(dir: &Path) -> Result<Option<Vec<u8>>> {
     ensure!(
         ours(&bytes),
         crate::i18n::text(
-            "Файл не распознан как Luma Bridge. Удаление отменено",
-            "Could not identify the file as Luma Bridge. Removal canceled"
+            "Файл не распознан как Luma Bridge. Файл оставлен без изменений",
+            "Could not identify the file as Luma Bridge. The file was left unchanged"
         )
     );
     Ok(Some(bytes))

@@ -99,6 +99,8 @@ async fn device_login_and_eventsub_welcome() -> Result<()> {
     let (orders, mut arrivals) = tokio::sync::mpsc::channel(10);
     let mut conn = tw.subscribe(&api, &url).await?;
     let mut inbox = eventsub::Inbox::new(&orders);
+    let api = Arc::new(api);
+    tw.state.lock().api = Some(api.clone());
     tw.state.lock().rewards.push(json!({"id":"mine"}));
     let (next, ()) = timeout(Duration::from_secs(3), async {
         tokio::join!(tw.handoff(&mut conn, &url, &mut inbox), async {
@@ -331,7 +333,9 @@ async fn mock_twitch(dir: &std::path::Path, routes: Router) -> Result<(Twitch, A
     let tw = crate::App::new(dir).0.twitch;
     tw.state.lock().rewards.push(json!({"id":"mine"}));
     write_json(&tw.path(), &json!({"access_token":"fake"}))?;
-    let api = Arc::new(Api::mock(tw.path(), mock_server(routes).await?)?);
+    let mut api = Api::mock(tw.path(), mock_server(routes).await?)?;
+    api.bid = "account".into();
+    let api = Arc::new(api);
     tw.state.lock().api = Some(api.clone());
     Ok((tw, api))
 }
@@ -419,6 +423,10 @@ async fn restores_unconfirmed_play_and_reconciles_lost_acknowledgement() -> Resu
     let (tw, api) = mock_twitch(dir.path(), routes).await?;
     tw.restore(&api).await?;
     assert_eq!(tw.state.lock().pending.len(), 2);
+    let saved = read_json(&dir.path().join("history.json"), Value::Null);
+    assert_eq!(saved[3]["oid"], "offline");
+    assert_eq!(saved[3]["broadcaster_id"], "account");
+    assert_eq!(saved[3]["reward_id"], "mine");
     tw.drain_answers(&api).await;
     assert!(tw.state.lock().pending.is_empty());
     let saved = read_json(&dir.path().join("history.json"), Value::Null);

@@ -431,7 +431,10 @@ impl Api {
             "Missing Twitch rewards list",
         ))?;
         ensure!(
-            rows.iter().all(|r| r["id"].is_string()),
+            rows.iter().all(|r| {
+                r["id"].as_str().is_some_and(|id| !id.is_empty())
+                    && r.get("broadcaster_id").is_none_or(|bid| bid == &self.bid)
+            }),
             crate::i18n::text(
                 "Некорректный список наград Twitch",
                 "Invalid Twitch rewards list"

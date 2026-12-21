@@ -3,6 +3,8 @@ use crate::donations::live::{Moderation, alert, dx_event};
 use crate::{App, music};
 use tokio::time::timeout;
 
+mod recovery;
+
 fn rules(mode: &str, command: &str) -> Value {
     json!({"enabled":true,"priority":true,"mode":mode,"command":command,
         "ranges":[{"currency":"RUB","min":"100","max":"150.01"},{"currency":"USD","min":"1.99","max":""}]})
@@ -143,7 +145,7 @@ async fn authenticated_donation_reuses_checked_track_without_exposing_money_to_w
             .contains(token)
     );
     assert!(hub.local("Bearer wrong", &d).is_err());
-    hub.start();
+    let worker = hub.start();
     assert_eq!(hub.local(&auth, &d).unwrap()["accepted"], true);
     assert_eq!(hub.local(&auth, &d).unwrap()["duplicate"], true);
     timeout(Duration::from_secs(2), async {
@@ -158,11 +160,6 @@ async fn authenticated_donation_reuses_checked_track_without_exposing_money_to_w
     })
     .await
     .unwrap();
-    let (reopened, _) = App::new(dir.path());
-    assert_eq!(
-        reopened.donations.local(&auth, &d).unwrap()["duplicate"],
-        true
-    );
     {
         let mut e = app.inner.lock();
         let state = e.snapshot();
@@ -178,6 +175,12 @@ async fn authenticated_donation_reuses_checked_track_without_exposing_money_to_w
         e.command(&json!({"cmd":"skip","instance":instance,"eid":eid}));
         assert_eq!(e.history()["items"][0]["donation"], "Бот · 100.01 RUB");
     }
+    hub.shutdown(worker).await.unwrap();
+    let (reopened, _) = App::new(dir.path());
+    assert_eq!(
+        reopened.donations.local(&auth, &d).unwrap()["duplicate"],
+        true
+    );
     assert!(answers.try_recv().is_err());
     hub.configure(&json!({"action":"disconnect","provider":"local"}))
         .unwrap();
@@ -233,7 +236,7 @@ async fn donatex_test_only_when_enabled_uses_live_rules_priority_and_widget() {
         "isTest":true,"message":"!трек Song"
     }]});
     let data = dx_event(&frame).unwrap();
-    hub.start();
+    let worker = hub.start();
     // Legacy settings do not contain the new switch.
     sink.event(data);
     assert!(hub.last.lock().contains("выключен"));
@@ -315,6 +318,7 @@ async fn donatex_test_only_when_enabled_uses_live_rules_priority_and_widget() {
             "Тест DonateX · 120 RUB"
         );
     }
+    hub.shutdown(worker).await.unwrap();
     assert!(replies.try_recv().is_err());
     let (restart, _) = App::new(dir.path());
     let submit = |data: &Value| {

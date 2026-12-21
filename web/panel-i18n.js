@@ -310,6 +310,12 @@ const PanelI18n = (() => {
 
     // History, blocklist and Twitch
     "пропущен": "Skipped",
+    "прерван": "Interrupted",
+    "Приём приостановлен": "Requests paused",
+    "Доступ не сохранён": "Sign-in not saved",
+    "Приём заказов приостановлен. Проверьте доступ к donation-receipts.json. Повторю проверку автоматически.": "Requests are paused. Check access to donation-receipts.json. Luma will retry automatically.",
+    "Приём заказов приостановлен. Проверьте файлы истории заказов.": "Requests are paused. Check your request history files.",
+    "Новый ключ DonateX работает до выхода из плеера. Повторю сохранение в Windows автоматически.": "Your new DonateX key works for this session. Luma will retry saving it in Windows automatically.",
     "сыграно": "Played",
     "баллы возвращены": "Points refunded",
     "не принят": "Rejected",

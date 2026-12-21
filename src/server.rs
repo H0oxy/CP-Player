@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     convert::Infallible,
     sync::{
         Arc,
@@ -594,13 +594,21 @@ async fn donation_incoming(
 }
 
 async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
-    if !d.is_object() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+    let fields = d.as_object().ok_or(StatusCode::BAD_REQUEST)?;
     if d.get("instance")
         .is_some_and(|id| *id != server.app.inner.lock().instance)
     {
         return Ok(error(restarted()));
+    }
+    if fields.contains_key("obs_password")
+        && fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "obs_password" | "instance"))
+    {
+        return Ok(error(crate::i18n::text(
+            "Сохраните пароль OBS отдельно от других настроек",
+            "Save the OBS password separately from other settings.",
+        )));
     }
     let mut changes = serde_json::Map::new();
     if d["widget_theme"] == "glass" && !crate::bridge::available(&server.app.inner.lock()) {
@@ -1196,8 +1204,9 @@ fn apply_listing(
     let added = e.lib.add(&pid, tracks);
     let bare: Vec<_> = e.lib.get(&pid).unwrap().tracks[first_new..]
         .iter()
-        .filter(|t| t["duration"].as_f64().unwrap_or_default() <= 0.)
-        .map(|t| text(&t["url"]).to_owned())
+        .enumerate()
+        .filter(|(_, t)| t["duration"].as_f64().unwrap_or_default() <= 0.)
+        .map(|(i, t)| (first_new + i, text(&t["url"]).to_owned()))
         .collect();
     e.wake();
     let result = response(json!({
@@ -1214,50 +1223,48 @@ fn apply_listing(
 }
 
 const BACKGROUND_LIMIT: usize = 2;
+const METADATA_BATCH: usize = 32;
 
-async fn fill_one(app: &App, pid: &str, url: String, settings: &Value) -> Option<(String, Value)> {
+async fn fill_one(
+    app: &App,
+    pid: &str,
+    (index, url): (usize, String),
+    settings: &Value,
+) -> Option<(usize, String, Value)> {
     // Share two metadata slots between imports. Leave room for playback in
     // the global yt-dlp pool and recheck the playlist after waiting.
     static SLOTS: Semaphore = Semaphore::const_new(BACKGROUND_LIMIT);
     let _slot = SLOTS.acquire().await.ok()?;
-    if !app
-        .inner
-        .lock()
-        .lib
-        .get(pid)?
-        .tracks
-        .iter()
-        .any(|t| t["url"] == url && t["duration"].as_f64().unwrap_or_default() <= 0.)
-    {
-        return None;
-    }
+    let index = app.inner.lock().lib.get(pid)?.pending_index(index, &url)?;
     let meta = match music::direct::metadata_for_file(&url, settings).await {
         Some(meta) => meta,
         None => music::meta(&url, text(&settings["music_proxy"]))
             .await
             .ok()?,
     };
-    Some((url, meta))
+    Some((index, url, meta))
 }
 
-async fn fill(app: App, pid: String, urls: Vec<String>, settings: Value) {
-    let mut pending = stream::iter(urls)
-        .map(|url| fill_one(&app, &pid, url, &settings))
-        .buffer_unordered(BACKGROUND_LIMIT);
-    let mut batch = HashMap::new();
-    while let Some(row) = pending.next().await {
-        let Some((url, meta)) = row else { continue };
-        batch.insert(url, meta);
-        if batch.len() >= 10 {
-            app.inner
-                .lock()
-                .lib
-                .update_tracks(&pid, std::mem::take(&mut batch));
-        }
+async fn fill(app: App, pid: String, urls: Vec<(usize, String)>, settings: Value) {
+    let pending = stream::iter(urls)
+        .map(|row| fill_one(&app, &pid, row, &settings))
+        .buffer_unordered(BACKGROUND_LIMIT)
+        .filter_map(std::future::ready);
+    save_metadata(&app.inner, &pid, pending).await;
+}
+
+async fn save_metadata(
+    inner: &crate::Shared,
+    pid: &str,
+    rows: impl stream::Stream<Item = (usize, String, Value)> + Unpin,
+) {
+    // Keep batches small under the playback lock. The position timer
+    // coalesces writes during long imports. Flush the last rows on completion.
+    let mut batches = rows.ready_chunks(METADATA_BATCH);
+    while let Some(batch) = batches.next().await {
+        inner.lock().lib.update_tracks(pid, batch);
     }
-    if !batch.is_empty() {
-        app.inner.lock().lib.update_tracks(&pid, batch);
-    }
+    store::Library::flush_pending(inner).await;
 }
 
 #[derive(Deserialize)]
@@ -1964,18 +1971,18 @@ mod tests {
         assert_eq!(saved.get(&pid).unwrap().tracks.len(), 1);
 
         // A later failure in the background metadata updater must also be visible.
+        let next = "https://example.test/music?track=102";
+        app.inner.lock().lib.add(&pid, vec![json!({"url":next})]);
         std::fs::rename(&path, &backup).unwrap();
         std::fs::create_dir(&path).unwrap();
-        app.inner
-            .lock()
-            .lib
-            .update_tracks(&pid, HashMap::from([(url.into(), json!({"title":"Трек"}))]));
+        let row = (1, next.into(), json!({"title":"Трек"}));
+        save_metadata(&app.inner, &pid, stream::iter([row])).await;
         let state = json_response(&router, get_request("/api/state")).await;
         assert_eq!(state["library_retry"], true);
         std::fs::remove_dir(&path).unwrap();
         assert_eq!(json_response(&router, save()).await["ok"], true);
         assert_eq!(
-            store::Library::load(dir.path()).get(&pid).unwrap().tracks[0]["title"],
+            store::Library::load(dir.path()).get(&pid).unwrap().tracks[1]["title"],
             "Трек"
         );
     }
@@ -2048,12 +2055,73 @@ mod tests {
             assert_eq!(e.lib.add(&pid, vec![json!({"url":other,"duration":0})]), 1);
             e.s.clone()
         };
-        fill(app.clone(), pid.clone(), vec![other.clone()], settings).await;
+        fill(app.clone(), pid.clone(), vec![(1, other.clone())], settings).await;
         let e = app.inner.lock();
         let entry = &e.lib.get(&pid).unwrap().tracks[1];
         assert_eq!(entry["url"], other);
         assert_eq!(entry["duration"], 1.);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn slow_import_does_not_hide_ready_metadata_until_the_next_lookup() {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let pid = app.inner.lock().lib.active.clone();
+        let url = "https://example.test/slow";
+        app.inner.lock().lib.add(&pid, vec![json!({"url":url})]);
+        let rows = stream::iter([(0, url.into(), json!({"duration":12}))]).chain(stream::pending());
+        assert!(
+            save_metadata(&app.inner, &pid, rows)
+                .now_or_never()
+                .is_none()
+        );
+        app.inner.lock().lib.flush_on_exit();
+        let saved = store::Library::load(dir.path());
+        assert_eq!(saved.get(&pid).unwrap().tracks[0]["duration"], 12);
+    }
+
+    #[tokio::test]
+    async fn large_import_coalesces_writes_and_saves_the_last_partial_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let pid = app.inner.lock().lib.active.clone();
+        let urls: Vec<_> = (0..1000)
+            .map(|i| format!("https://example.test/music?track={i}"))
+            .collect();
+        let tracks = urls
+            .iter()
+            .map(|url| json!({"url":url,"duration":0}))
+            .collect();
+        assert_eq!(app.inner.lock().lib.add(&pid, tracks), urls.len());
+        let before = app.inner.lock().lib.rev;
+        let rows = urls.into_iter().enumerate().map(|(i, url)| {
+            if i == METADATA_BATCH {
+                // Earlier results are visible before the shared timer or final flush.
+                let saved = store::Library::load(dir.path());
+                assert_eq!(saved.get(&pid).unwrap().tracks[0]["duration"], 0);
+                assert_eq!(
+                    app.inner.lock().lib.get(&pid).unwrap().tracks[0]["duration"],
+                    1
+                );
+            }
+            (i, url, json!({"duration":i + 1}))
+        });
+        save_metadata(&app.inner, &pid, stream::iter(rows)).await;
+        assert_eq!(
+            app.inner.lock().lib.rev - before,
+            1000_usize.div_ceil(METADATA_BATCH) as u64
+        );
+        let saved = store::Library::load(dir.path());
+        let tracks = &saved.get(&pid).unwrap().tracks;
+        assert_eq!(tracks.len(), 1000);
+        assert!(
+            tracks
+                .iter()
+                .enumerate()
+                .all(|(i, t)| t["duration"] == i + 1)
+        );
     }
 
     #[tokio::test]
@@ -2080,7 +2148,12 @@ mod tests {
         assert_eq!(result.0["added"], 0);
         // Stale jobs return immediately, without awaiting an external process.
         app.inner.lock().lib.remove(&pid, url);
-        let lookup = || fill_one(&app, &pid, url.into(), &Value::Null).now_or_never();
+        let lookup = || fill_one(&app, &pid, (0, url.into()), &Value::Null).now_or_never();
+        assert_eq!(lookup(), Some(None));
+        app.inner
+            .lock()
+            .lib
+            .add(&pid, vec![json!({"url":url,"duration":20})]);
         assert_eq!(lookup(), Some(None));
         app.inner.lock().lib.delete(&pid);
         assert_eq!(lookup(), Some(None));
@@ -2276,6 +2349,33 @@ mod tests {
             assert_eq!(state["music_glow"], true);
             assert_eq!(state["widget_theme"], "ticket");
             assert_eq!(state["widget"], "auto");
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_obs_password_updates_leave_credentials_and_settings_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        let instance = app.inner.lock().instance;
+        let key = crate::obs::credential(&app.inner.lock());
+        let post = |data| post_request("/api/settings", data);
+        let set = post(json!({"instance":instance, "obs_password":"original"}));
+        assert_eq!(json_response(&router, set).await["ok"], true);
+        let path = dir.path().join("player.json");
+        let before = std::fs::read(&path).unwrap();
+        let settings = app.inner.lock().s.clone();
+        for patch in [
+            json!({"obs_password":"replacement", "obs_port":4557}),
+            json!({"instance":instance, "obs_password":"", "language":"en"}),
+            json!({"instance":instance, "obs_password":"replacement", "unknown":null}),
+        ] {
+            let reply = json_response(&router, post(patch)).await;
+            assert_eq!(reply["ok"], false);
+            assert!(text(&reply["error"]).contains("OBS"));
+            assert_eq!(crate::vault::read(&key).unwrap(), Some(json!("original")));
+            assert_eq!(app.inner.lock().s, settings);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
         }
     }
 

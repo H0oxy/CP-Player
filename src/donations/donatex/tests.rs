@@ -73,7 +73,9 @@ async fn public_login_and_rotating_credentials_survive_restart() {
     assert!(complete(&hub.dx, link, &data, &endpoint).await.is_err());
     assert_eq!(link.key.borrow().as_deref(), Some("access-1"));
     assert!(!rotate(&hub.dx, link, "access-1", &endpoint).await.unwrap());
-    hub.dx.lock().grant.as_mut().unwrap().expires_at = now() + 5;
+    Arc::get_mut(hub.dx.lock().grant.as_mut().unwrap())
+        .unwrap()
+        .expires_at = now() + 5;
     assert!(rotate(&hub.dx, link, "access-1", &endpoint).await.unwrap());
     let stored = vault::read(&link.path).unwrap().unwrap();
     assert_eq!(stored["access_token"], "access-2");
@@ -86,6 +88,138 @@ async fn public_login_and_rotating_credentials_survive_restart() {
         Some("access-2")
     );
     task.abort();
+}
+
+fn expired_grant() -> Grant {
+    Grant {
+        client_id: "client".into(),
+        access_token: "access-1".into(),
+        refresh_token: "refresh-1".into(),
+        expires_at: now(),
+    }
+}
+
+async fn mock_refresh(
+    during_request: impl Fn() + Clone + Send + Sync + 'static,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let handler = move |Form(form): Form<HashMap<String, String>>| {
+        assert_eq!(form["refresh_token"], "refresh-1");
+        during_request();
+        async {
+            Json(json!({"access_token":"access-2","refresh_token":"refresh-2","expires_in":3600}))
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+    let routes = Router::new().route("/token", post(handler));
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    (endpoint, server)
+}
+
+#[tokio::test]
+async fn rotated_pair_stays_live_and_retries_only_the_vault_write_while_paused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let hub = &app.donations;
+    let link = &hub.links["donatex"];
+    hub.dx.lock().save(link, 0, expired_grant()).unwrap();
+    let blocked = link.path.with_extension("blocked");
+    std::fs::write(&blocked, []).unwrap();
+    let pending = hub.clone();
+    let (endpoint, server) = mock_refresh(move || {
+        // Opening a browser does not replace the active account yet.
+        pending.dx.lock().authorize("other-client", 8735).unwrap();
+    })
+    .await;
+    let worker = hub.start();
+    assert!(rotate(&hub.dx, link, "access-1", &endpoint).await.unwrap());
+    server.abort();
+    assert_eq!(hub.summary()["sources"]["donatex"]["unsaved"], true);
+    assert_eq!(link.key.borrow().as_deref(), Some("access-2"));
+    assert!(hub.flush_donatex().is_err());
+    assert_eq!(
+        credentials::read(&link.path).unwrap().unwrap()["refresh_token"],
+        "refresh-1"
+    );
+    assert!(!rotate(&hub.dx, link, "access-2", &endpoint).await.unwrap());
+    let changes = link.key.subscribe();
+    std::fs::remove_file(blocked).unwrap();
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while hub.dx.lock().unsaved() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(hub.summary()["sources"]["donatex"]["unsaved"], false);
+    hub.shutdown(worker).await.unwrap();
+    let (restart, _) = App::new(dir.path());
+    let session = restart.donations.dx.lock();
+    let saved = session.grant.as_ref().unwrap();
+    assert_eq!(saved.access_token, "access-2");
+    assert_eq!(saved.refresh_token, "refresh-2");
+}
+
+#[tokio::test]
+async fn shutdown_flushes_a_pending_pair_before_the_next_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let hub = &app.donations;
+    let link = &hub.links["donatex"];
+    let worker = hub.start();
+    hub.dx.lock().publish(link, expired_grant(), true);
+    hub.shutdown(worker).await.unwrap();
+    assert!(!hub.dx.lock().unsaved());
+    assert_eq!(
+        credentials::read(&link.path).unwrap().unwrap()["refresh_token"],
+        "refresh-1"
+    );
+}
+
+#[tokio::test]
+async fn late_refresh_cannot_replace_the_new_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let hub = &app.donations;
+    let link = &hub.links["donatex"];
+    hub.dx.lock().save(link, 0, expired_grant()).unwrap();
+    let other = hub.clone();
+    let (endpoint, server) = mock_refresh(move || {
+        other
+            .configure(&json!({"provider":"donatex","action":"connect","token":"replacement-key"}))
+            .unwrap();
+    })
+    .await;
+    assert!(rotate(&hub.dx, link, "access-1", &endpoint).await.unwrap());
+    server.abort();
+    assert_eq!(link.key.borrow().as_deref(), Some("replacement-key"));
+    assert_eq!(
+        credentials::read(&link.path).unwrap(),
+        Some(json!("replacement-key"))
+    );
+    assert!(!hub.dx.lock().unsaved());
+}
+
+#[test]
+fn pending_write_cannot_restore_an_account_after_disconnect_or_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let hub = &app.donations;
+    let link = &hub.links["donatex"];
+    for action in ["disconnect", "connect"] {
+        hub.dx.lock().publish(link, expired_grant(), true);
+        hub.configure(&json!({"provider":"donatex","action":action,"token":"external-key"}))
+            .unwrap();
+        assert!(!hub.dx.lock().unsaved());
+        hub.flush_donatex().unwrap();
+        let expected = (action == "connect").then_some("external-key");
+        assert_eq!(link.key.borrow().as_deref(), expected);
+        assert_eq!(
+            credentials::read(&link.path).unwrap(),
+            expected.map(Value::from)
+        );
+    }
 }
 
 #[test]

@@ -9,7 +9,10 @@ use parking_lot::Mutex;
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 const TOKEN_URL: &str = "https://donatex.gg/api/connect/token";
 const SCOPE: &str = "openid offline_access donations.subscribe";
@@ -22,7 +25,7 @@ struct Login {
     started: Instant,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Grant {
     client_id: String,
     access_token: String,
@@ -30,11 +33,23 @@ struct Grant {
     expires_at: u64,
 }
 
+impl Grant {
+    fn persist(&self, link: &Link) -> Result<()> {
+        credentials::write(&link.path, &json!(self)).map_err(|e| {
+            anyhow::anyhow!(crate::tr!(
+                "Не удалось сохранить доступ DonateX в Windows. {e}",
+                "Could not save your DonateX credentials in Windows. {e}"
+            ))
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Session {
     login: Option<Login>,
     generation: u64,
-    grant: Option<Grant>,
+    grant: Option<Arc<Grant>>,
+    dirty: bool,
 }
 
 pub(super) fn redirect(port: u64) -> String {
@@ -52,7 +67,8 @@ impl Session {
     pub fn restore(&mut self, data: Value) -> Result<String> {
         let grant: Grant = serde_json::from_value(data)?;
         let key = grant.access_token.clone();
-        self.grant = Some(grant);
+        self.grant = Some(Arc::new(grant));
+        self.dirty = false;
         Ok(key)
     }
 
@@ -60,6 +76,21 @@ impl Session {
         self.generation += 1;
         self.login = None;
         self.grant = None;
+        self.dirty = false;
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.dirty
+    }
+
+    fn flush(&mut self, link: &Link) -> Result<()> {
+        if self.dirty
+            && let Some(grant) = &self.grant
+        {
+            grant.persist(link)?;
+            self.dirty = false;
+        }
+        Ok(())
     }
 
     fn authorize(&mut self, id: &str, port: u64) -> Result<url::Url> {
@@ -117,16 +148,18 @@ impl Session {
                 "The DonateX connection has changed. Sign in again"
             )
         );
-        credentials::write(&link.path, &json!(grant)).map_err(|e| {
-            anyhow::anyhow!(crate::tr!(
-                "Не удалось сохранить доступ DonateX в Windows. {e}",
-                "Could not save your DonateX credentials in Windows. {e}"
-            ))
-        })?;
-        *link.status.lock() = "waiting";
-        link.key.send_replace(Some(grant.access_token.clone()));
-        self.grant = Some(grant);
+        // A new sign-in must not replace the current account on a failed write.
+        grant.persist(link)?;
+        self.publish(link, grant, false);
         Ok(())
+    }
+
+    fn publish(&mut self, link: &Link, grant: Grant, dirty: bool) {
+        let token = grant.access_token.clone();
+        self.grant = Some(Arc::new(grant));
+        self.dirty = dirty;
+        *link.status.lock() = "waiting";
+        link.key.send_replace(Some(token));
     }
 }
 
@@ -195,6 +228,28 @@ async fn exchange(url: &str, id: &str, fields: &[(&str, &str)]) -> Result<Grant>
 }
 
 impl Hub {
+    pub(super) fn flush_donatex(&self) -> Result<()> {
+        self.dx.lock().flush(&self.links["donatex"])
+    }
+
+    // Saving must keep working while SignalR stays connected or intake is paused.
+    // The watch channel wakes us on rotation, replacement and disconnect.
+    pub(super) async fn retry_donatex_saves(self: Arc<Self>) {
+        let mut key = self.links["donatex"].key.subscribe();
+        let mut delay = 2;
+        loop {
+            let dirty = self.dx.lock().unsaved();
+            tokio::select! {
+                _ = key.changed() => delay = 2,
+                _ = tokio::time::sleep(Duration::from_secs(delay)), if dirty => {
+                    if self.flush_donatex().is_err() {
+                        delay = (delay * 2).min(60);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn authorize_donatex(&self, id: &str) -> Result<Value> {
         let port = self.inner.lock().s["port"].as_u64().unwrap_or(8735);
         let url = self.dx.lock().authorize(id.trim(), port)?;
@@ -237,7 +292,7 @@ pub(super) async fn renew(session: &Mutex<Session>, link: &Link, token: &str) ->
     rotate(session, link, token, TOKEN_URL).await
 }
 async fn rotate(session: &Mutex<Session>, link: &Link, token: &str, url: &str) -> Result<bool> {
-    let (generation, old) = {
+    let old = {
         let session = session.lock();
         let Some(old) = &session.grant else {
             return Ok(false);
@@ -245,7 +300,7 @@ async fn rotate(session: &Mutex<Session>, link: &Link, token: &str, url: &str) -
         if old.access_token != token || old.expires_at > now() + 60 {
             return Ok(false);
         }
-        (session.generation, old.clone())
+        old.clone()
     };
     let grant = exchange(
         url,
@@ -257,12 +312,12 @@ async fn rotate(session: &Mutex<Session>, link: &Link, token: &str, url: &str) -
     )
     .await?;
     let mut session = session.lock();
-    if session
-        .grant
-        .as_ref()
-        .is_some_and(|g| g.refresh_token == old.refresh_token)
-    {
-        session.save(link, generation, grant)?;
+    // A pending browser login can coexist with a refresh. Only an actual
+    // change of the active grant invalidates the response.
+    if session.grant.as_ref().is_some_and(|g| Arc::ptr_eq(g, &old)) {
+        // The old refresh token may be spent. Retry only the local write.
+        let dirty = grant.persist(link).is_err();
+        session.publish(link, grant, dirty);
     }
     Ok(true)
 }

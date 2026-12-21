@@ -292,6 +292,8 @@ async fn shutdown_records_pending_validation_before_helix_reply() -> Result<()> 
         patch(move |Json(body): Json<Value>| async move {
             let rows = read_json(&history, Value::Null);
             assert_eq!(rows[0]["oid"], "in-flight");
+            assert_eq!(rows[0]["broadcaster_id"], "account");
+            assert_eq!(rows[0]["reward_id"], "mine");
             assert_eq!(rows[0]["decision"], "refund");
             assert_eq!(rows[0]["status"], "pending");
             assert_eq!(body["status"], "CANCELED");
@@ -305,6 +307,205 @@ async fn shutdown_records_pending_validation_before_helix_reply() -> Result<()> 
     .unwrap();
     tw.shutdown().await;
     assert_eq!(tw.engine.lock().history()["items"][0]["status"], "refund");
+    Ok(())
+}
+
+#[tokio::test]
+async fn exact_open_status_resends_a_legacy_refund_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_json(
+        &dir.path().join("history.json"),
+        &json!([
+            {"id":1,"status":"pending","decision":"refund","oid":"x"}
+        ]),
+    )?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let routes = Router::new().route(
+        REDEMPTIONS,
+        get(|Query(q): Query<HashMap<String, String>>| async move {
+            if q.contains_key("status") {
+                Json(json!({"data":[]}))
+            } else {
+                assert_eq!(q["id"], "x");
+                Json(json!({"data":[
+                    {"id":"x","status":"UNFULFILLED"},
+                    {"id":"x","status":"unfulfilled"},
+                    {"id":"unexpected","status":"UNFULFILLED"}
+                ]}))
+            }
+        })
+        .patch(
+            move |Query(q): Query<HashMap<String, String>>, Json(body): Json<Value>| async move {
+                tx.send((q, body)).unwrap();
+                Json(json!({"data":[{"id":"x","status":"CANCELED"}]}))
+            },
+        ),
+    );
+    let (tw, api) = mock_twitch(dir.path(), routes).await?;
+    tw.restore(&api).await?;
+    let (missed, retry) = tw.scan(&api).await;
+    assert!(missed.is_empty() && !retry);
+    assert_eq!(tw.state.lock().pending.len(), 1);
+    assert_eq!(tw.state.lock().pending["x"].answer, Some(false));
+    timeout(Duration::from_secs(2), tw.drain_answers(&api)).await?;
+    let (q, body) = rx.try_recv()?;
+    assert_eq!(q["id"], "x");
+    assert_eq!(q["reward_id"], "mine");
+    assert_eq!(body["status"], "CANCELED");
+    assert!(rx.try_recv().is_err());
+    let history = tw.engine.lock().history();
+    assert_eq!(history["items"].as_array().unwrap().len(), 1);
+    assert_eq!(history["items"][0]["status"], "refund");
+    Ok(())
+}
+
+#[tokio::test]
+async fn restarted_decision_checks_only_its_own_reward_and_retries_missing_status() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    {
+        let (tw, _) = mock_twitch(dir.path(), Router::new()).await?;
+        tw.redeem(&json!({"id":"x","reward":{"id":"mine"}}))
+            .unwrap();
+        tw.engine.lock().reject_order("x", "test");
+        let history = tw.engine.lock().history();
+        assert!(history["items"][0].get("reward_id").is_none());
+        assert!(history["items"][0].get("broadcaster_id").is_none());
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let routes = Router::new().route(
+        REDEMPTIONS,
+        get(move |Query(q): Query<HashMap<String, String>>| async move {
+            if q.contains_key("status") {
+                return Json(json!({"data":[]}));
+            }
+            assert_eq!(q["reward_id"], "mine");
+            assert_eq!(q["broadcaster_id"], "account");
+            assert_eq!(q["id"], "x");
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                Json(json!({"data":[]}))
+            } else {
+                Json(json!({"data":[{"id":"x","status":"UNFULFILLED"}]}))
+            }
+        }),
+    );
+    let (tw, api) = mock_twitch(dir.path(), routes).await?;
+    tw.state.lock().rewards.push(json!({"id":"other"}));
+    assert!(tw.scan(&api).await.1);
+    assert!(tw.state.lock().pending.is_empty());
+    let (missed, retry) = tw.scan(&api).await;
+    assert!(missed.is_empty() && !retry);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(tw.state.lock().pending["x"].rid, "mine");
+    assert_eq!(tw.state.lock().pending["x"].answer, Some(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn eventsub_redelivery_before_scan_does_not_play_a_saved_decision_again() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_json(
+        &dir.path().join("history.json"),
+        &json!([
+            {"id":1,"status":"pending","decision":"played","oid":"x",
+                "broadcaster_id":"account","reward_id":"mine"}
+        ]),
+    )?;
+    let (tw, _) = mock_twitch(dir.path(), Router::new()).await?;
+    tw.state.lock().rewards.push(json!({"id":"another"}));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(10);
+    let mut inbox = eventsub::Inbox::new(&tx);
+    for (owner, reward) in [("other", "mine"), ("account", "another")] {
+        tw.notification(&json!({
+            "subscription":{"type":"channel.channel_points_custom_reward_redemption.update"},
+            "event":{"id":"x","status":"canceled","broadcaster_user_id":owner,"reward":{"id":reward}}
+        }), &mut inbox);
+    }
+    assert_eq!(tw.engine.lock().pending_answers(), [("x".into(), true)]);
+    for reward in ["another", "mine", "mine"] {
+        tw.notification(
+            &json!({
+                "subscription":{"type":"channel.channel_points_custom_reward_redemption.add"},
+                "event":{"id":"x","status":"unfulfilled","reward":{"id":reward}}
+            }),
+            &mut inbox,
+        );
+    }
+    assert!(rx.try_recv().is_err());
+    assert_eq!(tw.engine.lock().order_count(), 0);
+    assert_eq!(tw.state.lock().pending["x"].rid, "mine");
+    assert_eq!(tw.state.lock().pending["x"].answer, Some(true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_reward_requires_its_owners_complete_list_before_closing_a_decision() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let history = dir.path().join("history.json");
+    write_json(
+        &history,
+        &json!([
+            {"id":1,"status":"pending","decision":"played","oid":"mine",
+                "broadcaster_id":"account","reward_id":"removed"},
+            {"id":2,"status":"pending","decision":"refund","oid":"foreign",
+                "broadcaster_id":"another","reward_id":"removed"},
+            {"id":3,"status":"pending","decision":"refund","oid":"legacy"},
+            {"id":4,"status":"pending","decision":"refund","oid":"second",
+                "broadcaster_id":"account","reward_id":"removed"}
+        ]),
+    )?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let routes = Router::new()
+        .route(
+            REWARDS,
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                assert_eq!(q["broadcaster_id"], "account");
+                if q.contains_key("only_manageable_rewards") {
+                    return (StatusCode::OK, Json(json!({"data":[]})));
+                }
+                let rows = match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => return (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)),
+                    1 => json!([{"id":"other","broadcaster_id":"another"}]),
+                    2 => json!([{"id":"removed","broadcaster_id":"account"}]),
+                    _ => json!([]),
+                };
+                (StatusCode::OK, Json(json!({"data":rows})))
+            }),
+        )
+        .route(
+            REDEMPTIONS,
+            get(
+                |axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
+                    let query = q.unwrap();
+                    let mut ids: Vec<_> = url::form_urlencoded::parse(query.as_bytes())
+                        .filter(|(k, _)| k == "id")
+                        .map(|(_, v)| v.into_owned())
+                        .collect();
+                    ids.sort();
+                    assert_eq!(ids, ["mine", "second"]);
+                    Json(json!({"data":[]}))
+                },
+            ),
+        );
+    let (tw, api) = mock_twitch(dir.path(), routes).await?;
+    tw.refresh(&api).await?;
+    assert!(tw.ids().is_empty());
+    let revision = tw.engine.lock().history()["rev"].as_u64().unwrap();
+    for _ in 0..3 {
+        assert!(tw.scan(&api).await.1);
+        assert_eq!(tw.engine.lock().pending_answers().len(), 4);
+    }
+    assert!(!tw.scan(&api).await.1);
+    assert!(!tw.scan(&api).await.1);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    let rows = read_json(&history, Value::Null);
+    assert_eq!(rows[0]["status"], "unconfirmed");
+    assert_eq!(rows[1]["status"], "pending");
+    assert_eq!(rows[2]["status"], "pending");
+    assert_eq!(rows[3]["status"], "unconfirmed");
+    assert_eq!(tw.engine.lock().history()["rev"], revision + 1);
     Ok(())
 }
 
@@ -328,7 +529,7 @@ async fn missing_redemption_only_stops_retry_when_reward_is_gone() -> Result<()>
                 }),
             );
         let (tw, api) = mock_twitch(dir.path(), routes).await?;
-        tw.engine.lock().offline_refund("x", "viewer", "song");
+        tw.engine.lock().offline_refund("x", "viewer", "song", None);
         assert!(tw.reserve("x", "mine"));
         tw.answer("x", false);
         let done = timeout(Duration::from_millis(500), tw.drain_answers(&api)).await;
@@ -425,7 +626,7 @@ async fn empty_status_retries_live_orders_only_until_twitch_accounts_for_them() 
     let (tw, api) = mock_twitch(dir.path(), routes).await?;
     tw.engine
         .lock()
-        .offline_refund("other-channel", "user", "title");
+        .offline_refund("other-channel", "user", "title", None);
     add(&tw, "queued", "unfulfilled");
     assert!(tw.scan(&api).await.1);
     assert_eq!(tw.engine.lock().order_count(), 1);

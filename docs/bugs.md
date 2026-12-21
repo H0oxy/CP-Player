@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[Luma reliability checks and import measurements](audit-fixes-luma.md)
+
 [Paid requests, reconnects and duplicates](donations.md)
 
 [Dock settings and music providers](bugs-settings.md)

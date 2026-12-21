@@ -24,6 +24,34 @@ use tokio::time::{sleep, timeout};
 pub(crate) const MAX_ORDERS: usize = 128;
 
 #[derive(Clone)]
+pub(crate) struct Reward {
+    pub broadcaster_id: String,
+    pub reward_id: String,
+}
+
+impl Reward {
+    fn new(api: &Api, rid: &str) -> Self {
+        Self {
+            broadcaster_id: api.bid.clone(),
+            reward_id: rid.to_owned(),
+        }
+    }
+}
+
+pub(crate) struct Decision {
+    pub played: bool,
+    pub reward: Option<Reward>,
+}
+
+impl Decision {
+    fn matches(&self, api: &Api, rid: &str) -> bool {
+        self.reward
+            .as_ref()
+            .is_none_or(|r| r.broadcaster_id == api.bid && r.reward_id == rid)
+    }
+}
+
+#[derive(Clone)]
 pub struct Twitch {
     engine: Shared,
     state: Arc<Mutex<State>>,

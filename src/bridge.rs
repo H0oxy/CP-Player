@@ -93,23 +93,15 @@ pub fn install() -> Result<()> {
 }
 
 fn deploy(dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let dest = dir.join("cp-player-bridge.dll");
-    let existing = dest.try_exists()?;
-    if existing {
-        let old = std::fs::read(&dest)?;
-        if old == DLL {
-            return Ok(());
-        }
-        ensure!(
-            removal::ours(&old),
-            crate::i18n::text(
-                "Файл другого плагина уже существует",
-                "A file from another plug-in already exists"
-            )
-        );
+    let dest = dir.join(removal::FILE);
+    let old = removal::checked_file(dir)?;
+    if old.as_deref() == Some(DLL) {
+        return Ok(());
     }
-    write_dll(dir, &dest, DLL, existing)?;
+    if old.is_none() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_dll(dir, &dest, DLL, old.is_some())?;
     ensure!(
         std::fs::read(dest)? == DLL,
         crate::i18n::text(
@@ -382,6 +374,39 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "requires permission to create a temporary NTFS junction"
+    )]
+    fn bridge_refuses_redirected_installation_and_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let actual = temp.path().join("actual");
+        let alias = temp.path().join("plugins");
+        std::fs::create_dir(&actual).unwrap();
+        #[cfg(windows)]
+        {
+            // Junctions work without Developer Mode or elevated symlink rights.
+            use std::os::windows::process::CommandExt;
+            let made = std::process::Command::new("powershell.exe")
+                .creation_flags(0x08000000)
+                .env("LUMA_TEST_LINK", &alias)
+                .env("LUMA_TEST_FOLDER", &actual)
+                .args(["-NoProfile", "-NonInteractive", "-Command",
+                    "New-Item -ItemType Junction -Path $env:LUMA_TEST_LINK -Target $env:LUMA_TEST_FOLDER -ErrorAction Stop | Out-Null"])
+                .status().unwrap();
+            assert!(made.success());
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&actual, &alias).unwrap();
+        let dir = alias.join("cp-player-bridge");
+        assert!(deploy(&dir).is_err());
+        assert!(!actual.join("cp-player-bridge").exists());
+        deploy(&actual.join("cp-player-bridge")).unwrap();
+        assert!(deploy(&dir).is_err());
+        assert!(removal::checked_file(&dir).is_err());
     }
 
     #[test]

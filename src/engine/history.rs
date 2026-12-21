@@ -1,7 +1,23 @@
 //! Keep a complete rescue copy if the primary file cannot be replaced.
 //! Never overwrite an unreadable history with an empty list.
 use super::*;
+use crate::twitch::{Decision, Reward};
 use std::fs;
+
+fn decision(row: &Value) -> Decision {
+    // Older players only saved the redemption ID.
+    let reward = match (row["broadcaster_id"].as_str(), row["reward_id"].as_str()) {
+        (Some(bid), Some(rid)) => Some(Reward {
+            broadcaster_id: bid.to_owned(),
+            reward_id: rid.to_owned(),
+        }),
+        _ => None,
+    };
+    Decision {
+        played: row["decision"] == "played",
+        reward,
+    }
+}
 
 fn read_rows(path: &Path) -> Result<Option<VecDeque<Value>>> {
     let bytes = match fs::read(path) {
@@ -119,30 +135,55 @@ impl Engine {
         }
     }
 
-    pub fn unconfirmed(&mut self, oid: &str) {
-        if let Some(row) = self
+    pub(super) fn pending_rows(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.log
+            .iter()
+            .filter(|v| v["status"] == "pending")
+            .filter_map(|v| Some((v["oid"].as_str()?, v)))
+    }
+
+    pub(crate) fn pending_decisions(&self) -> HashMap<String, Decision> {
+        self.pending_rows()
+            .map(|(id, row)| (id.to_owned(), decision(row)))
+            .collect()
+    }
+
+    pub(crate) fn pending_decision(&self, oid: &str) -> Option<Decision> {
+        self.pending_rows()
+            .find(|(id, _)| *id == oid)
+            .map(|(_, row)| decision(row))
+    }
+
+    pub fn unconfirmed(&mut self, ids: &HashSet<&str>) -> bool {
+        let mut changed = false;
+        for row in self
             .log
             .iter_mut()
-            .find(|r| r["status"] == "pending" && r["oid"] == oid)
+            .filter(|r| r["status"] == "pending" && ids.contains(string(r, "oid")))
         {
             row["status"] = json!("unconfirmed");
             row["reason"] = json!(crate::i18n::text(
                 "Награда удалена. Twitch не подтвердил решение по баллам",
                 "Reward deleted. Twitch did not confirm the points transaction"
             ));
+            changed = true;
+        }
+        if changed {
             self.save_history();
         }
+        changed
     }
 
-    pub fn offline_refund(&mut self, oid: &str, user: &str, text: &str) {
+    pub fn offline_refund(&mut self, oid: &str, user: &str, text: &str, reward: Option<Reward>) {
         if self.log.iter().any(|r| r["oid"] == oid) {
             return;
         }
-        let item = self.entry(
+        let mut item = self.entry(
             Origin::Order(oid.to_owned()),
             json!({"title":text}),
             user.into(),
         );
+        item.reward = reward;
         self.record(
             "refund",
             &item,

@@ -310,15 +310,37 @@ impl Twitch {
 
     pub(super) fn notification(&self, payload: &Value, inbox: &mut Inbox<'_>) {
         let event = &payload["event"];
+        if let Some(bid) = event["broadcaster_user_id"].as_str()
+            && self
+                .state
+                .lock()
+                .api
+                .as_ref()
+                .is_none_or(|api| api.bid != bid)
+        {
+            return;
+        }
         match payload["subscription"]["type"].as_str() {
             Some(SUBSCRIPTION) => inbox.offer(self, event),
             Some(UPDATE) => {
-                let Some(id) = event["id"].as_str() else {
+                let (Some(id), Some(rid)) = (event["id"].as_str(), event["reward"]["id"].as_str())
+                else {
                     return;
                 };
-                if !self.ids().iter().any(|rid| event["reward"]["id"] == *rid)
-                    && !self.state.lock().pending.contains_key(id)
-                {
+                let Some(api) = self.state.lock().api.clone() else {
+                    return;
+                };
+                let saved = self.engine.lock().pending_decision(id);
+                let known = {
+                    let state = self.state.lock();
+                    match state.pending.get(id) {
+                        Some(p) if p.rid != rid => return,
+                        Some(_) => true,
+                        None if !state.rewards.iter().any(|r| r["id"] == rid) => return,
+                        None => state.seen.contains(id) || saved.is_some(),
+                    }
+                };
+                if saved.is_some_and(|decision| !decision.matches(&api, rid)) {
                     return;
                 }
                 match event["status"].as_str() {
@@ -326,7 +348,8 @@ impl Twitch {
                         inbox.staged.retain(|(_, order)| order.0 != id);
                         self.confirm(id, false);
                     }
-                    Some("fulfilled" | "FULFILLED") => self.fulfilled(id),
+                    Some("fulfilled" | "FULFILLED") if known => self.confirm(id, true),
+                    Some("fulfilled" | "FULFILLED") => self.early_fulfillment(id),
                     _ => {}
                 }
             }
@@ -334,22 +357,7 @@ impl Twitch {
         }
     }
 
-    fn fulfilled(&self, oid: &str) {
-        let known = {
-            let state = self.state.lock();
-            state.pending.contains_key(oid) || state.seen.contains(oid)
-        };
-        if known
-            || self
-                .engine
-                .lock()
-                .pending_answers()
-                .iter()
-                .any(|(id, _)| id == oid)
-        {
-            self.confirm(oid, true);
-            return;
-        }
+    fn early_fulfillment(&self, oid: &str) {
         // The two subscriptions can arrive out of order. An early fulfillment
         // prevents refunds, but must not suppress the subsequent add event.
         let mut state = self.state.lock();
@@ -374,15 +382,39 @@ impl Twitch {
     pub(super) fn redeem(&self, event: &Value) -> Option<Order> {
         let rid = event["reward"]["id"].as_str()?;
         let oid = event["id"].as_str()?;
-        if !self.ids().iter().any(|id| id == rid) || !self.reserve(oid, rid) {
+        let api = {
+            let state = self.state.lock();
+            if !state.rewards.iter().any(|r| r["id"] == rid) {
+                return None;
+            }
+            state.api.clone()?
+        };
+        let saved = self.engine.lock().pending_decision(oid);
+        if saved
+            .as_ref()
+            .is_some_and(|decision| !decision.matches(&api, rid))
+            || !self.reserve(oid, rid)
+        {
             return None;
         }
         if matches!(event["status"].as_str(), Some("canceled" | "CANCELED")) {
             self.confirm(oid, false);
             return None;
         }
+        let fulfilled = matches!(event["status"].as_str(), Some("fulfilled" | "FULFILLED"));
+        // A redelivery can beat the exact lookup during a reconnect.
+        if let Some(decision) = saved {
+            if fulfilled {
+                self.confirm(oid, true);
+            } else {
+                self.answer(oid, decision.played);
+            }
+            return None;
+        }
         let (user, text) = viewer(event);
-        self.engine.lock().received(oid, &user, &text);
+        self.engine
+            .lock()
+            .receive_twitch(oid, &user, &text, Some(super::Reward::new(&api, rid)));
         let early = {
             let mut state = self.state.lock();
             let ids = &mut state.fulfilled_before_add;
@@ -390,7 +422,7 @@ impl Twitch {
             ids.retain(|id| id != oid);
             ids.len() != len
         };
-        if early || matches!(event["status"].as_str(), Some("fulfilled" | "FULFILLED")) {
+        if early || fulfilled {
             self.confirm(oid, true);
         }
         Some((oid.to_owned(), text))

@@ -42,21 +42,25 @@ impl App {
         Self::try_new(dir).unwrap()
     }
 
+    #[cfg(test)]
     fn try_new(dir: &Path) -> Result<(Self, Replies)> {
-        let settings = store::try_settings(dir)?;
+        Ok(Self::with_settings(dir, store::try_settings(dir)?))
+    }
+
+    fn with_settings(dir: &Path, settings: serde_json::Value) -> (Self, Replies) {
         i18n::activate(&settings);
         let (tx, rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Mutex::new(engine::Engine::new(dir, tx, settings)));
         let twitch = twitch::Twitch::new(inner.clone());
         let donations = donations::Hub::new(inner.clone());
-        Ok((
+        (
             Self {
                 inner,
                 twitch,
                 donations,
             },
             rx,
-        ))
+        )
     }
 }
 
@@ -121,9 +125,33 @@ async fn occupied_port_must_identify_the_player() {
     run.abort();
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn occupied_port_does_not_run_file_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    let server =
+        tokio::spawn(async move { axum::serve(occupied, axum::Router::new()).await.unwrap() });
+    let pending = dir.path().join("history.pending.json");
+    std::fs::write(&pending, "[]").unwrap();
+    store::write_json(
+        &dir.path().join("player.json"),
+        &serde_json::json!({"port":port}),
+    )
+    .unwrap();
+    assert!(start(dir.path()).await.is_err());
+    assert_eq!(std::fs::read_to_string(pending).unwrap(), "[]");
+    for name in ["history.json", "playlists.json"] {
+        assert!(!dir.path().join(name).exists());
+    }
+    server.abort();
+}
+
 async fn start(dir: &Path) -> Result<()> {
-    let (app, mut answers) = App::try_new(dir)?;
-    let port = app.inner.lock().s["port"].as_u64().unwrap_or(8735) as u16;
+    let (settings, create) = store::read_settings(dir)?;
+    i18n::activate(&settings);
+    let port = settings["port"].as_u64().unwrap_or(8735) as u16;
     let base = format!("http://127.0.0.1:{port}");
     let listener = match TcpListener::bind(("127.0.0.1", port)).await {
         Ok(listener) => listener,
@@ -140,13 +168,21 @@ async fn start(dir: &Path) -> Result<()> {
         }
         Err(e) => return Err(e.into()),
     };
+    // Recovery can replace history and playlist files. Only the listener
+    // owner may run it. Keep the port reserved until the last shutdown write.
+    let socket = listener.into_std()?;
+    let listener = TcpListener::from_std(socket.try_clone()?)?;
+    if create {
+        store::ensure_settings(dir, &settings)?;
+    }
+    let (app, mut answers) = App::with_settings(dir, settings);
     let router = server::router(app.clone());
     let http = tokio::spawn(async move { axum::serve(listener, router).await });
     let canvas = tokio::spawn(obs::run(app.inner.clone()));
     let worker = tokio::spawn(engine::run(app.inner.clone()));
     let first = !app.twitch.saved_login();
     app.twitch.start();
-    app.donations.start();
+    let donations = app.donations.start();
     let panel = first || std::env::args().any(|x| x == "--panel");
     if panel {
         open_url(&format!("{base}/panel{}", if first { "#tw" } else { "" }));
@@ -161,7 +197,7 @@ async fn start(dir: &Path) -> Result<()> {
     let positions = async {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            store::Library::flush_position(&app.inner).await;
+            store::Library::flush_pending(&app.inner).await;
         }
     };
     tokio::pin!(positions);
@@ -177,6 +213,7 @@ async fn start(dir: &Path) -> Result<()> {
     http.abort();
     worker.abort();
     let _ = worker.await;
+    let donation_result = app.donations.shutdown(donations).await;
     while let Ok((oid, ok)) = answers.try_recv() {
         app.twitch.answer(&oid, ok);
     }
@@ -185,7 +222,8 @@ async fn start(dir: &Path) -> Result<()> {
     engine.lib.flush_on_exit();
     engine.retry_history();
     engine.save_settings();
-    outcome
+    drop(socket);
+    outcome.and(donation_result)
 }
 
 #[tokio::main]

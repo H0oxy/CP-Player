@@ -1,4 +1,6 @@
 //! Only host-selected, authenticated donation feeds can submit music requests.
+#[cfg(test)]
+mod auth_tests;
 mod credentials;
 mod donatex;
 mod live;
@@ -31,23 +33,26 @@ fn services() -> [(&'static str, &'static str); 4] {
 
 struct Link {
     path: PathBuf,
+    auth: Mutex<Option<(String, Instant)>>,
     key: watch::Sender<Option<String>>,
     status: Mutex<&'static str>,
 }
 
-struct Request {
-    payment: Payment,
-    provider: &'static str,
-    query: String,
+pub(crate) struct Request {
+    name: &'static str,
+    pub label: String,
+    pub user: String,
+    pub query: String,
+    pub test: bool,
 }
 
 pub struct Hub {
     inner: Shared,
     links: BTreeMap<&'static str, Link>,
     enabled: watch::Sender<bool>,
-    auth: Mutex<Option<(String, Instant)>>,
     dx: Mutex<donatex::Session>,
     last: Mutex<String>,
+    stop: tokio::sync::Notify,
     tx: mpsc::Sender<Request>,
     rx: Mutex<Option<mpsc::Receiver<Request>>>,
     receipts: Mutex<Option<VecDeque<String>>>,
@@ -95,6 +100,7 @@ impl Hub {
                     provider,
                     Link {
                         path,
+                        auth: Mutex::new(None),
                         key: watch::channel(token).0,
                         status: Mutex::new(status),
                     },
@@ -102,19 +108,15 @@ impl Hub {
             })
             .collect();
         let path = dir.join("donation-receipts.json");
-        let receipts = match std::fs::read(&path) {
-            Ok(raw) => serde_json::from_slice(&raw).ok(),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(VecDeque::new()),
-            Err(_) => None,
-        };
+        let receipts = Self::load_receipts(&path);
         let (tx, rx) = mpsc::channel(64);
         Arc::new(Self {
             inner,
             links,
             enabled: watch::channel(enabled).0,
-            auth: Mutex::new(None),
             dx: Mutex::new(dx),
             last: Mutex::default(),
+            stop: Default::default(),
             tx,
             rx: Mutex::new(Some(rx)),
             receipts: Mutex::new(receipts),
@@ -130,39 +132,80 @@ impl Hub {
         });
     }
 
-    pub fn start(self: &Arc<Self>) {
+    fn load_receipts(path: &std::path::Path) -> Option<VecDeque<String>> {
+        match std::fs::read(path) {
+            Ok(raw) => serde_json::from_slice(&raw).ok(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(VecDeque::new()),
+            Err(_) => None,
+        }
+    }
+
+    fn receipts(&self) -> parking_lot::MutexGuard<'_, Option<VecDeque<String>>> {
+        let mut receipts = self.receipts.lock();
+        if receipts.is_none() {
+            *receipts = Self::load_receipts(&self.path);
+        }
+        receipts
+    }
+
+    pub fn start(self: &Arc<Self>) -> tokio::task::JoinHandle<Result<()>> {
+        let rx = self.rx.lock().take().unwrap();
+        tokio::spawn(self.clone().run(rx))
+    }
+
+    pub async fn shutdown(&self, worker: tokio::task::JoinHandle<Result<()>>) -> Result<()> {
+        self.stop.notify_one();
+        worker.await?
+    }
+
+    async fn run(self: Arc<Self>, mut rx: mpsc::Receiver<Request>) -> Result<()> {
+        let mut feeds = tokio::task::JoinSet::new();
         for (provider, _) in services() {
             if provider != "local" {
-                tokio::spawn(self.clone().follow(provider));
+                feeds.spawn(self.clone().follow(provider));
             }
         }
-        let mut rx = self.rx.lock().take().unwrap();
-        let hub = self.clone();
-        tokio::spawn(async move {
-            while let Some(r) = rx.recv().await {
-                let name = services().iter().find(|(k, _)| *k == r.provider).unwrap().1;
-                let test = r.payment.donatex_test;
-                let name = if test {
-                    crate::i18n::text("Тест DonateX", "DonateX test")
-                } else {
-                    name
-                };
-                let label = format!("{name} · {} {}", r.payment.amount, r.payment.currency);
-                let result =
-                    engine::donation(hub.inner.clone(), r.query, r.payment.user, label, test).await;
-                *hub.last.lock() = match result {
-                    Ok(()) => crate::tr!("{name} · Трек в очереди", "{name} · Track queued"),
-                    Err(e) => {
-                        let reason = crate::tr!(
-                            "{name} · Заказ не принят. {e}",
-                            "{name} · Request rejected. {e}"
-                        );
-                        hub.inner.lock().notice(reason.clone());
-                        reason
-                    }
-                };
-            }
-        });
+        feeds.spawn(self.clone().retry_donatex_saves());
+        let mut waiting = Vec::new();
+        loop {
+            let r = tokio::select! {
+                biased;
+                _ = self.stop.notified() => break,
+                Some(r) = rx.recv() => r,
+            };
+            let name = r.name;
+            // Keep the original until the engine has either queued the track or
+            // recorded its refusal. Never block exit on a catalogue lookup.
+            let result = tokio::select! {
+                biased;
+                _ = self.stop.notified() => {
+                    waiting.push(r);
+                    break;
+                }
+                result = engine::donation(self.inner.clone(), r.query.clone(), r.user.clone(), r.label.clone(), r.test) => result,
+            };
+            let status = match result {
+                Ok(()) => crate::tr!("{name} · Трек в очереди", "{name} · Track queued"),
+                Err(e) => {
+                    let reason = crate::tr!(
+                        "{name} · Заказ не принят. {e}",
+                        "{name} · Request rejected. {e}"
+                    );
+                    self.inner.lock().notice(reason.clone());
+                    reason
+                }
+            };
+            *self.last.lock() = status;
+        }
+        // close rejects new permits, recv waits for a submission that already
+        // reserved space and is still committing its receipt on disk.
+        rx.close();
+        feeds.shutdown().await;
+        while let Some(r) = rx.recv().await {
+            waiting.push(r);
+        }
+        self.inner.lock().interrupt_donations(waiting);
+        self.flush_donatex()
     }
 
     async fn follow(self: Arc<Self>, provider: &'static str) {
@@ -214,8 +257,16 @@ impl Hub {
     }
 
     pub fn summary(&self) -> Value {
-        let e = self.inner.lock();
-        let port = &e.s["port"];
+        let receipts_ready = self.receipts().is_some();
+        let unsaved = self.dx.lock().unsaved();
+        let (instance, port, history_blocked) = {
+            let mut e = self.inner.lock();
+            (
+                e.instance,
+                e.s["port"].as_u64().unwrap_or(8735),
+                !e.history_available(),
+            )
+        };
         let mut sources = json!({});
         for (provider, link) in &self.links {
             let saved = link.key.borrow().is_some();
@@ -229,9 +280,11 @@ impl Hub {
             };
             sources[*provider] = json!({"saved":saved,"status":status});
         }
-        json!({"instance":e.instance,"sources":sources,"last":*self.last.lock(),
+        sources["donatex"]["unsaved"] = json!(unsaved);
+        json!({"instance":instance,"sources":sources,"last":*self.last.lock(),
+          "receipts_ready":receipts_ready, "history_blocked":history_blocked,
           "redirect":format!("http://127.0.0.1:{port}/donations/auth"),
-          "donatex_redirect":donatex::redirect(port.as_u64().unwrap_or(8735)),
+          "donatex_redirect":donatex::redirect(port),
           "endpoint":format!("http://127.0.0.1:{port}/api/donations/incoming")})
     }
 
@@ -266,12 +319,14 @@ impl Hub {
                 .append_pair("redirect_uri", self.summary()["redirect"].as_str().unwrap())
                 .append_pair("scope", "oauth-user-show oauth-donation-subscribe")
                 .append_pair("state", &nonce);
-            *self.auth.lock() = Some((nonce, Instant::now()));
+            *link.auth.lock() = Some((nonce, Instant::now()));
             crate::open_url(url.as_str());
             return Ok(json!({}));
         }
+        // Keep validation, the vault operation and publication in order for
+        // this provider, even when two docks submit changes concurrently.
+        let mut auth = link.auth.lock();
         if action == "callback" {
-            let mut auth = self.auth.lock();
             ensure!(
                 provider == "donationalerts"
                     && auth
@@ -283,10 +338,8 @@ impl Hub {
                     "Restart sign-in from the player"
                 )
             );
-            *auth = None;
-        } else if provider == "donationalerts" {
-            *self.auth.lock() = None;
         }
+        *auth = None;
         let dx = (provider == "donatex").then(|| self.dx.lock());
         if action == "disconnect" {
             credentials::delete(&link.path).context(crate::i18n::text(
@@ -358,7 +411,7 @@ impl Hub {
 
     fn submit(&self, provider: &'static str, payment: Payment) -> Result<Value> {
         let query = {
-            let e = self.inner.lock();
+            let mut e = self.inner.lock();
             let rules = Rules::parse(&e.s["donation_rules"])?;
             ensure!(
                 rules.enabled,
@@ -376,7 +429,16 @@ impl Hub {
                 return Ok(json!({"accepted":false}));
             }
             match rules.select(&payment, &e.s) {
-                Ok(query) => query,
+                Ok(query) => {
+                    ensure!(
+                        e.history_available(),
+                        crate::i18n::text(
+                            "История заказов недоступна",
+                            "Request history is unavailable"
+                        )
+                    );
+                    query
+                }
                 Err(err) => {
                     *self.last.lock() = crate::tr!("Без заказа · {err}", "No request · {err}");
                     return Ok(json!({"accepted":false,"reason":err.to_string()}));
@@ -390,7 +452,7 @@ impl Hub {
             provider
         };
         let id = format!("{namespace}/{}", payment.id);
-        let mut receipts = self.receipts.lock();
+        let mut receipts = self.receipts();
         let seen = receipts.as_mut().context(crate::i18n::text(
             "Не удалось прочитать историю донатов",
             "Could not read the donation history",
@@ -413,9 +475,20 @@ impl Hub {
         ))?;
         *seen = next;
         *self.last.lock() = crate::i18n::text("Проверяю трек…", "Checking the track…").into();
+        let name = if payment.donatex_test {
+            crate::i18n::text("Тест DonateX", "DonateX test")
+        } else {
+            services()
+                .into_iter()
+                .find(|(k, _)| *k == provider)
+                .unwrap()
+                .1
+        };
         permit.send(Request {
-            provider,
-            payment,
+            name,
+            label: format!("{name} · {} {}", payment.amount, payment.currency),
+            test: payment.donatex_test,
+            user: payment.user,
             query,
         });
         Ok(json!({"accepted":true}))
