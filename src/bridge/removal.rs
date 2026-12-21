@@ -384,6 +384,34 @@ mod tests {
         assert!(ours(&file));
     }
 
+    #[test]
+    #[cfg(windows)]
+    fn upgrade_replaces_a_legacy_bridge_in_place_without_installing_a_missing_one() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("plugins/cp-player-bridge");
+        let path = dll_path(&dir);
+        assert!(!super::super::upgrade_existing(&dir).unwrap());
+        assert!(!dir.exists());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, b"unrelated file").unwrap();
+        assert!(super::super::upgrade_existing(&dir).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"unrelated file");
+        let mut old = vec![0; 64];
+        old[..2].copy_from_slice(b"MZ");
+        old[60..].copy_from_slice(&64u32.to_le_bytes());
+        old.extend_from_slice(b"PE\0\0\x64\x86CP Player Bridge\0CP Player: Liquid Glass, canvas positioning and direct music output\0cp_player_glass\0cp_player_cable\0obs_module_load\0");
+        fs::write(&path, old).unwrap();
+        assert!(super::super::upgrade_existing(&dir).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), DLL);
+        assert!(!dir.with_file_name("luma-bridge").exists());
+        assert!(!super::super::upgrade_existing(&dir).unwrap());
+        let mut newer = DLL.to_vec();
+        newer.extend_from_slice(b"newer build");
+        fs::write(&path, &newer).unwrap();
+        assert!(!super::super::upgrade_existing(&dir).unwrap());
+        assert_eq!(fs::read(path).unwrap(), newer);
+    }
+
     #[cfg(windows)]
     #[test]
     fn recognizes_rebuilt_bridge_but_refuses_a_change_after_confirmation() {

@@ -19,6 +19,26 @@ It leaves the network server, port, authentication and credentials alone.
 The two processes must share the same Windows session. Run one OBS instance
 and one player with Bridge enabled.
 
+## Old product name in the plug-in manager and source list
+
+Updating the player left the previously installed DLL and existing scene
+labels unchanged. With Bridge enabled, Luma checks the installed DLL once
+the connection is offline. It upgrades a recognized pre-migration build in
+place. A missing file, unrelated DLL or build with the rename API stays
+untouched.
+
+On the OBS UI thread the plug-in waits until streaming and recording are
+inactive. It renames only the old default music source with the cable ID
+and the old default browser source with the exact local widget URL.
+Either localized Luma name already in use prevents a rename. Source UUIDs,
+transforms, settings and the saved audio device ID remain unchanged.
+
+Temporary-directory tests cover missing and unrelated files, an older DLL,
+repeat upgrades and a different build with the current API. A separate
+fixture exercised the rename routine with simulated OBS calls. It checked
+live outputs, conflicting names, a different port, other source types,
+both default labels, repeated synchronization and reference release.
+
 ## Plugin appears offline when the player starts first
 
 A test with a helper process holding the shared mapping open worked, but

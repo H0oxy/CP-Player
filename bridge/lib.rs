@@ -19,6 +19,7 @@ static LAST: AtomicU32 = AtomicU32::new(0);
 static GLASS_OK: AtomicBool = AtomicBool::new(false);
 static DIMENSIONS: AtomicU32 = AtomicU32::new(0);
 static UPDATED: AtomicU32 = AtomicU32::new(0);
+static MIGRATED_PORT: AtomicU32 = AtomicU32::new(0);
 
 #[no_mangle]
 pub extern "C" fn obs_module_set_pointer(_: P) {}
@@ -243,6 +244,45 @@ unsafe fn filter(src: P, enable: bool) {
         obs_source_release(f)
     }
 }
+// Run on the OBS UI thread once a scene and player are both available.
+// Only change the two old defaults, keeping scene items and UUIDs intact.
+unsafe fn migrate_names(port: u32) {
+    if !(1..=65535).contains(&port)
+        || MIGRATED_PORT.load(SeqCst) == port
+        || obs_frontend_streaming_active()
+        || obs_frontend_recording_active()
+    {
+        return;
+    }
+    MIGRATED_PORT.store(port, SeqCst);
+    for audio in [true, false] {
+        let [ru, en, old] = link::source_names(audio, false);
+        let source = obs_get_source_by_name(old.as_ptr());
+        if source.is_null() {
+            continue;
+        }
+        let id = CStr::from_ptr(obs_source_get_id(source));
+        let ours = if audio {
+            id == c"cp_player_cable"
+        } else {
+            id == c"browser_source" && has_url(source, port)
+        };
+        if ours
+            && [ru, en].iter().all(|name| {
+                let existing = obs_get_source_by_name(name.as_ptr());
+                if existing.is_null() {
+                    return true;
+                }
+                obs_source_release(existing);
+                false
+            })
+        {
+            obs_source_set_name(source, ru.as_ptr());
+        }
+        obs_source_release(source);
+    }
+}
+
 unsafe extern "C" fn sync(_: P) {
     if READY.load(SeqCst) {
         let l = link::get().unwrap();
@@ -258,6 +298,7 @@ unsafe extern "C" fn sync(_: P) {
         if !live.is_null() {
             let scene = obs_scene_from_source(live);
             if !scene.is_null() {
+                migrate_names(scan.port);
                 obs_scene_enum_items(scene, visit, std::ptr::addr_of_mut!(scan).cast());
                 if scan.hidden && scan.sources.is_empty() {
                     scan.slots[0][0] = 5;

@@ -49,6 +49,7 @@ unsafe extern "C" {
     pub fn obs_source_get_ref(source: P) -> P;
     pub fn obs_source_release(source: P);
     pub fn obs_source_get_id(source: P) -> S;
+    pub fn obs_source_set_name(source: P, name: S);
     pub fn obs_source_get_settings(source: P) -> P;
     pub fn obs_source_get_width(source: P) -> u32;
     pub fn obs_source_get_height(source: P) -> u32;

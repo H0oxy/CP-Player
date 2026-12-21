@@ -112,7 +112,6 @@ pub fn install() -> Result<()> {
 }
 
 fn deploy(dir: &Path) -> Result<()> {
-    let dest = dll_path(dir);
     let old = removal::checked_file(dir)?;
     if old.as_deref() == Some(DLL) {
         return Ok(());
@@ -120,7 +119,39 @@ fn deploy(dir: &Path) -> Result<()> {
     if old.is_none() {
         std::fs::create_dir_all(dir)?;
     }
-    write_dll(dir, &dest, DLL, old.is_some())?;
+    replace_dll(dir, old.is_some())
+}
+
+// Only pre-migration plug-ins lack this import. Do not downgrade a newer
+// build, reinstall a removed plug-in or create a second DLL on upgrade.
+#[cfg(windows)]
+fn upgrade_existing(dir: &Path) -> Result<bool> {
+    let Some(old) = removal::checked_file(dir)? else {
+        return Ok(false);
+    };
+    const IMPORT: &[u8] = b"obs_source_set_name\0";
+    if old == DLL || old.windows(IMPORT.len()).any(|s| s == IMPORT) {
+        return Ok(false);
+    }
+    replace_dll(dir, true)?;
+    Ok(true)
+}
+
+#[cfg(all(windows, not(test)))]
+pub fn upgrade(e: &mut Engine) {
+    if let Ok(dir) = plugin_dir()
+        && let Err(error) = upgrade_existing(&dir)
+    {
+        e.notice(crate::tr!(
+            "Не удалось обновить Luma Bridge. Закройте OBS и повторите установку. {error:#}",
+            "Could not update Luma Bridge. Close OBS and reinstall the plug-in. {error:#}"
+        ));
+    }
+}
+
+fn replace_dll(dir: &Path, existing: bool) -> Result<()> {
+    let dest = dll_path(dir);
+    write_dll(dir, &dest, DLL, existing)?;
     ensure!(
         std::fs::read(dest)? == DLL,
         crate::i18n::text(

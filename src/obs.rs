@@ -40,6 +40,10 @@ fn publish(shared: &Shared, status: &'static str, views: Value) {
 
 pub async fn run(shared: Shared) {
     let signal = shared.lock().obs.changed.clone();
+    #[cfg(all(windows, not(test)))]
+    let mut offline_since = None;
+    #[cfg(all(windows, not(test)))]
+    let mut checked = false;
     loop {
         let using_bridge = {
             let mut e = shared.lock();
@@ -48,6 +52,21 @@ pub async fn run(shared: Shared) {
             }
             if e.s["obs_bridge"] == true {
                 crate::bridge::sync(&mut e);
+                // Allow a running OBS to answer the first heartbeat. After
+                // shutdown Windows also needs a moment to release the DLL.
+                #[cfg(all(windows, not(test)))]
+                if !checked {
+                    if e.obs.removal.is_some() || e.obs.bridge["online"] != false {
+                        offline_since = None;
+                    } else if offline_since
+                        .get_or_insert_with(std::time::Instant::now)
+                        .elapsed()
+                        >= Duration::from_secs(1)
+                    {
+                        checked = true;
+                        crate::bridge::upgrade(&mut e);
+                    }
+                }
             }
             e.s["obs_bridge"] == true || e.obs.removal.is_some()
         };
