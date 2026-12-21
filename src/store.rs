@@ -74,7 +74,17 @@ pub fn widget_mode(value: &Value) -> bool {
 pub fn widget_theme(value: &Value) -> bool {
     matches!(
         value.as_str(),
-        Some("island" | "glass" | "vinyl" | "poster" | "orbit" | "ticket" | "cassette")
+        Some(
+            "island"
+                | "glass"
+                | "mist"
+                | "panorama"
+                | "poster"
+                | "orbit"
+                | "ticket"
+                | "cassette"
+                | "xp"
+        )
     )
 }
 
@@ -147,6 +157,10 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
                     "widget_expand" => value.as_u64().is_some_and(|n| n <= 60),
                     "prefetch_count" => value.as_u64().is_some_and(|n| (3..=5).contains(&n)),
                     "widget_mode" => widget_mode(&value),
+                    "widget_theme" if value == "vinyl" => {
+                        value = json!("panorama");
+                        true
+                    }
                     "widget_theme" if value == "spectrum" => {
                         value = json!("ticket");
                         true
@@ -1043,12 +1057,20 @@ mod tests {
     }
 
     #[test]
-    fn retired_widget_migrates_to_ticket() {
+    fn retired_widgets_migrate_without_changing_the_playback_mode() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("player.json");
         write_json(&path, &json!({"widget_theme":"spectrum"})).unwrap();
         assert_eq!(settings(dir.path())["widget_theme"], "ticket");
         assert!(!widget_theme(&json!("spectrum")));
+        write_json(&path, &json!({"widget_theme":"vinyl","widget_mode":"mini"})).unwrap();
+        let upgraded = settings(dir.path());
+        assert_eq!(upgraded["widget_theme"], "panorama");
+        assert_eq!(upgraded["widget_mode"], "mini");
+        assert!(!widget_theme(&json!("vinyl")));
+        for name in ["panorama", "mist", "xp"] {
+            assert!(widget_theme(&json!(name)));
+        }
     }
 
     #[test]

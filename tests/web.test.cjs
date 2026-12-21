@@ -495,16 +495,16 @@ test("settings save independent OBS effects and numeric prefetch depth, and reco
   assert.ok(transition.checked && !glow.checked);
   assert.equal(depth.value, "5");
   assert.equal(get("s-widget-theme").value,"island");
-  get("s-widget-theme").value = "vinyl";
+  get("s-widget-theme").value = "panorama";
   await get("s-widget-theme").onchange();
-  assert.deepEqual(posts.at(-1), {instance:3, widget_theme:"vinyl"});
-  settings.widget_theme = "vinyl";
+  assert.deepEqual(posts.at(-1), {instance:3, widget_theme:"panorama"});
+  settings.widget_theme = "panorama";
   for (const n of [3, 4, 5]) {
     depth.value = String(n); transition.checked = n === 3; glow.checked = n === 4;
     for (const field of [depth,transition,glow]) await field.onchange();
     const saved = Object.assign({}, ...posts);
     assert.equal(saved.prefetch_count, n);
-    assert.equal(saved.widget_theme, "vinyl");
+    assert.equal(saved.widget_theme, "panorama");
     assert.equal(saved.cover_transition, n === 3);
     assert.equal(saved.music_glow, n === 4);
     Object.assign(settings, saved);
@@ -1070,7 +1070,7 @@ test("autosave serializes changed fields, flushes typing and keeps failed edits"
   data["/api/settings"] = new Promise(resolve => done=resolve);
   theme.value="orbit";
   const first = theme.onchange();
-  theme.value="vinyl"; theme.onchange();
+  theme.value="panorama"; theme.onchange();
   theme.value="poster"; theme.onchange();
   likes.value="25"; likes.oninput();
   likes.value="120"; likes.oninput();
@@ -1208,7 +1208,7 @@ test("artwork cache reuses decoded covers by video, falls back on 404 and releas
     URL:{createObjectURL:()=>"blob:"+(++n), revokeObjectURL:url=>revoked.push(url)},
     async fetch(url) {
       requests.push(url);
-      return {ok:!url.includes("/missing0001/maxres"),blob:async()=>({type:"image/jpeg",size:8976})};
+      return {ok:!/\/missing0001\/(?:maxres|sddefault)/.test(url),blob:async()=>({type:"image/jpeg",size:8976})};
     }
   });
   const cache=vm.runInContext(readFileSync(join(__dirname,"../web/artwork.js"),"utf8")+"\nArtwork",context);
@@ -1219,9 +1219,14 @@ test("artwork cache reuses decoded covers by video, falls back on 404 and releas
   assert.equal(hot.url,"blob:1");
   assert.deepEqual(requests,[src.replace("mqdefault","maxresdefault")]);
   await cache.get(src.replace("abcdefghijk","missing0001")).done;
+  assert.match(requests.at(-2),/sddefault.jpg$/);
   assert.match(requests.at(-1),/hqdefault.jpg$/);
   for(let i=0;i<11;i++)await cache.get("https://example.test/cover"+i+".jpg").done;
   assert.deepEqual(revoked,["blob:1"]);
+  await cache.get("https://i1.sndcdn.com/artworks-123-large.jpg").done;
+  assert.match(requests.at(-1),/-t1080x1080\.jpg$/);
+  await cache.get("https://i1.sndcdn.com/artworks-456-t1500x1500.jpg").done;
+  assert.match(requests.at(-1),/-t1500x1500\.jpg$/);
 });
 
 test("palette interpolates from the visible color across interrupted transitions and respects the switch", async () => {
@@ -1631,6 +1636,24 @@ test("a widget detected during setup cancels a stale add prompt and never report
   assert.equal(posts.length,1);
 });
 
+test("mist is independent of Bridge and keeps the existing clip when switching island finishes",async()=>{
+  const state={instance:7,widget:"clip",widget_theme:"mist",music_glow:true,
+    now:{eid:3,session:1,elapsed:12,clip:true,playing:true,title:"Song",duration:95}};
+  const {get,tick}=await page("widget",{"/api/state":state});
+  const island=get("island"),src=get("video").src;
+  assert.ok(src);
+  for(const name of ["mist","glass","mist","island"]){
+    state.widget_theme=name;
+    state.glass_active=true;
+    state.now.elapsed+=1;
+    await tick();
+    assert.equal(get("video").src,src);
+    assert.equal(island.classList.contains("mist"),name==="mist");
+    assert.equal(island.classList.contains("glass"),name==="glass");
+    assert.equal(island.dataset.state,"clip");
+  }
+});
+
 test("glass falls back until the native filter renders",async()=>{
   const state={instance:7,widget:"mini",widget_theme:"glass",now:{eid:3,playing:true,title:"Song",duration:95}};
   const {get,tick}=await page("widget",{"/api/state":state});
@@ -1659,7 +1682,7 @@ test("widget applies canvas anchor to the visible area and resets when OBS disco
   }
 });
 
-test("the dock gallery previews all seven designs without saving on hover or changing mode", async () => {
+test("the dock gallery previews all nine designs without saving on hover or changing mode", async () => {
   const state = {instance:17,rev:0,queue:[],notices:[],widget:"off",widget_theme:"island"};
   const data = {"/api/state":state,"/api/settings":{ok:true}};
   const mounted = [];
@@ -1676,7 +1699,11 @@ test("the dock gallery previews all seven designs without saving on hover or cha
   assert.equal(gallery.parentElement,get("studio-pages"));
   assert.equal(run("galleryButton"),get("designs"));
   assert.equal(get("designs")["aria-expanded"],"true");
-  assert.equal(gallery.children.length,7);
+  assert.equal(gallery.children.length,9);
+  const mist=gallery.children[7], xp=gallery.children[8];
+  assert.equal(mist["aria-label"],"Дымка");
+  assert.equal(xp["aria-label"],"Windows XP");
+  assert.ok(!mist.classList.contains("locked") && !xp.classList.contains("locked"));
   const glass=gallery.children[6];
   assert.ok(glass.classList.contains("locked"));
   glass.onclick();
@@ -1685,7 +1712,7 @@ test("the dock gallery previews all seven designs without saving on hover or cha
   assert.match(get("menu-items").children[1].textContent,/закрыть OBS/);
   assert.deepEqual(posts,[]);
   get("menu").close();
-  assert.deepEqual(mounted,["vinyl","poster","orbit","ticket","cassette"]);
+  assert.deepEqual(mounted,["panorama","poster","orbit","ticket","cassette","xp"]);
   const orbit=gallery.children[3];
   assert.equal(orbit["aria-label"],"Орбита");
   assert.equal(gallery.firstChild["aria-pressed"],"true");
@@ -1711,7 +1738,14 @@ test("the dock gallery previews all seven designs without saving on hover or cha
   assert.equal(orbit["aria-pressed"],"true");
   await orbit.onclick();
   assert.equal(posts.length,1);
-  assert.equal(mounted.length,5);
+  assert.equal(mounted.length,6);
+  for (const [tile,theme] of [[mist,"mist"],[xp,"xp"]]) {
+    get("designs").onclick();
+    await tile.onclick();
+    assert.deepEqual(posts.at(-1),{instance:17,widget_theme:theme});
+    assert.equal(select.value,theme);
+    assert.ok(!get("menu").open);
+  }
   state.bridge={installed:true,online:true,api:true,glass:true};
   await tick();
   get("designs").onclick();
@@ -1725,13 +1759,13 @@ test("the dock gallery previews all seven designs without saving on hover or cha
 });
 
 test("a failed design change keeps the active choice and retries only the theme", async () => {
-  const state = {instance:11,rev:0,queue:[],notices:[],widget:"clip",widget_theme:"vinyl"};
+  const state = {instance:11,rev:0,queue:[],notices:[],widget:"clip",widget_theme:"panorama"};
   const data = {"/api/state":state,"/api/settings":{ok:false,error:"Диск заполнен"}};
   const {get,posts,run} = await page("panel",data);
   get("s-widget-theme").options=[{value:"island",textContent:"Островок"}];
   get("designs").onclick();
   await get("widget-gallery").firstChild.onclick();
-  assert.equal(get("s-widget-theme").value,"vinyl");
+  assert.equal(get("s-widget-theme").value,"panorama");
   assert.equal(get("s-status").textContent,"Диск заполнен");
   data["/api/settings"]={ok:true};
   await get("s-status-retry").onclick();

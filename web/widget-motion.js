@@ -45,10 +45,8 @@ const WidgetMotion = (() => {
   function arrival(root,k,box) {
     const q = sel => root.querySelector(sel);
     if (k===0) {
-      // A fresh pressing slides out of the sleeve.
-      play(q(".record"),[{}, {translate:"-34% 0",offset:.34},{translate:"5% 0",offset:.76},{}],640);
-      play(box.querySelector("img"),[{rotate:"-140deg",scale:".6",borderRadius:"50%"},
-        {rotate:"10deg",scale:"1.04",borderRadius:"50%",offset:.74},{}],570,spring);
+      play(box.querySelector("img"),[{scale:"1.18",translate:"-10% 0"},{}],520);
+      play(box.querySelector("span"),[{translate:"14px 0",opacity:0},{}],380,smooth,60);
     } else if (k===2) {
       play(q(".radial"),[{}, {rotate:"17deg",scale:"1.09",offset:.45},{rotate:"0deg",scale:"1"}],650);
       play(box.querySelector("img"),[{translate:"-70% 80%",rotate:"-65deg",scale:".5"},
@@ -57,6 +55,9 @@ const WidgetMotion = (() => {
       play(q(".stub"),[{}, {transform:"perspective(420px) rotateY(-46deg)",offset:.45},{}],530);
       play(box.querySelector("svg"),[{rotate:"-24deg",scale:"2.3",opacity:0},
         {rotate:"-8deg",scale:".85",opacity:1,offset:.6},{}],320,spring,110);
+    } else if (k===5) {
+      play(q(".xpHead"),[{}, {filter:"brightness(1.38)",offset:.25},{}],380);
+      play(box.querySelector("img"),[{scale:".65",translate:"0 -6px"},{scale:"1.09",offset:.72},{}],300,smooth);
     } else {
       for (const hub of root.querySelectorAll(".reel i")) play(hub,[{}, {rotate:"360deg"}],680,slide);
       play(box.querySelector("span"),[{clipPath:"inset(0 100% 0 0)"},{clipPath:"inset(0)"}],390,slide);
@@ -64,8 +65,8 @@ const WidgetMotion = (() => {
     }
   }
 
-  const faces = [".sleeve,.lpDisk", ".vcover,.photoFace", ".orbArt,.planetMovie",
-                 ".ticketPrint", ".paper,.tapeLabel"];
+  const faces = [".landscape", ".vcover,.photoFace", ".orbArt,.planetMovie",
+                 ".ticketPrint", ".paper,.tapeLabel", ".xpInfo"];
   function before(root, k, dir = 1, swapOrder = false) {
     clear(root);
     const part = root.querySelector(faces[k]);
@@ -103,28 +104,26 @@ const WidgetMotion = (() => {
       return;
     }
     const exit = [
-      {translate:-dir * 16 + "% 0", scale:".91"},
+      {translate:-dir * 16 + "% 0", clipPath:"inset(0 100% 0 0)"},
       {translate:-dir * 42 + "% -9%", rotate:-dir * 14 + "deg", scale:".94"},
       {clipPath:"circle(0% at center)", rotate:dir * 40 + "deg"},
       {translate:"0 -106%",rotate:"-3deg"},
-      {translate:"0 -102%"}
+      {translate:"0 -102%"},
+      {translate:"-13% 0",clipPath:"inset(-32px 88% 0 0)"}
     ][k];
     const start = k === 2 ? {clipPath:"circle(51% at center)"} : {};
     const frames = [{...start,opacity:1}, {...exit,opacity:0}];
-    discard(old, play(old, frames, [270,340,270,420,245][k], slide));
-    if (k === 0) play(old.querySelector(".lpCircles"), [{translate:"0"},{translate:"-44%"}], 165);
+    discard(old, play(old, frames, [270,340,270,420,245,230][k], slide));
   }
 
   function track(root, k, dir = 1, swapOrder = false) {
     const part = root.querySelector(faces[k]);
     const q = sel => root.querySelector(sel);
     if (k === 0) {
-      play(q(".record,.lpCircles"), [
-        {translate:"0"},{translate:"-45%",offset:.25},{translate:"5%",offset:.76},{translate:"0"}
-      ], 610, smooth);
-      play(part, [{translate:dir*17+"% 0",scale:".87",opacity:0},{translate:"0",scale:"1",opacity:1}], 370, spring, 95);
-      play(q(".vbody,.pText"), [{translate:"14px 0",opacity:.18},{translate:"0",opacity:1}], 330);
-      play(q(".lpScreen"), [{clipPath:"inset(0 0 0 29% round 26px)",opacity:.4},{clipPath:"inset(0 round 26px)",opacity:1}], 460);
+      play(part,[{clipPath:"inset(0 0 0 76%)",opacity:.18},{clipPath:"inset(0)",opacity:1}],440,slide);
+      play(q(".landscape img"),[{scale:"1.14",translate:dir*5+"% 0"},{}],620);
+      play(q(".horizon"),[{translate:dir*24+"px 0",opacity:.2},{}],410,smooth,75);
+      play(q(".skyline"),[{scale:"1 .12",opacity:.3},{}],515,spring,125);
     } else if (k === 1) {
       if (swapOrder) play(part,[
         {translate:"13% 1%",rotate:"8deg",scale:".93"},
@@ -144,6 +143,12 @@ const WidgetMotion = (() => {
       play(q(".stub"),[{}, {transform:"perspective(400px) rotateY(-65deg) rotateZ(5deg)",offset:.35},
         {transform:"perspective(400px) rotateY(10deg)",offset:.76},{}],600,smooth);
       play(q(".passScreen"),[{clipPath:"inset(0 0 100% 0)"},{clipPath:"inset(0)"}],390,slide);
+    } else if (k===5) {
+      // Repaint the client area from left to right, leaving the title bar in place.
+      play(part,[{clipPath:"inset(-32px 100% 0 0)"},{clipPath:"inset(-32px 0 0 0)"}],310,smooth);
+      play(q(".xpDisc"),[{rotate:"-100deg"},{}],420,spring);
+      play(q(".xpPlay"),[{}, {scale:".72",offset:.35}, {scale:"1.1",offset:.72}, {}],330);
+      play(q(".xpScreen"),[{filter:"brightness(.5)"},{}],300);
     } else {
       play(q(".case,.tapeBody"), [
         {transform:"none"},{transform:"perspective(750px) rotateX(10deg) translateY(-6%)",offset:.32},
@@ -159,11 +164,12 @@ const WidgetMotion = (() => {
 
   // The same shape language is used for automatic expansion, closing and reopening.
   const folded = [
-    {translate:"-12% 0",scale:".82 1"},
+    {clipPath:"inset(43% 16% round 18px)",scale:".92 1"},
     {translate:"3% 9%",rotate:"7deg",scale:".82"},
     {rotate:"-22deg",scale:".44"},
     {translate:"0 10%",rotate:"-5deg",scale:".87"},
-    {transform:"perspective(780px) rotateX(29deg) translateY(-10%)",scale:".91"}
+    {transform:"perspective(780px) rotateX(29deg) translateY(-10%)",scale:".91"},
+    {translate:"0 7px",scale:".54 .16",clipPath:"inset(0 0 68% 0)"}
   ];
   function shape(root,k,opening = true) {
     const frames = [{opacity:0,...folded[k]}, {opacity:1,scale:"1.016",offset:.76}, {opacity:1,scale:"1"}];
@@ -172,9 +178,14 @@ const WidgetMotion = (() => {
   }
 
   function transport(root,k,playing) {
-    const parts = [".record,.lpCircles", ".vcover,.photoFace", ".radial", ".stub", ".case,.tapeBody"];
+    if (k===5) {
+      play(root.querySelector(".xpPlay"),[{}, {translate:"1px 1px",scale:".74",offset:.3}, {scale:"1.09",offset:.74}, {}],320);
+      play(root.querySelector(".eq"),playing ? [{filter:"brightness(.4)"},{}] : [{},{filter:"brightness(.45)"},{}],380);
+      return;
+    }
+    const parts = [".skyline", ".vcover,.photoFace", ".radial", ".stub", ".case,.tapeBody"];
     const rest = [
-      {translate:"-22% 0",rotate:"-14deg"},
+      {scale:"1 .35",opacity:.4},
       {rotate:"-3deg",scale:".95",translate:"0 2%"},
       {scale:".83",rotate:"-18deg"},
       {scale:"1 .18",translate:"0 8%"},
@@ -190,11 +201,12 @@ const WidgetMotion = (() => {
   }
 
   const incoming = [
-    {translate:"24% 0",scale:".94"},
+    {translate:"13% 0",clipPath:"inset(0 0 0 43%)"},
     {translate:"-4% -22%",rotate:"-6deg"},
     {scale:".64",translate:"0 7%"},
     {clipPath:"inset(0 100% 0 0)"},
-    {transform:"perspective(680px) rotateX(-45deg) translateY(28%)"}
+    {transform:"perspective(680px) rotateX(-45deg) translateY(28%)"},
+    {translate:"0 35%",scale:".96 .83"}
   ];
   function posterOrder(box,old) {
     // Roll the print around its left edge. Keep the video in its original face.
@@ -218,20 +230,20 @@ const WidgetMotion = (() => {
     } else {
       old.classList.add("retired");
       const [axis,duration,curve] = [
-        ["X",365,smooth],["Y",405,slide],["Y",315,smooth],["X",450,slide],["Y",245,slide]
+        ["X",365,smooth],["Y",405,slide],["Y",315,smooth],["X",450,slide],["Y",245,slide],["Y",290,slide]
       ][k];
       const shift = amount => ({transform:"translate"+axis+"("+amount+"%)"});
       discard(old,play(old,[shift(0),shift(-100)],duration,curve));
       play(box,[shift(100),shift(0)],duration,curve);
       const exit = [
-        {rotate:"-95deg",scale:".66"},{rotate:"-10deg",translate:"-6px 0"},
-        {scale:".08",rotate:"48deg"},{scale:".45 1",opacity:0},{rotate:"x -85deg"}
+        {translate:"-25% 0",opacity:.48},{rotate:"-10deg",translate:"-6px 0"},
+        {scale:".08",rotate:"48deg"},{scale:".45 1",opacity:0},{rotate:"x -85deg"},{scale:".65"}
       ][k];
       play(old.querySelector("img"),[{},exit],duration);
     }
     const spinIn = [
-      {rotate:"-110deg",scale:".8"},{rotate:"12deg",translate:"4px -9px"},
-      {scale:".14",rotate:"-55deg"},{scale:".6 1",opacity:0},{rotate:"x 85deg"}
+      {translate:"12% 0",scale:"1.12"},{rotate:"12deg",translate:"4px -9px"},
+      {scale:".14",rotate:"-55deg"},{scale:".6 1",opacity:0},{rotate:"x 85deg"},{translate:"-10px 0",scale:".7"}
     ][k];
     play(box.querySelector("img"),[spinIn,{}],440,spring,old?45:0);
   }
@@ -240,16 +252,16 @@ const WidgetMotion = (() => {
     // A reply can arrive in the last frame of the pending card's exit.
     effects.get(box)?.cancel();
     const success = [
-      {rotate:"-80deg",translate:"-15% 0"},
+      {scale:"1.16",translate:"-7% 0"},
       {rotate:"-12deg",translate:"0 -20%"},
       {scale:".22",rotate:"-42deg"},
       {scale:".5 1",filter:"brightness(2)"},
-      {rotate:"x 80deg",translate:"0 12%"}
+      {rotate:"x 80deg",translate:"0 12%"},{scale:".82"}
     ];
     const deny = [
-      {rotate:"28deg",translate:"-18% 0"},{rotate:"8deg",translate:"0 12%"},
+      {filter:"grayscale(1)",translate:"-6% 0"},{rotate:"8deg",translate:"0 12%"},
       {scale:"1.18",rotate:"35deg"},{scale:"1 .35",filter:"saturate(0)"},
-      {translate:"0 -22%",rotate:"x -45deg"}
+      {translate:"0 -22%",rotate:"x -45deg"},{translate:"-12px 0"}
     ];
     const pose = rejected ? deny[k] : success[k];
     play(box.querySelector("img"),[pose,{}],410,spring);

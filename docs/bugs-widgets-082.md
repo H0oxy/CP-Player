@@ -50,3 +50,19 @@ Edge checks covered short and overflowing titles, a track change during a
 scroll, expansion and collapse, and dock widths of 340, 392 and 540 px.
 Clicking the Island and Poster previews kept the current tab and mode.
 Escape closed the gallery and the sliders still opened widget settings.
+
+## Poster sharpness and new styles
+
+The front cover was scaled by 1.02 and the compact face stretched a square
+into 58 by 59 pixels. The print now uses its native layout dimensions with
+shadows on the cards instead of a filter over the entire stack. Check both
+232 and 58 pixel covers at source densities 1 and 2. YouTube SD is tried
+before HQ if maxres is absent. SoundCloud can supply a 1080 pixel image.
+All upgrades share a 1600 ms deadline.
+
+Saved Vinyl preferences migrate to Panorama without changing the display
+mode. The waveform uses the same six smoothed values as the island. Mist
+uses browser transparency only. It never requests the Bridge filter.
+Panorama and Windows XP keep the clip visible during an order by replacing
+the information strip. Check quick skips, pending and accepted orders,
+pause and reduced motion in the viewer as well as in the dock gallery.

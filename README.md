@@ -25,7 +25,7 @@ Start CP Player, then add these items in OBS. The addresses below use the defaul
 
 <p align="center"><img src="docs/images/widget.gif" width="522" alt="The Island widget changes tracks and displays a viewer request"></p>
 
-In **Сейчас → Виджет OBS**, use the four-square button to preview all six designs. Hover to enlarge a tile and click to apply it. The same source URL works for every design. The backgrounds in the animations are for demonstration. The widget is transparent in OBS. [Poster](docs/images/poster.gif) shows the next two covers behind the playing track and flips a new card forward for each request.
+In **Сейчас → Виджет OBS**, use the four-square button to preview nine designs. Mist adds a translucent background and soft light without a plugin. Liquid Glass uses Bridge for refraction. Panorama adds a live waveform, and Windows XP shows the track in a small desktop window. Hover to enlarge a tile and click to apply it. The same source URL works for every design. The backgrounds in the animations are for demonstration. The widget is transparent in OBS. [Poster](docs/images/poster.gif) shows the next two covers behind the playing track and flips a new card forward for each request.
 
 | Playback dock | Theme gallery | Settings |
 | :---: | :---: | :---: |
@@ -96,7 +96,7 @@ If the channel has no points, use **Тестовый заказ**. It plays a re
 | Пользовательская док-панель браузера | `http://127.0.0.1:8735/panel` | [Очередь и громкость](docs/images/dock.png), [плейлисты](docs/images/playlists.png) и [настройки](docs/images/settings.png) |
 | Источник «Браузер», 500 × 440 | `http://127.0.0.1:8735/widget` | [Виджет на прозрачном фоне](docs/images/widget.gif) и [уведомления о заказах](docs/images/request.gif) |
 
-В блоке «Виджет OBS» нажмите кнопку с четырьмя квадратами. В [галерее](docs/images/gallery.gif) доступны «Островок», «Винил», «Постер», «Орбита», «Билет» и «Кассета». Наведите мышь на плитку, чтобы рассмотреть оформление. Нажмите, чтобы применить его без смены адреса в OBS. У [«Постера»](docs/images/poster.gif) за текущей карточкой видны обложки двух следующих треков. При заказе вперёд перелистывается карточка с названием песни и ником зрителя.
+В блоке «Виджет OBS» нажмите кнопку с четырьмя квадратами. В [галерее](docs/images/gallery.gif) доступны «Островок», «Панорама», «Постер», «Орбита», «Билет», «Кассета», «Жидкое стекло», «Дымка» и Windows XP. Полупрозрачная «Дымка» работает без плагина. Для преломления фона в «Жидком стекле» нужен Bridge. Наведите мышь на плитку, чтобы рассмотреть оформление. Нажмите, чтобы применить его без смены адреса в OBS. У [«Постера»](docs/images/poster.gif) за текущей карточкой видны обложки двух следующих треков. При заказе вперёд перелистывается карточка с названием песни и ником зрителя.
 
 **«Авто»** сначала показывает обложку. Если в видео есть движение, включается клип без звука. Иначе карточка сворачивается по таймеру «До „Мини“». После восьми секунд неподвижного изображения плеер закрывает видеопоток. Анимированная обложка иногда выглядит как клип. Для длинной статичной заставки можно включить «Клип» вручную.
 

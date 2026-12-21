@@ -1,7 +1,25 @@
 // The viewer and dock preview mount one design each. Gallery samples are created on first use.
 // All template strings are static. Titles and requester names enter via textContent.
 const WidgetThemes = (() => {
-  const names = ["vinyl", "poster", "orbit", "ticket", "cassette"];
+  const names = ["panorama", "poster", "orbit", "ticket", "cassette", "xp"];
+  // The title bar stays mounted when the XP notification replaces the track.
+  const xpHead = `<div class="xpHead" aria-hidden="true">
+    <svg viewBox="0 0 20 20" class="xpDisc" shape-rendering="crispEdges">
+      <path fill="#12396f" d="M5 3h7v1h2v2h2v8h-2v2h-2v2H5v-1H3v-2H1V7h1V5h3z"/>
+      <circle cx="8" cy="10" r="7" fill="#c6e8fa"/><path fill="#789ace" d="M2 14l6-4 4 5-2 2H6zM3 5l5 5V3H6z"/>
+      <path fill="#fff" d="M1 9l2-4 5 5zm7 1 4-6 3 4z"/><circle cx="8" cy="10" r="2" fill="#3161a4"/>
+      <path fill="#642514" d="M12 5l7-3v12l-2 2h-3v-4h3V7l-4 2v7l-2 2H7v-4h5z"/>
+      <path fill="#ffb128" d="M12 5l6-3v12h-3v-2h2V6l-4 2v8H8v-2h4z"/>
+      <path fill="#fff8b6" d="M12 5l6-3v1l-6 3zM8 14h3v1H8z"/>
+    </svg>
+    <b>CP Плеер</b><div class="xpKeys"><i></i><i></i><i></i></div>
+  </div>`;
+  const xpInfo = `<div class="xpInfo">
+    <img class="pCover" data-cover alt="">
+    <div class="pText"><div class="title"></div><div class="artist"></div></div>
+    <div class="eq" data-bars="6"></div>
+    <div class="xpStatus"><i class="xpPlay"></i><div class="track"><i></i></div><span data-counter>0:00</span></div>
+  </div>`;
   const ticket = `<div class="pass">
     <div class="ticketPrint"><img data-cover alt="">
       <div class="pText"><div class="title"></div><div class="artist"></div></div>
@@ -10,20 +28,17 @@ const WidgetThemes = (() => {
     <div class="stub"><svg viewBox="0 0 32 32" aria-hidden="true">
       <path d="M13 0h6l-1 10 7-8 5 5-8 7 10-1v6l-10-1 8 7-5 5-7-8 1 10h-6l1-10-7 8-5-5 8-7-10 1v-6l10 1-8-7 5-5 7 8Z"/>
     </svg><span data-counter>0:00</span></div></div>`;
-  const expanded = [
-    `<div class="w vinyl compact">
-     <div class="vbase"><div class="texture"></div></div>
-     <div class="album">
-      <div class="record"><div class="grooves"></div><div class="vlabel"><img data-cover alt=""></div></div>
-      <div class="sleeve"><img data-cover alt=""></div>
-     </div>
-     <div class="vbody">
-      <div class="topline"><div class="eq" data-bars="6"></div><div class="clock" data-counter>0:00</div></div>
+  const panorama = `<div class="landscape">
+    <img data-cover alt="">
+    <div class="horizon">
       <div class="title"></div><div class="artist"></div>
-      <div class="track"><i></i></div>
-     </div>
-     <div class="notice"></div>
-   </div>`,
+      <div class="skyline"><div data-bars="ribbon">
+        <svg viewBox="0 0 300 44" preserveAspectRatio="none" aria-hidden="true"><path/><path/><path/></svg>
+      </div><span data-counter>0:00</span></div>
+    </div>
+  </div>`;
+  const expanded = [
+    '<div class="w panorama">'+panorama+'<div class="notice"></div></div>',
     `<div class="w poster">
     <img class="stack far" data-upcoming="1" hidden alt=""><img class="stack near" data-upcoming="0" hidden alt="">
     <div class="vcover">
@@ -62,7 +77,8 @@ const WidgetThemes = (() => {
      </div>
      <div class="bridge"><i></i><i></i></div>
     </div>
-   </div>`
+   </div>`,
+    '<div class="w xp">'+xpHead+xpInfo+'<div class="notice"></div></div>'
   ];
   const movie = '<div class="movie"></div>';
   const cover='<img class="pCover" data-cover alt="">'
@@ -73,20 +89,22 @@ const WidgetThemes = (() => {
   const ring='<svg class="arc" viewBox="0 0 140 140"><circle cx="70" cy="70" r="66"/><circle class="progress" cx="70" cy="70" r="66" pathLength="1"/></svg>'
   const bolts='<i class="screw"></i>'.repeat(4)
   const faces = [
-   '<div class="lpScreen">'+movie+time+'</div><div class="lpBar"><div class="lpDisk"><div class="lpCircles"></div>'+cover+'</div>'+titles+bars+seek+'</div>',
+   movie+panorama,
    '<div class="photoPile"><img data-upcoming="1" hidden alt=""><img data-upcoming="0" hidden alt=""></div>'+
    '<div class="photoFace">'+movie+'<div class="photoBottom">'+cover+titles+time+'<div class="eq" data-bars="47"></div></div></div>',
    '<div class="halo"><div class="aura"></div><div class="radial" data-bars="54"></div>'+
    '<div class="planetMovie">'+cover+movie+'</div>'+ring+'<div class="planet"></div>'+time+'</div>'+titles,
    '<div class="passScreen">'+movie+'</div>'+ticket,
    '<div class="tapeBody">'+bolts+'<div class="oldScreen">'+movie+'</div><div class="tapeLabel">'+cover+titles+bars+
-   '<div class="tapeStripe"><div class="tapeDeck"><i></i>'+time+'<i></i></div></div></div><div class="bridge"><i></i><i></i></div></div>'
+   '<div class="tapeStripe"><div class="tapeDeck"><i></i>'+time+'<i></i></div></div></div><div class="bridge"><i></i><i></i></div></div>',
+   xpHead+'<div class="xpScreen">'+movie+'</div>'+xpInfo
   ];
 
 
   const fallback = "/icon.png";
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   function meter(el) {
+    if (el.dataset.bars === "ribbon") return {ribbon:el.querySelectorAll("path")};
     const n = Number(el.dataset.bars), radial = n === 54;
     const poster = n > 6 && !radial;
     const bars = Array.from({length:n}, (_, i) => {
@@ -117,6 +135,20 @@ const WidgetThemes = (() => {
   // Interpolate the six values already smoothed by the audio analyzer.
   function drawMeter(group, levels, radius) {
     if (!group) return;
+    if (group.ribbon) {
+      // Six half-waves share their end points, so the trace stays continuous.
+      let trace = "M0 22", echo = trace;
+      for (let i=0; i<6; i++) {
+        const y = (i%2 ? 1 : -1)*levels[i]*27;
+        const bend = y.toFixed(1), reflection = (-y*.58).toFixed(1);
+        trace += " c17 "+bend+" 33 "+bend+" 50 0";
+        echo += " c17 "+reflection+" 33 "+reflection+" 50 0";
+      }
+      group.ribbon[0].setAttribute("d",echo);
+      group.ribbon[1].setAttribute("d",trace);
+      group.ribbon[2].setAttribute("d",trace);
+      return;
+    }
     const {bars, radial, lobes} = group;
     if (lobes) {
       bars.forEach((bar,i) => {
@@ -149,7 +181,7 @@ const WidgetThemes = (() => {
     let mode = "hidden", playing = false, current, orderId, status, fx = true;
     let hideTimer, scrollAt = 0, lastTime = 0, lastDuration = 0;
     const silence = [0,0,0,0,0,0];
-    let levels = silence, nextFrame = 0, previous = 0, spin = 0, left = 0, right = 0;
+    let levels = silence, nextFrame = 0, previous = 0, left = 0, right = 0;
     const set = (key,value) => frame.style.setProperty(key,value);
     const mini = () => root === card && card.classList.contains("miniCard");
 
@@ -197,6 +229,8 @@ const WidgetThemes = (() => {
         frame.innerHTML = expanded[k] + '<div class="w player" data-theme="'+(k+1)+'">'+faces[k]+'</div>';
         full = frame.firstElementChild;
         card = frame.lastElementChild;
+        if (k===0) card.classList.add("panorama");
+        if (k===5) card.classList.add("xp");
         full.hidden = card.hidden = true;
         notice = full.querySelector(".notice");
         parent = notice.parentNode;
@@ -311,19 +345,14 @@ const WidgetThemes = (() => {
 
     function rotate(now) {
       nextFrame = 0;
-      if (!fx || !playing || frame.hidden || mode==="notice" || (k!==0 && k!==4)) return;
+      if (!fx || !playing || frame.hidden || mode==="notice" || k!==4) return;
       const dt = Math.min(.08,(now-previous)/1000);
       previous = now;
-      if (k===0) {
-        spin = (spin+dt*74)%360;
-        set("--spin",spin+"deg");
-      } else {
-        const f = lastDuration>0 ? Math.min(1,lastTime/lastDuration) : 0;
-        left = (left+dt*72/Math.sqrt(1-.735*f))%360;
-        right = (right+dt*72/Math.sqrt(.255+.735*f))%360;
-        set("--hubA",left+"deg");
-        set("--hubB",right+"deg");
-      }
+      const f = lastDuration>0 ? Math.min(1,lastTime/lastDuration) : 0;
+      left = (left+dt*72/Math.sqrt(1-.735*f))%360;
+      right = (right+dt*72/Math.sqrt(.255+.735*f))%360;
+      set("--hubA",left+"deg");
+      set("--hubB",right+"deg");
       nextFrame = requestAnimationFrame(rotate);
     }
 
@@ -394,14 +423,15 @@ const WidgetThemes = (() => {
       if (reshape) {
         WidgetMotion.clear(frame);
         frame.hidden = false;
-        const posterNotice = k===1 && state==="notice";
+        const keepFace = k===0 || k===1 || k===5;
+        const overlay = keepFace && state==="notice";
         const showFull = state==="expanded" || (state==="notice" && mode==="expanded")
-          || (posterNotice && mode==="hidden");
+          || (overlay && mode==="hidden");
         full.hidden = !showFull;
         card.hidden = !!showFull;
         root = showFull ? full : card;
         frame.classList.toggle("has-request",state==="notice");
-        if (!posterNotice) {
+        if (!overlay) {
           card.classList.toggle("miniCard", state==="compact");
           card.classList.toggle("clipCard", state==="clip");
         }
@@ -413,8 +443,9 @@ const WidgetThemes = (() => {
         mode = state;
         scrollAt = performance.now()+1500;
         resize();
-        if (fx && !posterNotice && !(k===1 && returning)) WidgetMotion.shape(root,k);
+        if (fx && !overlay && !(keepFace && returning)) WidgetMotion.shape(root,k);
       }
+      if (k===5) root.classList.toggle("paused",!playing);
       if (state==="notice") {
         lights(0,0);
         if (data) order(data);

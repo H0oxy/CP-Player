@@ -457,7 +457,21 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .bridge-note,.bridge-warning{font-size:14px;line-height:1.45;color:#d0ced8;margin:0 0 14px}
 .bridge-warning{padding:10px 12px;border-radius:12px;background:#ffc37312;color:#ffdaab}
 .bridge-warning+.pbtn{width:100%;min-height:42px;border-radius:14px}
-.design[data-design=vinyl]{--wash:#a35b50}
+.design[data-design=panorama]{--wash:#995657}
+.design[data-design=xp]{--wash:#377bd5}
+.design[data-design=xp] .design-art{background:radial-gradient(ellipse 96% 50% at 75% 114%,#6faa32 66%,transparent 67%),
+ radial-gradient(ellipse 116% 60% at 5% 114%,#9cca4c 68%,transparent 69%),linear-gradient(#347ade,#a9ddf9);border-radius:13px 13px 0 0}
+.design[data-design=mist]{--wash:#899ea8}
+.design[data-design=mist] .design-art{background:linear-gradient(130deg,#d4e5e9a1,#52627652 50%,#837483b0);border-radius:13px 13px 0 0}
+.design[data-design=mist] .design-island,.island.mist{
+  background:linear-gradient(125deg,#d9f6ff40,#202b424a 38%,#07102188);
+  box-shadow:0 0 14px -1px rgb(var(--art) / .48);text-shadow:0 1px 3px #070914aa,0 0 1px #0007}
+.design[data-design=mist] .design-island::before,.island.mist::before{opacity:.08}
+.design[data-design=mist] .design-island{display:flex;align-items:center;padding:2cqw 4cqw 2cqw 2.4cqw;gap:3cqw;border-radius:20cqw}
+.design[data-design=mist] .design-island img{width:9.5cqw;height:9.5cqw;border-radius:2.4cqw;flex:none}
+.design[data-design=mist] .design-island .col{min-width:0;margin-inline:auto}
+.design[data-design=mist] :is(.design-clock,small){display:none}
+.design[data-design=mist] .wave,.island.mist .wave{filter:drop-shadow(0 1px 1px #11142475)}
 .design[data-design=poster]{--wash:#a96288}
 .design[data-design=orbit]{--wash:#45589b}
 .design[data-design=ticket]{--wash:#b75633}
@@ -485,7 +499,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
  #widget-gallery{grid-template-columns:repeat(3,minmax(0,1fr))}
  .design:nth-child(3n+1){--anchor:12%}.design:nth-child(3n+2){--anchor:50%}.design:nth-child(3n){--anchor:88%}
  .design{height:calc(clamp(96px,18cqw,142px) + 35px)}
- .design:nth-child(3){--pivot:34%}.design:nth-child(4){--pivot:82%}
+ .design:nth-child(3){--pivot:34%}.design:nth-last-child(-n+3){--pivot:82%}
 }
 @container (max-width:270px){
  #widget-gallery{gap:7px}.design-label{padding:5px 8px 8px;font-size:12px}
@@ -958,10 +972,11 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
         <div id="set-pages" class="design-pages">
           <div class="pref-box" id="set-controls">
             <label class="pref-pick">Оформление<select id="s-widget-theme">
-              <option value="island">Островок</option><option value="vinyl">Винил</option>
+              <option value="island">Островок</option><option value="panorama">Панорама</option>
               <option value="poster">Постер</option><option value="orbit">Орбита</option>
               <option value="ticket">Билет</option><option value="cassette">Кассета</option>
-              <option value="glass">Жидкое стекло</option>
+              <option value="glass">Жидкое стекло</option><option value="mist">Дымка</option>
+              <option value="xp">Windows XP</option>
             </select></label>
             <label class="check"><input type="checkbox" id="s-cover-transition" checked><span>Анимации обложек и переходов</span></label>
             <label class="check"><input type="checkbox" id="s-music-glow"><span>Свечение в такт музыке
@@ -1275,6 +1290,7 @@ function tiltTile(tile, event) {
   style.setProperty("--x", x*100+"%");
   style.setProperty("--y", y*100+"%");
 }
+const islandDesign = name => ["island","mist","glass"].includes(name);
 function islandSample(host) {
   const img = h("img",{alt:""}), title = h("b",{class:"cut"}), artist = h("small",{class:"cut"});
   let lastArt;
@@ -1312,7 +1328,8 @@ function makeGallery() {
     const host=h("span"), art=h("span",{class:"design-art"},host);
     const face=h("span",{class:"design-face","aria-hidden":"true"},art,h("span",{class:"design-label",text:label},icon("check")));
     const button=h("button",{type:"button",class:"design","aria-label":label,"data-design":name},face);
-    const tile={name,button,...(name==="island" || name==="glass" ? islandSample(host) : themeSample(host,name))};
+    const tile={name,button,...(islandDesign(name) ? islandSample(host) : themeSample(host,name))};
+    if (name==="mist") button.title="Полупрозрачная капсула с мягким свечением. Работает без Bridge.";
     button.onpointermove = event => tiltTile(tile,event);
     button.onpointerleave = button.onpointercancel = () => { if (inspecting===tile) inspectTile(null); };
     button.onclick = () => chooseDesign(name);
@@ -1715,7 +1732,7 @@ function renderNow(s) {
   $("b-like").setAttribute("aria-pressed",String(!!n?.liked));
   for (const b of ["b-like","b-ban","b-skip"]) $(b).disabled = !n;
   sk.classList.toggle("off", !dur);
-  if (s.widget_theme && s.widget_theme !== "island" && typeof WidgetThemes !== "undefined") {
+  if (s.widget_theme && !islandDesign(s.widget_theme) && typeof WidgetThemes !== "undefined") {
     themePreview ??= WidgetThemes.mount($("theme-preview"));
   }
   const themed = themePreview?.select(s.widget === "off" ? "island" : s.widget_theme);
@@ -1725,6 +1742,7 @@ function renderNow(s) {
     themePreview.progress(n?.elapsed || 0, n?.duration || 0);
   }
   $("island").classList.toggle("glass",s.widget_theme==="glass" && !!s.glass_active);
+  $("island").classList.toggle("mist",s.widget_theme==="mist");
   $("island").classList.toggle("hidden", s.widget === "off" || !!themed);
   if (s.widget !== lastMode) {
     const off = s.widget === "off";

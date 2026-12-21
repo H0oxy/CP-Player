@@ -2,20 +2,33 @@
 const Artwork = (() => {
   const cache = new Map();
   function candidates(src) {
-    const yt = /^https?:\/\/(?:i\d?\.ytimg\.com|img\.youtube\.com)\/vi(?:_webp)?\/([\w-]{11})\/(?:maxres|sd|hq|mq)?default\.(?:jpg|webp)(?:\?|$)/i.exec(src);
+    const yt = /^https?:\/\/(?:i\d?\.ytimg\.com|img\.youtube\.com)\/vi(?:_webp)?\/([\w-]{11})\/((?:maxres|sd|hq|mq)?default|hq720)\.(?:jpg|webp)(?:[?#]|$)/i.exec(src);
     if (yt) {
       const base = "https://i.ytimg.com/vi/"+yt[1]+"/";
-      return [base+"maxresdefault.jpg",base+"hqdefault.jpg",src];
+      // Some uploads have no maxres. Keep the 640×480 step for the 2× Poster.
+      const max = base+"maxresdefault.jpg", sd = base+"sddefault.jpg", hq = base+"hqdefault.jpg";
+      const variant = yt[2].toLowerCase();
+      if (variant === "maxresdefault" || variant === "hq720") return [max,src,sd,hq];
+      if (variant === "sddefault") return [max,sd,src,hq];
+      return [max,sd,hq,src];
     }
-    if (/^https:\/\/i\d?\.sndcdn\.com\/.*-(?:large|t\d+x\d+)\.jpg$/i.test(src))
-      return [src.replace(/-(?:large|t\d+x\d+)\.jpg$/i,"-t500x500.jpg"),src];
+    const sc = /^(https:\/\/i\d?\.sndcdn\.com\/[^?#]+)-(?:large|t(\d+)x\d+)\.jpg(?:[?#]|$)/i.exec(src);
+    if (sc) {
+      const size = Number(sc[2] || 0), large = sc[1]+"-t1080x1080.jpg";
+      if (size >= 1080) return [src];
+      return size >= 500 ? [large,src] : [large,sc[1]+"-t500x500.jpg",src];
+    }
     return [src];
   }
-  async function load(entry, urls) {
+  async function load(entry, urls, original) {
+    // All upgrades share one deadline, leaving the original its own timeout.
+    const deadline = Date.now()+1600;
     for (const url of new Set(urls)) {
       if (entry.closed) return;
+      const budget = url === original ? 3200 : deadline-Date.now();
+      if (budget <= 0) continue;
       let objectURL;
-      const timer = setTimeout(() => entry.controller.abort(), url === urls.at(-1) ? 3200 : 1600);
+      const timer = setTimeout(() => entry.controller.abort(), budget);
       try {
         const response = await fetch(url,{credentials:"omit",cache:"force-cache",signal:entry.controller.signal});
         if (!response.ok) continue;
@@ -24,7 +37,7 @@ const Artwork = (() => {
         const img = new Image();
         img.src = objectURL = URL.createObjectURL(blob);
         await img.decode();
-        if (entry.closed || (url !== urls.at(-1) && img.naturalWidth <= 120)) continue;
+        if (entry.closed || (url !== original && img.naturalWidth <= 120)) continue;
         entry.image = img;
         entry.url = objectURL;
         return;
@@ -38,7 +51,7 @@ const Artwork = (() => {
     }
     // Some hosts permit displaying an image but deny cross-origin reads.
     if (!entry.closed) {
-      entry.url = urls.at(-1);
+      entry.url = original;
       entry.image = new Image();
       entry.image.src = entry.url;
       entry.retryAt = Date.now()+60000;
@@ -50,7 +63,7 @@ const Artwork = (() => {
     cache.delete(key);
     if (!entry || (entry.retryAt && entry.retryAt <= Date.now())) {
       entry = {controller:new AbortController(), preview:urls[0] !== src ? src : ""};
-      entry.done = load(entry,urls);
+      entry.done = load(entry,urls,src);
     }
     cache.set(key,entry);
     if (cache.size > 12) {
