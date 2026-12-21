@@ -91,13 +91,19 @@ impl Twitch {
             if !missing.is_empty() {
                 ensure!(
                     api.reward(rid).await?.is_none(),
-                    "Twitch не подтвердил ответ на заказ"
+                    crate::i18n::text(
+                        "Twitch не подтвердил ответ на заказ",
+                        "Twitch did not confirm the request status"
+                    )
                 );
                 for id in missing {
                     self.forget(&id);
                     self.engine.lock().unconfirmed(&id);
                 }
-                self.notice("Награда удалена. Twitch не подтвердил списание или возврат баллов");
+                self.notice(crate::i18n::text(
+                    "Награда удалена. Twitch не подтвердил списание или возврат баллов",
+                    "Reward deleted. Twitch did not confirm whether points were charged or refunded",
+                ));
             }
         }
         Ok(())
@@ -134,8 +140,9 @@ impl Twitch {
             }
             let Some(e) = failure else { return };
             if delay == 1 {
-                self.notice(format!(
-                    "Не удалось подтвердить заказы. Повторю автоматически. {e}"
+                self.notice(crate::tr!(
+                    "Не удалось подтвердить заказы. Повторю автоматически. {e}",
+                    "Could not confirm requests. Retrying automatically. {e}"
                 ));
             }
             sleep(Duration::from_secs(delay)).await;
@@ -251,15 +258,19 @@ impl Twitch {
     pub(super) async fn restore(&self, api: &Api) -> Result<()> {
         ensure!(
             self.engine.lock().history_available(),
-            "Не удалось прочитать историю заказов. Восстановление приостановлено"
+            crate::i18n::text(
+                "Не удалось прочитать историю заказов. Восстановление приостановлено",
+                "Could not read request history. Recovery paused"
+            )
         );
         let ids = self.ids();
         self.state.lock().restoring.extend(ids);
         let (_, retry) = self.scan(api).await;
         if retry {
-            self.notice(
+            self.notice(crate::i18n::text(
                 "Некоторые награды не удалось восстановить, повторю сверку после подключения",
-            );
+                "Could not recover some rewards. Retrying after reconnecting",
+            ));
         }
         Ok(())
     }
@@ -269,8 +280,11 @@ impl Twitch {
     }
 
     pub(super) async fn delete_reward(&self, api: &Api, rid: &str) -> Result<()> {
-        const WAIT: &str = "Сначала дождитесь выполнения или возврата всех заказов по этой награде";
-        ensure!(!self.has_pending(rid), WAIT);
+        let wait = crate::i18n::text(
+            "Сначала дождитесь выполнения или возврата всех заказов по этой награде",
+            "Wait until all requests for this reward have been fulfilled or refunded",
+        );
+        ensure!(!self.has_pending(rid), wait);
         let query = [("broadcaster_id", api.bid.as_str()), ("id", rid)];
         // Deleting a reward auto-fulfills outstanding purchases. Prevent new
         // ones between the last Helix check and DELETE.
@@ -287,7 +301,7 @@ impl Twitch {
             }
             ensure!(
                 api.unfulfilled(rid).await?.is_empty() && !self.has_pending(rid),
-                WAIT
+                wait
             );
             api.request(Method::DELETE, REWARDS, &query, Value::Null)
                 .await?;
@@ -306,8 +320,9 @@ impl Twitch {
                     .request(Method::PATCH, REWARDS, &query, json!({"is_enabled":true}))
                     .await
             {
-                self.notice(format!(
-                    "Не удалось подтвердить включение награды. Проверьте её в Twitch: {e}"
+                self.notice(crate::tr!(
+                    "Не удалось подтвердить включение награды. Проверьте её в Twitch: {e}",
+                    "Could not confirm that the reward is enabled. Check it on Twitch: {e}"
                 ));
                 if let Some(row) = self
                     .state

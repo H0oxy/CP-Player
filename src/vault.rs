@@ -56,9 +56,10 @@ mod backend {
             };
             let parsed = serde_json::from_slice(data);
             CredFree(cred.cast());
-            Ok(Some(parsed.context(
+            Ok(Some(parsed.context(crate::i18n::text(
                 "Повреждена запись в диспетчере учётных данных Windows",
-            )?))
+                "Corrupted entry in Windows Credential Manager",
+            ))?))
         }
     }
 
@@ -67,7 +68,10 @@ mod backend {
         let mut blob = serde_json::to_vec(token)?;
         anyhow::ensure!(
             blob.len() <= CRED_MAX_CREDENTIAL_BLOB_SIZE as usize,
-            "Слишком большая запись для диспетчера учётных данных"
+            crate::i18n::text(
+                "Слишком большая запись для диспетчера учётных данных",
+                "Entry too large for Windows Credential Manager"
+            )
         );
         let cred = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,
@@ -101,7 +105,10 @@ mod backend {
         Ok(None)
     }
     pub(crate) fn write(_: &Path, _: &Value) -> Result<()> {
-        anyhow::bail!("Нужен диспетчер учётных данных Windows")
+        anyhow::bail!(crate::i18n::text(
+            "Нужен диспетчер учётных данных Windows",
+            "Windows Credential Manager is required"
+        ))
     }
     pub(crate) fn delete(_: &Path) -> Result<()> {
         Ok(())

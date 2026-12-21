@@ -16,7 +16,10 @@ pub(super) struct PointsUnavailable;
 
 impl std::fmt::Display for PointsUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("На этом канале недоступны баллы Twitch")
+        f.write_str(crate::i18n::text(
+            "На этом канале недоступны баллы Twitch",
+            "Twitch Channel Points are unavailable on this channel",
+        ))
     }
 }
 
@@ -100,7 +103,10 @@ impl Api {
         let access = data["access_token"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .context("Нет токена Twitch")?;
+            .context(crate::i18n::text(
+                "Нет токена Twitch",
+                "Missing Twitch token",
+            ))?;
         token.data = json!({
             "access_token": access,
             "refresh_token": data["refresh_token"].as_str().or_else(|| token.data["refresh_token"].as_str()).unwrap_or(""),
@@ -125,18 +131,23 @@ impl Api {
             .header("Authorization", format!("OAuth {access}"))
             .send()
             .await
-            .context("Нет связи с id.twitch.tv")?;
+            .context(crate::i18n::text(
+                "Нет связи с id.twitch.tv",
+                "Cannot reach id.twitch.tv",
+            ))?;
         if res.status() == StatusCode::UNAUTHORIZED {
             return Ok(None);
         }
         let d: Value = res.error_for_status()?.json().await?;
         // Malformed successful responses do not prove that access was revoked.
-        let client = d["client_id"]
-            .as_str()
-            .context("Twitch не подтвердил Client ID")?;
-        let scopes = d["scopes"]
-            .as_array()
-            .context("Twitch не подтвердил права приложения")?;
+        let client = d["client_id"].as_str().context(crate::i18n::text(
+            "Twitch не подтвердил Client ID",
+            "Twitch did not confirm the Client ID",
+        ))?;
+        let scopes = d["scopes"].as_array().context(crate::i18n::text(
+            "Twitch не подтвердил права приложения",
+            "Twitch did not confirm the app permissions",
+        ))?;
         if client != self.client_id || !SCOPES.iter().all(|scope| scopes.iter().any(|v| v == scope))
         {
             return Ok(None);
@@ -145,7 +156,10 @@ impl Api {
         let login = d["login"].as_str().unwrap_or("");
         ensure!(
             !bid.is_empty() && !login.is_empty(),
-            "Twitch не подтвердил данные канала"
+            crate::i18n::text(
+                "Twitch не подтвердил данные канала",
+                "Twitch did not confirm the channel details"
+            )
         );
         Ok(Some((bid.into(), login.into())))
     }
@@ -227,7 +241,10 @@ impl Api {
     ) -> Result<bool> {
         ensure!(
             !self.client_id.is_empty(),
-            "Укажите Client ID приложения Twitch"
+            crate::i18n::text(
+                "Укажите Client ID приложения Twitch",
+                "Enter your Twitch app Client ID"
+            )
         );
         if self.flush().await.is_err() {
             self.retry_save.notify_one();
@@ -254,13 +271,15 @@ impl Api {
         ensure!(
             status.is_success(),
             "{}",
-            d["message"]
-                .as_str()
-                .unwrap_or("Не удалось начать авторизацию")
+            d["message"].as_str().unwrap_or(crate::i18n::text(
+                "Не удалось начать авторизацию",
+                "Could not start sign-in"
+            ))
         );
-        let device = d["device_code"]
-            .as_str()
-            .context("Нет кода устройства Twitch")?;
+        let device = d["device_code"].as_str().context(crate::i18n::text(
+            "Нет кода устройства Twitch",
+            "Missing Twitch device code",
+        ))?;
         let uri = d["verification_uri"]
             .as_str()
             .filter(|s| {
@@ -268,7 +287,10 @@ impl Api {
             })
             .unwrap_or("https://www.twitch.tv/activate");
         code(
-            d["user_code"].as_str().context("Нет кода входа Twitch")?,
+            d["user_code"].as_str().context(crate::i18n::text(
+                "Нет кода входа Twitch",
+                "Missing Twitch sign-in code",
+            ))?,
             uri,
         );
         let mut interval = d["interval"].as_u64().unwrap_or(5).clamp(1, 60);
@@ -291,16 +313,25 @@ impl Api {
             let data: Value = res.json().await?;
             if status.is_success() {
                 self.store(&mut *self.token.lock().await, data)?;
-                ensure!(self.validate().await?, "Токен не прошёл проверку");
+                ensure!(
+                    self.validate().await?,
+                    crate::i18n::text("Токен не прошёл проверку", "Token validation failed")
+                );
                 return Ok(true);
             }
-            match data["message"].as_str().unwrap_or("Авторизация отклонена") {
+            match data["message"].as_str().unwrap_or(crate::i18n::text(
+                "Авторизация отклонена",
+                "Authorization denied",
+            )) {
                 "authorization_pending" => {}
                 "slow_down" => interval += 5,
                 message => bail!("{message}"),
             }
         }
-        bail!("Время ожидания кода истекло")
+        bail!(crate::i18n::text(
+            "Время ожидания кода истекло",
+            "The sign-in code expired"
+        ))
     }
 
     pub async fn request(
@@ -315,7 +346,10 @@ impl Api {
         loop {
             let token = self.token.lock().await.data["access_token"]
                 .as_str()
-                .context("Требуется вход в Twitch")?
+                .context(crate::i18n::text(
+                    "Требуется вход в Twitch",
+                    "Sign in to Twitch",
+                ))?
                 .to_owned();
             let mut req = self
                 .http
@@ -326,19 +360,25 @@ impl Api {
             if !body.is_null() {
                 req = req.json(&body);
             }
-            let res = req.send().await.context("Нет связи с api.twitch.tv")?;
+            let res = req.send().await.context(crate::i18n::text(
+                "Нет связи с api.twitch.tv",
+                "Cannot reach api.twitch.tv",
+            ))?;
             let status = res.status();
             match status {
                 StatusCode::UNAUTHORIZED => {
                     ensure!(
                         !refreshed && self.refresh(Some(&token)).await?,
-                        "Требуется повторная авторизация"
+                        crate::i18n::text("Требуется повторная авторизация", "Sign in again")
                     );
                     refreshed = true;
                 }
                 StatusCode::TOO_MANY_REQUESTS => {
                     limited += 1;
-                    ensure!(limited < 3, "Превышен лимит запросов");
+                    ensure!(
+                        limited < 3,
+                        crate::i18n::text("Превышен лимит запросов", "Too many requests")
+                    );
                     sleep(Duration::from_millis(limited * 1500)).await;
                 }
                 StatusCode::NO_CONTENT => return Ok(Value::Null),
@@ -351,12 +391,17 @@ impl Api {
                     return Ok(json!({"data":[]}));
                 }
                 StatusCode::FORBIDDEN if path == REWARDS && method == Method::POST => {
-                    bail!("Twitch не дал создать награду: нужен статус компаньона или партнёра")
+                    bail!(crate::i18n::text(
+                        "Twitch не дал создать награду: нужен статус компаньона или партнёра",
+                        "Twitch requires Affiliate or Partner status to create a reward"
+                    ))
                 }
                 _ if status.is_success() => return Ok(res.json().await?),
                 _ => {
                     let data = res.json::<Value>().await.unwrap_or_default();
-                    let message = data["message"].as_str().unwrap_or("Ошибка Twitch");
+                    let message = data["message"]
+                        .as_str()
+                        .unwrap_or(crate::i18n::text("Ошибка Twitch", "Twitch error"));
                     if status == StatusCode::FORBIDDEN
                         && message
                             .to_ascii_lowercase()
@@ -381,12 +426,16 @@ impl Api {
                 Value::Null,
             )
             .await?;
-        let rows = data["data"]
-            .as_array()
-            .context("Нет списка наград Twitch")?;
+        let rows = data["data"].as_array().context(crate::i18n::text(
+            "Нет списка наград Twitch",
+            "Missing Twitch rewards list",
+        ))?;
         ensure!(
             rows.iter().all(|r| r["id"].is_string()),
-            "Некорректный список наград Twitch"
+            crate::i18n::text(
+                "Некорректный список наград Twitch",
+                "Invalid Twitch rewards list"
+            )
         );
         Ok(rows.iter().find(|r| r["id"] == rid).cloned())
     }
@@ -407,9 +456,10 @@ impl Api {
             let data = self
                 .request(Method::GET, REDEMPTIONS, &query, Value::Null)
                 .await?;
-            let rows = data["data"]
-                .as_array()
-                .context("Нет списка заказов Twitch")?;
+            let rows = data["data"].as_array().context(crate::i18n::text(
+                "Нет списка заказов Twitch",
+                "Missing Twitch redemption list",
+            ))?;
             orders.extend_from_slice(rows);
             let next = data["pagination"]["cursor"].as_str().unwrap_or("");
             if next.is_empty() || next == cursor || rows.is_empty() {
@@ -427,7 +477,10 @@ impl Api {
     ) -> Result<Vec<Value>> {
         ensure!(
             (1..=50).contains(&ids.len()),
-            "Некорректный размер пакета заказов"
+            crate::i18n::text(
+                "Некорректный размер пакета заказов",
+                "Invalid redemption batch size"
+            )
         );
         let mut query = vec![("broadcaster_id", self.bid.as_str()), ("reward_id", rid)];
         query.extend(ids.iter().map(|id| ("id", id.as_str())));
@@ -439,10 +492,11 @@ impl Api {
             None => (Method::GET, Value::Null),
         };
         let mut data = self.request(method, REDEMPTIONS, &query, body).await?;
-        Ok(std::mem::take(
-            data["data"]
-                .as_array_mut()
-                .context("Нет ответа Twitch по заказам")?,
-        ))
+        Ok(std::mem::take(data["data"].as_array_mut().context(
+            crate::i18n::text(
+                "Нет ответа Twitch по заказам",
+                "Twitch did not return redemption data",
+            ),
+        )?))
     }
 }

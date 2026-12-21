@@ -127,7 +127,7 @@ pub fn music_sites(sites: &[Value]) -> Value {
 pub fn try_settings(dir: &Path) -> Result<Value> {
     let path = dir.join("player.json");
     let mut s = json!({
-        "port": 8735, "client_id": "", "music_min_views": 0, "music_min_likes": 0,
+        "port": 8735, "language": "auto", "client_id": "", "music_min_views": 0, "music_min_likes": 0,
         "music_max_minutes": 10, "music_proxy": "",
         "music_sites": MUSIC_SITES, "donation_rules": crate::donations::Rules::default(),
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
@@ -141,7 +141,10 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
     match fs::read(&path) {
         Ok(bytes) => {
             let saved = serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes).context(
-                "Повреждён player.json. Проверьте файл настроек и запустите плеер снова",
+                crate::i18n::text(
+                    "Повреждён player.json. Проверьте файл настроек и запустите плеер снова",
+                    "Invalid player.json. Check your settings file and restart Luma.",
+                ),
             )?;
             for (key, mut value) in saved {
                 let valid = match key.as_str() {
@@ -156,6 +159,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
                     "music_max_minutes" => value.as_u64().is_some_and(|n| n <= 600),
                     "widget_expand" => value.as_u64().is_some_and(|n| n <= 60),
                     "prefetch_count" => value.as_u64().is_some_and(|n| (3..=5).contains(&n)),
+                    "language" => crate::i18n::valid(&value),
                     "widget_mode" => widget_mode(&value),
                     "widget_theme" if value == "vinyl" => {
                         value = json!("panorama");
@@ -194,11 +198,15 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            write_json(&path, &s).context("Не удалось создать файл настроек player.json")?;
+            write_json(&path, &s).context(crate::i18n::text(
+                "Не удалось создать файл настроек player.json",
+                "Could not create the settings file player.json",
+            ))?;
         }
-        Err(err) => return Err(err).context(
+        Err(err) => return Err(err).context(crate::i18n::text(
             "Не удалось прочитать player.json. Проверьте доступ к файлу и запустите плеер снова",
-        ),
+            "Could not read player.json. Check file permissions and restart Luma.",
+        )),
     }
     s["client_id"] = json!(normalize_client_id(
         s["client_id"].as_str().unwrap_or_default()
@@ -367,7 +375,9 @@ impl Blacklist {
                 .as_str()
                 .is_some_and(|url| self.urls.contains(&url_key(url)))
         {
-            return Some("трек в чёрном списке".into());
+            return Some(
+                crate::i18n::text("трек в чёрном списке", "Track is on the blocklist").into(),
+            );
         }
         let title = t["title"].as_str().unwrap_or_default();
         let artist = t["artist"].as_str().unwrap_or_default();
@@ -375,10 +385,13 @@ impl Blacklist {
             return None;
         }
         let text = norm(&format!("{title} {artist}"));
-        self.words
-            .iter()
-            .find_map(|rx| rx.find(&text))
-            .map(|m| format!("«{}» в чёрном списке", m.as_str()))
+        self.words.iter().find_map(|rx| rx.find(&text)).map(|m| {
+            crate::tr!(
+                "«{}» в чёрном списке",
+                "“{}” is on the blocklist",
+                m.as_str()
+            )
+        })
     }
 }
 
@@ -464,8 +477,9 @@ impl Library {
             Err(err) => {
                 crate::log(format!("playlists.json: {err}"));
                 Self {
-                    save_error: Some(format!(
-                        "Не удалось прочитать playlists.json. Запись отключена для защиты данных. Проверьте доступ и перезапустите плеер. {err}"
+                    save_error: Some(crate::tr!(
+                        "Не удалось прочитать playlists.json. Запись отключена для защиты данных. Проверьте доступ и перезапустите плеер. {err}",
+                        "Could not read playlists.json. Saving is disabled to protect your data. Check file permissions and restart Luma. {err}"
                     )),
                     ..Self::default()
                 }
@@ -480,7 +494,7 @@ impl Library {
             .unwrap_or(0)
             + 1;
         if lib.lists.is_empty() {
-            lib.create("Фон", true, "");
+            lib.create(crate::i18n::text("Фон", "Background"), true, "");
         } else if lib.get(&lib.active).is_none() {
             lib.active.clone_from(&lib.lists[0].id);
         }
@@ -503,7 +517,8 @@ impl Library {
         self.position_dirty = false;
         self.save_error = result.err().map(|err| {
             crate::log(format!("playlists.json: {err}"));
-            format!("Изменения плейлистов остались в памяти. Проверьте доступ к playlists.json и повторите сохранение до выхода. {err}")
+            crate::tr!("Изменения плейлистов остались в памяти. Проверьте доступ к playlists.json и повторите сохранение до выхода. {err}",
+                "Playlist changes are in memory only. Check access to playlists.json and retry saving before you exit. {err}")
         });
     }
 
@@ -575,7 +590,7 @@ impl Library {
         self.lists.push(Playlist {
             id: id.clone(),
             name: if name.is_empty() {
-                "Плейлист".into()
+                crate::i18n::text("Плейлист", "Playlist").into()
             } else {
                 name.chars().take(60).collect()
             },
@@ -969,6 +984,31 @@ mod tests {
         assert_eq!(saved(), 2);
         lib.flush_on_exit();
         assert_eq!(saved(), 3);
+    }
+
+    #[test]
+    fn switching_languages_preserves_the_saved_donation_command() {
+        let dir = tempdir().unwrap();
+        crate::i18n::activate(&json!({"language":"en"}));
+        let first = settings(dir.path());
+        assert_eq!(first["donation_rules"]["command"], "!song");
+        crate::i18n::activate(&json!({"language":"ru"}));
+        assert_eq!(settings(dir.path())["donation_rules"]["command"], "!song");
+    }
+
+    #[test]
+    fn old_or_invalid_language_defaults_to_auto_without_overwriting_other_settings() {
+        let dir = tempdir().unwrap();
+        for entry in [
+            json!({"port":9182}),
+            json!({"port":9182,"language":"xx"}),
+            json!({"port":9182,"language":5}),
+        ] {
+            write_json(&dir.path().join("player.json"), &entry).unwrap();
+            let loaded = settings(dir.path());
+            assert_eq!(loaded["port"], 9182);
+            assert_eq!(loaded["language"], "auto");
+        }
     }
 
     #[test]

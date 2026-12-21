@@ -20,12 +20,14 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
-const SERVICES: [(&str, &str); 4] = [
-    ("donationalerts", "DonationAlerts"),
-    ("donatex", "DonateX"),
-    ("donatty", "Donatty"),
-    ("local", "Бот"),
-];
+fn services() -> [(&'static str, &'static str); 4] {
+    [
+        ("donationalerts", "DonationAlerts"),
+        ("donatex", "DonateX"),
+        ("donatty", "Donatty"),
+        ("local", crate::i18n::text("Бот", "Bot")),
+    ]
+}
 
 struct Link {
     path: PathBuf,
@@ -65,7 +67,8 @@ impl Sink {
         if let Some(payment) = Payment::read(self.provider, data)
             && let Err(err) = self.hub.submit(self.provider, payment)
         {
-            *self.hub.last.lock() = format!("Донат не принят · {err}");
+            *self.hub.last.lock() =
+                crate::tr!("Донат не принят · {err}", "Donation rejected · {err}");
         }
     }
 }
@@ -75,7 +78,7 @@ impl Hub {
         let dir = inner.lock().dir.clone();
         let enabled = inner.lock().s["donation_rules"]["enabled"] == true;
         let mut dx = donatex::Session::default();
-        let links = SERVICES
+        let links = services()
             .into_iter()
             .map(|(provider, _)| {
                 let path = dir.join(format!("donations-{provider}"));
@@ -128,7 +131,7 @@ impl Hub {
     }
 
     pub fn start(self: &Arc<Self>) {
-        for (provider, _) in SERVICES {
+        for (provider, _) in services() {
             if provider != "local" {
                 tokio::spawn(self.clone().follow(provider));
             }
@@ -137,16 +140,23 @@ impl Hub {
         let hub = self.clone();
         tokio::spawn(async move {
             while let Some(r) = rx.recv().await {
-                let name = SERVICES.iter().find(|(k, _)| *k == r.provider).unwrap().1;
+                let name = services().iter().find(|(k, _)| *k == r.provider).unwrap().1;
                 let test = r.payment.donatex_test;
-                let name = if test { "Тест DonateX" } else { name };
+                let name = if test {
+                    crate::i18n::text("Тест DonateX", "DonateX test")
+                } else {
+                    name
+                };
                 let label = format!("{name} · {} {}", r.payment.amount, r.payment.currency);
                 let result =
                     engine::donation(hub.inner.clone(), r.query, r.payment.user, label, test).await;
                 *hub.last.lock() = match result {
-                    Ok(()) => format!("{name} · Трек в очереди"),
+                    Ok(()) => crate::tr!("{name} · Трек в очереди", "{name} · Track queued"),
                     Err(e) => {
-                        let reason = format!("{name} · Заказ не принят. {e}");
+                        let reason = crate::tr!(
+                            "{name} · Заказ не принят. {e}",
+                            "{name} · Request rejected. {e}"
+                        );
                         hub.inner.lock().notice(reason.clone());
                         reason
                     }
@@ -228,16 +238,25 @@ impl Hub {
     pub fn configure(&self, d: &Value) -> Result<Value> {
         let action = d["action"].as_str().unwrap_or_default();
         let provider = d["provider"].as_str().unwrap_or_default();
-        let link = self.links.get(provider).context("Неизвестный сервис")?;
+        let link = self
+            .links
+            .get(provider)
+            .context(crate::i18n::text("Неизвестный сервис", "Unknown service"))?;
         if action == "oauth" && provider == "donatex" {
             return self.authorize_donatex(d["client_id"].as_str().unwrap_or_default());
         }
         if action == "oauth" {
-            ensure!(provider == "donationalerts");
+            ensure!(
+                provider == "donationalerts",
+                crate::i18n::text(
+                    "Сервис не поддерживает вход через браузер",
+                    "This service does not support browser sign-in"
+                )
+            );
             let id = d["client_id"].as_str().unwrap_or_default().trim();
             ensure!(
                 !id.is_empty() && id.len() <= 32 && id.bytes().all(|c| c.is_ascii_digit()),
-                "Укажите числовой Client ID"
+                crate::i18n::text("Укажите числовой Client ID", "Enter a numeric Client ID")
             );
             let nonce = format!("{:032x}", rand::random::<u128>());
             let mut url = url::Url::parse("https://www.donationalerts.com/oauth/authorize")?;
@@ -259,7 +278,10 @@ impl Hub {
                         .as_ref()
                         .is_some_and(|(key, start)| start.elapsed() < Duration::from_secs(600)
                             && d["state"] == *key),
-                "Начните вход заново из плеера"
+                crate::i18n::text(
+                    "Начните вход заново из плеера",
+                    "Restart sign-in from the player"
+                )
             );
             *auth = None;
         } else if provider == "donationalerts" {
@@ -267,27 +289,38 @@ impl Hub {
         }
         let dx = (provider == "donatex").then(|| self.dx.lock());
         if action == "disconnect" {
-            credentials::delete(&link.path).context("Не удалось удалить ключ из Windows")?;
+            credentials::delete(&link.path).context(crate::i18n::text(
+                "Не удалось удалить ключ из Windows",
+                "Could not delete the key from Windows",
+            ))?;
             link.key.send_replace(None);
             *link.status.lock() = "off";
         } else {
             ensure!(
                 matches!(action, "connect" | "callback"),
-                "Неизвестное действие"
+                crate::i18n::text("Неизвестное действие", "Unknown action")
             );
             let token = d["token"].as_str().unwrap_or_default().trim();
             ensure!(
                 (8..=2400).contains(&token.len())
                     && token.bytes().all(|b| b.is_ascii_graphic())
                     && !token.contains("://"),
-                "Укажите ключ без пробелов и адреса сайта"
+                crate::i18n::text(
+                    "Укажите ключ без пробелов и адреса сайта",
+                    "Enter the key without spaces or a website address"
+                )
             );
             ensure!(
                 provider != "local" || token.len() >= 32,
-                "Для бота нужен ключ от 32 символов"
+                crate::i18n::text(
+                    "Для бота нужен ключ от 32 символов",
+                    "The bot key must be at least 32 characters long"
+                )
             );
-            credentials::write(&link.path, &json!(token))
-                .context("Не удалось сохранить ключ в Windows")?;
+            credentials::write(&link.path, &json!(token)).context(crate::i18n::text(
+                "Не удалось сохранить ключ в Windows",
+                "Could not save the key in Windows",
+            ))?;
             *link.status.lock() = "waiting";
             link.key.send_replace(Some(token.to_owned()));
         }
@@ -303,16 +336,22 @@ impl Hub {
             token
                 .as_ref()
                 .is_some_and(|key| auth.strip_prefix("Bearer ") == Some(key.as_str())),
-            "Неверный ключ бота"
+            crate::i18n::text("Неверный ключ бота", "Invalid bot key")
         );
-        let event = Payment::read("local", d).context("Проверьте поля доната")?;
+        let event = Payment::read("local", d).context(crate::i18n::text(
+            "Проверьте поля доната",
+            "Check the donation details",
+        ))?;
         self.submit("local", event)
     }
 
     pub fn preview(&self, d: &Value) -> Result<Value> {
         let e = self.inner.lock();
         let rules = Rules::parse(&d["rules"])?;
-        let payment = Payment::read("local", &d["sample"]).context("Проверьте пример")?;
+        let payment = Payment::read("local", &d["sample"]).context(crate::i18n::text(
+            "Проверьте пример",
+            "Check the sample donation",
+        ))?;
         let query = rules.select(&payment, &e.s)?;
         Ok(json!({"query":query}))
     }
@@ -321,16 +360,25 @@ impl Hub {
         let query = {
             let e = self.inner.lock();
             let rules = Rules::parse(&e.s["donation_rules"])?;
-            ensure!(rules.enabled, "Заказы за донаты отключены");
+            ensure!(
+                rules.enabled,
+                crate::i18n::text(
+                    "Заказы за донаты отключены",
+                    "Donation requests are disabled"
+                )
+            );
             if payment.donatex_test && !rules.donatex_tests {
-                *self.last.lock() =
-                    "Тест DonateX пропущен. Приём тестовых донатов выключен.".into();
+                *self.last.lock() = crate::i18n::text(
+                    "Тест DonateX пропущен. Приём тестовых донатов выключен.",
+                    "Skipped the DonateX test. Test donations are disabled.",
+                )
+                .into();
                 return Ok(json!({"accepted":false}));
             }
             match rules.select(&payment, &e.s) {
                 Ok(query) => query,
                 Err(err) => {
-                    *self.last.lock() = format!("Без заказа · {err}");
+                    *self.last.lock() = crate::tr!("Без заказа · {err}", "No request · {err}");
                     return Ok(json!({"accepted":false,"reason":err.to_string()}));
                 }
             }
@@ -343,24 +391,28 @@ impl Hub {
         };
         let id = format!("{namespace}/{}", payment.id);
         let mut receipts = self.receipts.lock();
-        let seen = receipts
-            .as_mut()
-            .context("Не удалось прочитать историю донатов")?;
+        let seen = receipts.as_mut().context(crate::i18n::text(
+            "Не удалось прочитать историю донатов",
+            "Could not read the donation history",
+        ))?;
         if seen.contains(&id) {
             return Ok(json!({"accepted":false,"duplicate":true}));
         }
-        let permit = self
-            .tx
-            .try_reserve()
-            .context("Очередь проверок заполнена")?;
+        let permit = self.tx.try_reserve().context(crate::i18n::text(
+            "Очередь проверок заполнена",
+            "The verification queue is full",
+        ))?;
         let mut next = seen.clone();
         next.push_back(id);
         while next.len() > 4096 {
             next.pop_front();
         }
-        store::write_json(&self.path, &json!(next)).context("Не удалось сохранить номер доната")?;
+        store::write_json(&self.path, &json!(next)).context(crate::i18n::text(
+            "Не удалось сохранить номер доната",
+            "Could not save the donation ID",
+        ))?;
         *seen = next;
-        *self.last.lock() = "Проверяю трек…".into();
+        *self.last.lock() = crate::i18n::text("Проверяю трек…", "Checking the track…").into();
         permit.send(Request {
             provider,
             payment,

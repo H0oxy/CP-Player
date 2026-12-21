@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CP Плеер</title>
+<title>Luma</title>
 <link rel="icon" type="image/png" sizes="96x96" href="icon.png">
-<!-- Панель CP Плеера: док OBS («Док-панели» → «Пользовательские док-панели браузера») или обычный браузер.
+<!-- Панель Luma: док OBS («Док-панели» → «Пользовательские док-панели браузера») или обычный браузер.
      Текст от зрителей и площадок выводится только как текст (textContent), не HTML. -->
 <style>
 *{box-sizing:border-box}
@@ -529,6 +529,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .pref-save svg{width:16px;height:16px;color:var(--mute)}
 .pref-save:has(.error) svg{display:none}
 #s-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px;align-items:start}
+.pref-language{grid-column:1 / -1}
 .pref-stack{display:grid;gap:26px;min-width:0}
 .pref-stack section{min-width:0;scroll-margin-top:16px}
 .pref-head button.tint{min-height:32px;flex-shrink:0}
@@ -647,7 +648,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></symbol>
 </defs></svg>
 <aside>
-  <button class="brand" data-goto="now" aria-label="CP Плеер"><img class="logo" src="icon.png" alt=""><span>CP Плеер</span></button><nav class="sideNav" aria-label="Разделы">
+  <button class="brand" data-goto="now" aria-label="Luma"><img class="logo" src="icon.png" alt=""><span>Luma</span></button><nav class="sideNav" aria-label="Разделы">
   <button class="tab on" data-tab="now" title="Сейчас" aria-label="Сейчас"><svg class="i" aria-hidden="true"><use href="#i-wave"/></svg><span>Сейчас</span></button>
   <button class="tab" data-tab="lists" title="Плейлисты" aria-label="Плейлисты"><svg class="i" aria-hidden="true"><use href="#i-lists"/></svg><span>Плейлисты</span></button>
   <button class="tab" data-tab="hist" title="История" aria-label="История"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span>История</span></button>
@@ -661,7 +662,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <span class="avatar"><svg class="i" aria-hidden="true"><use href="#i-twitch"/></svg><i></i></span><span class="col"><strong id="user-name">Twitch</strong><small id="dj">Подключение…</small></span></button></footer>
 </aside>
 <main id="content">
-  <div class="mobileHead"><button class="brand" data-goto="now" aria-label="CP Плеер"><img class="logo" src="icon.png" alt=""><span>CP Плеер</span></button><button class="online" id="mobile-tw" data-goto="tw"><svg class="i" aria-hidden="true"><use href="#i-twitch"/></svg>Twitch<i class="dot"></i></button></div>
+  <div class="mobileHead"><button class="brand" data-goto="now" aria-label="Luma"><img class="logo" src="icon.png" alt=""><span>Luma</span></button><button class="online" id="mobile-tw" data-goto="tw"><svg class="i" aria-hidden="true"><use href="#i-twitch"/></svg>Twitch<i class="dot"></i></button></div>
   <div class="warnings">
   <div id="library-warning" class="note hidden" role="alert">
     <span id="library-error"></span>
@@ -862,7 +863,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <div class="pref-box">
       <div class="field"><input id="sample-value" class="inp" aria-label="Сумма" inputmode="decimal" placeholder="Сумма"><select id="sample-code" aria-label="Валюта"></select></div>
       <div><label class="lbl" for="sample-text">Сообщение зрителя</label>
-        <textarea id="sample-text" rows="2" maxlength="500" placeholder="!трек Кино — Звезда по имени Солнце"></textarea></div>
+        <textarea id="sample-text" rows="2" maxlength="500"></textarea></div>
     </div>
     <button class="pbtn" id="try-paid">Проверить правила</button>
     <p id="sample-result" role="status"></p>
@@ -952,6 +953,13 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <button class="pbtn" id="s-retry">Повторить</button>
   </div>
   <fieldset id="s-fields" disabled>
+    <div class="pref-box pref-language">
+      <label class="pref-pick">Язык<select id="s-language">
+        <option value="auto">Как в системе</option>
+        <option value="ru" lang="ru">Русский</option>
+        <option value="en" lang="en">English</option>
+      </select></label>
+    </div>
     <div class="pref-stack">
       <section>
         <h2 class="pref-head" style="--badge:#da435d"><svg aria-hidden="true"><use href="#i-phones"/></svg>Звук<span class="bridge-ok hidden" id="audio-ready" role="status"><svg aria-hidden="true"><use href="#i-check"/></svg>Подключён</span></h2>
@@ -1015,7 +1023,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
           </div>
           </details>
           <button type="button" class="pref-open hidden" id="bridge-remove" aria-haspopup="dialog">
-            <svg aria-hidden="true"><use href="#i-trash"/></svg><span id="bridge-remove-text">Удалить CP Player Bridge</span>
+            <svg aria-hidden="true"><use href="#i-trash"/></svg><span id="bridge-remove-text">Удалить Luma Bridge</span>
           </button>
           <p class="pref-hint hidden" id="bridge-wait" role="status">Полностью закройте OBS и оставьте плеер открытым. Если выйти из плеера раньше, удаление отменится.</p>
           </div>
@@ -1093,9 +1101,11 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   </div>
 </dialog>
 <script src="/widget-themes.js"></script>
+<script src="/panel-i18n.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
+const tr = PanelI18n.text;
 const NS = "http://www.w3.org/2000/svg";
 const fmt = s => (s = Math.max(0, Math.floor(s || 0)), `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
 
@@ -1130,9 +1140,9 @@ async function post(path, data, keepalive = false) {
   try {
     const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-CP-Player": "1"},
                                  body: JSON.stringify(data), keepalive});
-    if (!r.ok) return {ok: false, error: "Ошибка запроса (" + r.status + ")"};
+    if (!r.ok) return {ok: false, error: tr("Ошибка запроса ({0})", r.status)};
     return await r.json();
-  } catch { return {ok: false, error: "Плеер не отвечает"}; }
+  } catch { return {ok: false, error: tr("Плеер не отвечает")}; }
 }
 
 async function cmd(c, extra) {
@@ -1157,7 +1167,14 @@ function text(id, value) {
   const x = $(id);
   if (x.textContent !== value) x.textContent = value;
 }
-function toast(message, undo, delay = 5400, label = "Отменить") {
+// Transient feedback can outlive a language change. Keep the formatter only
+// for the fixed status fields, never for individual songs or search rows.
+const statusLabels = new Map();
+function statusText(el, format) {
+  statusLabels.set(el,format);
+  el.textContent = format();
+}
+function toast(message, undo, delay = 5400, label = tr("Отменить")) {
   const t = h("div", {class: "toast flex", text: message});
   if (undo) t.append(h("button", {class:"tint", text:label, onclick: () => { t.remove(); undo(); }}));
   $("toasts").append(t);
@@ -1178,7 +1195,7 @@ function choice(symbol, label, action, danger=false) {
   }}, icon(symbol, symbol === "play"), label);
 }
 function confirmAction(title, label, action) {
-  openMenu(title, [choice("check", label, action, true), choice("x", "Отмена", () => {})]);
+  openMenu(title, [choice("check", label, action, true), choice("x", tr("Отмена"), () => {})]);
 }
 $("dismiss").onclick = () => menu.close();
 const sheet = $("pref-sheet");
@@ -1195,12 +1212,15 @@ sheet.addEventListener("close", () => {
   flushEdits();
   document.body.append($("toasts"));
 });
+function labelSheet(name) {
+  text("sheet-title",name === "paid" ? tr("Заказы за донаты") : name === "tw" ? tr("Награды Twitch") : tr("Стоп-лист"));
+}
 function openSheet(name) {
   flushEdits();
   clearBan();
   const twitch = name === "tw", paid = name === "paid";
   sheet.dataset.view = name;
-  text("sheet-title", paid ? "Заказы за донаты" : twitch ? "Награды Twitch" : "Стоп-лист");
+  labelSheet(name);
   $("paid").classList.toggle("hidden", !paid);
   $("t-tw").classList.toggle("hidden", !twitch);
   $("t-ban").classList.toggle("hidden", twitch || paid);
@@ -1303,7 +1323,7 @@ function islandSample(host) {
   return {
     render(n,src) {
       if (lastArt!==src) img.src=lastArt=src;
-      title.textContent=n.title || "Без названия"; artist.textContent=n.artist || n.playlist || "";
+      title.textContent=n.title || tr("Без названия"); artist.textContent=n.artist || n.playlist || "";
       elapsed.textContent=fmt(n.elapsed || 0);
       left.textContent="−"+fmt((n.duration || 0)-(n.elapsed || 0));
       clock.style.setProperty("--done",(n.duration ? 100*n.elapsed/n.duration : 0)+"%");
@@ -1324,14 +1344,21 @@ function themeSample(host,name) {
     sound:view.sound
   };
 }
+function labelTile({name,button,caption,option}) {
+  const label = tr(option.textContent);
+  button.setAttribute("aria-label",label);
+  caption.replaceChildren(label,icon("check"));
+  if (name==="mist") button.title=tr("Полупрозрачная капсула с мягким свечением. Работает без Bridge.");
+}
 function makeGallery() {
   for (const option of $("s-widget-theme").options) {
-    const name=option.value, label=option.textContent;
+    const name=option.value;
     const host=h("span"), art=h("span",{class:"design-art"},host);
-    const face=h("span",{class:"design-face","aria-hidden":"true"},art,h("span",{class:"design-label",text:label},icon("check")));
-    const button=h("button",{type:"button",class:"design","aria-label":label,"data-design":name},face);
-    const tile={name,button,...(islandDesign(name) ? islandSample(host) : themeSample(host,name))};
-    if (name==="mist") button.title="Полупрозрачная капсула с мягким свечением. Работает без Bridge.";
+    const caption=h("span",{class:"design-label"});
+    const face=h("span",{class:"design-face","aria-hidden":"true"},art,caption);
+    const button=h("button",{type:"button",class:"design","data-design":name},face);
+    const tile={name,button,caption,option,...(islandDesign(name) ? islandSample(host) : themeSample(host,name))};
+    labelTile(tile);
     button.onpointermove = event => tiltTile(tile,event);
     button.onpointerleave = button.onpointercancel = () => { if (inspecting===tile) inspectTile(null); };
     button.onclick = () => chooseDesign(name);
@@ -1340,7 +1367,7 @@ function makeGallery() {
   }
 }
 function drawTile(tile,active) {
-  const track = S?.now || {title:"CP Плеер",artist:"Виджет OBS"};
+  const track = S?.now || {title:"Luma",artist:tr("Виджет OBS")};
   tile.render(track,coverSrc || "/icon.png",active);
   if (!active || !meterVisible) tile.sound(sampleWave);
 }
@@ -1353,7 +1380,7 @@ function refreshGallery() {
     tile.button.setAttribute("aria-pressed",String(tile.name===name));
     if (tile.name==="glass") {
       tile.button.classList.toggle("locked",!S?.bridge?.glass);
-      tile.button.title=S?.bridge?.glass?"Жидкое стекло":S?.bridge?.installed?bridgeInfo():"Требуется CP Player Bridge";
+      tile.button.title=S?.bridge?.glass?tr("Жидкое стекло"):S?.bridge?.installed?bridgeInfo():tr("Требуется Luma Bridge");
     }
     drawTile(tile,tile===inspecting);
   }
@@ -1384,7 +1411,7 @@ function showGallery(button) {
     if (!tiles.length) makeGallery();
   } else trigger.focus({preventScroll:true});
   trigger.setAttribute("aria-expanded",String(open));
-  trigger.title = open ? "Закрыть галерею" : "Выбрать дизайн виджета";
+  trigger.title = open ? tr("Закрыть галерею") : tr("Выбрать дизайн виджета");
   trigger.setAttribute("aria-label",trigger.title);
   trigger.replaceChildren(icon(open ? "x" : "designs"));
   pop(trigger.firstChild);
@@ -1520,7 +1547,7 @@ async function tick() {
   catch {
     if (request === stateRequest) {
       stateApplied = request;
-      connectLabel("Twitch","Плеер выключен",false);
+      connectLabel("Twitch",tr("Плеер выключен"),false);
     }
     return;
   }
@@ -1560,16 +1587,17 @@ function applyState(s) {
     const field=$("s-dev-stream");
     if (!s.stream_device && !edits.has("device_stream") && field.dataset.output===bridgeOutput) {
       field.value=field.dataset.output="";
-      field.title="Один выход";
+      field.title=tr("Один выход");
     }
   }
   S = s;
+  syncLanguage(s);
   if (tab==="set") updateBridge(s);
   // A scene change can bring the source back while the confirmation is still open.
   const add=menu.open && $("menu-items").lastChild;
   if (add?.dataset?.addWidget && !add.disabled && (s.obs_status!=="missing" || !s.bridge?.api)) {
     menu.close();
-    if (s.bridge?.glass) toast("Виджет найден. Можно выбрать «Жидкое стекло».");
+    if (s.bridge?.glass) toast(tr("Виджет найден. Можно выбрать «Жидкое стекло»."));
   }
   if (tab==="set" && settingsInstance===s.instance && s.widget_theme && !edits.has("widget_theme"))
     $("s-widget-theme").value=s.widget_theme;
@@ -1578,22 +1606,22 @@ function applyState(s) {
     obsStatus(s.obs_status);
   }
   renderLibraryWarning(s);
-  const warning = s.history_blocked ? "Не удалось прочитать историю заказов. Восстановление Twitch приостановлено. Проверьте history.json и history.pending.json."
-    : s.history_dirty ? "История заказов не сохранена в history.json. Плеер повторит запись автоматически. Не закрывайте его до сохранения." : "";
+  const warning = s.history_blocked ? tr("Не удалось прочитать историю заказов. Восстановление Twitch приостановлено. Проверьте history.json и history.pending.json.")
+    : s.history_dirty ? tr("История заказов не сохранена в history.json. Плеер повторит запись автоматически. Не закрывайте его до сохранения.") : "";
   if ($("history-warning").textContent !== warning) $("history-warning").textContent = warning;
   $("history-warning").classList.toggle("hidden", !warning);
   if (s.twitch) {
     const tw = s.twitch;
-    text("s-twitch",tw.login || "Войти");
-    connectLabel(tw.login || "Twitch", tw.login ? (tw.points_unavailable ? "Без баллов канала" : tw.online ? "Twitch подключён" : "Нет связи")
-      : tw.busy ? "Twitch подключается…" : tw.client_id ? "Войдите в Twitch" : "Нет Client ID", !!tw.online, !!tw.points_unavailable);
+    text("s-twitch",tw.login || tr("Войти"));
+    connectLabel(tw.login || "Twitch", tw.login ? (tw.points_unavailable ? tr("Без баллов канала") : tw.online ? tr("Twitch подключён") : tr("Нет связи"))
+      : tw.busy ? tr("Twitch подключается…") : tw.client_id ? tr("Войдите в Twitch") : tr("Нет Client ID"), !!tw.online, !!tw.points_unavailable);
   }
   if (sheet.open && sheet.dataset.view === "tw" && !pendingReads.has("/api/twitch")) loadTwitch();
   if (tab === "hist" && (s.hist !== histRev || s.rev !== histLibraryRev) && !pendingReads.has("/api/history")) loadHistory();
   renderNow(s);
   renderVol(s);
 
-  if (dragging !== "expand") { $("w-expand").value = s.expand; paintRange($("w-expand"), " с"); }
+  if (dragging !== "expand") { $("w-expand").value = s.expand; paintRange($("w-expand"), tr(" с")); }
   renderQueue(s);
   const maxId = Math.max(0, ...s.notices.map(n => n.id));
   if (lastNotice === null) lastNotice = maxId;  // старые сообщения при открытии панели не показываем
@@ -1614,7 +1642,7 @@ function playbackStatus(s, changed) {
     loadingTimer = null;
   }
   if (pending) {
-    const label = pending.title ? "Включаю «" + pending.title + "»" : "Переключаю…";
+    const label = pending.title ? tr("Включаю «{0}»", pending.title) : tr("Переключаю…");
     text("state",label);
     $("state").title = label;
     text("mini-artist",label);
@@ -1626,16 +1654,16 @@ function playbackStatus(s, changed) {
     if (loadingTimer == null) {
       loadingTimer = setTimeout(() => {
         if (!S?.now?.loading || S.paused || S.now.eid !== n.eid) return;
-        text("state", S.now.cached ? "Запуск из кэша" : "Загрузка…");
+        text("state", S.now.cached ? tr("Запуск из кэша") : tr("Загрузка…"));
         $("np-bar").classList.toggle("loading", !S.now.cached);
       }, 180);
       $("np-bar").classList.remove("loading");
-      if (!lastPlaying) text("state", "Подготовка…");
-      else if ($("state").textContent.startsWith("Включаю")) text("state", "Включаю…");
+      if (!lastPlaying) text("state", tr("Подготовка…"));
+      else if ($("state").textContent.startsWith(tr("Включаю"))) text("state", tr("Включаю…"));
     }
     return;
   }
-  text("state",s.paused ? "На паузе" : n?.reconnecting ? "Нет связи" : n ? "Сейчас играет" : "Нет музыки");
+  text("state",s.paused ? tr("На паузе") : n?.reconnecting ? tr("Нет связи") : n ? tr("Сейчас играет") : tr("Нет музыки"));
   $("np-bar").classList.toggle("loading", !!n?.reconnecting);
 }
 function renderCover(s, changed) {
@@ -1688,7 +1716,7 @@ function renderCover(s, changed) {
   }
 }
 function renderNow(s) {
-  const n = s.now, title = n?.title || (n ? "Без названия" : "Тишина");
+  const n = s.now, title = n?.title || (n ? tr("Без названия") : tr("Тишина"));
   const changed = lastTrack !== n?.eid;
   if (changed) {
     clearBan();
@@ -1698,16 +1726,16 @@ function renderNow(s) {
   text("np-title", title);
   $("np-title").title = title;
   $("np-title").classList.toggle("long",title.length > 18);
-  text("np-artist",n?.reconnecting ? "Восстанавливаю связь…" : n ? n.artist || n.site || " "
-    : s.paused ? "Пауза" : "Добавьте трек");
+  text("np-artist",n?.reconnecting ? tr("Восстанавливаю связь…") : n ? n.artist || n.site || " "
+    : s.paused ? tr("Пауза") : tr("Добавьте трек"));
   text("mini-title",title);
   text("mini-artist",n?.artist || n?.site || "");
-  text("widget-title",n ? title : "CP Плеер");
+  text("widget-title",n ? title : "Luma");
   playbackStatus(s,changed);
   $("mini").classList.toggle("show",tab !== "now" && !!n);
   const fromList = n?.kind === "playlist";
-  const info = n?.kind === "donation" ? "Донат · " + n.user : n?.kind === "test" ? "Тестовый заказ" : n?.kind === "manual" ? "Добавлено вручную" : n?.kind === "replay" ? "Повтор"
-    : fromList ? n.playlist : n?.user ? (n.refundable === false ? "Без возврата · " : "Заказал ") + n.user : "";
+  const info = n?.kind === "donation" ? tr("Донат · ") + n.user : n?.kind === "test" ? tr("Тестовый заказ") : n?.kind === "manual" ? tr("Добавлено вручную") : n?.kind === "replay" ? tr("Повтор")
+    : fromList ? n.playlist : n?.user ? (n.refundable === false ? tr("Без возврата · ") : tr("Заказал ")) + n.user : "";
   for (const id of ["np-chip","np-origin"]) {
     const chip = $(id);
     chip.classList.toggle("hidden", !info);
@@ -1719,8 +1747,8 @@ function renderNow(s) {
   renderCover(s, changed);
   refreshGallery();
   base = n?.elapsed || 0; at = performance.now(); dur = n?.duration || 0; moving = !!n?.playing;
-  const playing = !!n && !s.paused, label = playing ? "Пауза" : "Продолжить";
-  if (playing !== lastPlaying) {
+  const playing = !!n && !s.paused, label = playing ? tr("Пауза") : tr("Продолжить");
+  if (playing !== lastPlaying || $("b-play").getAttribute("aria-label") !== label) {
     $("play-ico").firstChild.setAttribute("href", playing ? "#i-pause" : "#i-play");
     $("mini-play").replaceChildren(icon(playing ? "pause" : "play",true));
     for (const id of ["b-play","mini-play"]) {
@@ -1729,7 +1757,7 @@ function renderNow(s) {
     lastPlaying = playing;
   }
   $("b-like").classList.toggle("on",!!n?.liked);
-  $("b-like").title = n?.liked ? "Убрать из своего плейлиста" : "В свой плейлист";
+  $("b-like").title = n?.liked ? tr("Убрать из своего плейлиста") : tr("В свой плейлист");
   $("b-like").setAttribute("aria-label",$("b-like").title);
   $("b-like").setAttribute("aria-pressed",String(!!n?.liked));
   for (const b of ["b-like","b-ban","b-skip"]) $(b).disabled = !n;
@@ -1739,7 +1767,7 @@ function renderNow(s) {
   }
   const themed = themePreview?.select(s.widget === "off" ? "island" : s.widget_theme);
   if (themed) {
-    themePreview.render("compact", n || {title:"CP Плеер"}, !!n?.playing, null, s.cover_transition !== false, s.poster_cards);
+    themePreview.render("compact", n || {title:"Luma"}, !!n?.playing, null, s.cover_transition !== false, s.poster_cards);
     themePreview.art(coverSrc);
     themePreview.progress(n?.elapsed || 0, n?.duration || 0);
   }
@@ -1801,9 +1829,10 @@ function paintRange(r, unit = "%") {
   if (r.id.startsWith("v-")) {
     const self = r.id === "v-self", b = $(self?"mute-self":"mute-stream");
     const what = Number(r.value) ? (self?"phones":"live") : "mute";
-    if (b.dataset.symbol !== what) {
+    if (b.dataset.symbol !== what || b.dataset.lang !== PanelI18n.lang) {
+      b.dataset.lang = PanelI18n.lang;
       b.dataset.symbol = what; b.replaceChildren(icon(what));
-      b.title = (what === "mute" ? "Включить звук" : "Выключить звук") + (self ? " · Себе" : " · Зрителям");
+      b.title = (what === "mute" ? tr("Включить звук") : tr("Выключить звук")) + (self ? tr(" · Себе") : tr(" · Зрителям"));
       b.setAttribute("aria-label",b.title);
     }
   }
@@ -1861,42 +1890,42 @@ function newTrackRow(t, pid, instance, current=false) {
   const identity = q ? {eid:t.eid,instance} : {id:pid,url:t.url,instance};
   const key = q ? {"data-eid":t.eid} : {"data-pid":pid,"data-url":t.url};
   const play = () => cmd(q ? "play_now" : "pl_play",identity);
-  const user = t.kind === "test" ? "Тестовый заказ" : t.kind === "donation" ? (t.donation_test ? "Тест DonateX · " : "Донат · ")+t.user : manual ? "Вручную" : t.user;
+  const user = t.kind === "test" ? tr("Тестовый заказ") : t.kind === "donation" ? (t.donation_test ? tr("Тест DonateX · ") : tr("Донат · "))+t.user : manual ? tr("Вручную") : t.user;
   const paid = t.kind === "donation";
-  const flag = q && !manual && !paid && t.refundable === false ? "Без возврата баллов" : "";
+  const flag = q && !manual && !paid && t.refundable === false ? tr("Без возврата баллов") : "";
   const line = h("li",{class:"item song"+(q?" request":""),"data-lane":q?"queue":"list","data-instance":instance,...key});
   const actions = () => {
     const ul = line.parentNode;
     if (!ul) return;
     const items = [...ul.children], i = items.indexOf(line);
     if (i < 0 || S?.instance !== instance) return;
-    const choices = [choice("play","Включить сейчас",play)];
-    if (i > 0) choices.push(choice("up","На позицию выше", () => moveRow(ul,line,items[i-1],false)));
-    if (i < items.length-1) choices.push(choice("down","На позицию ниже", () => moveRow(ul,line,items[i+1],true)));
-    if (!q) choices.push(choice("plus","В конец очереди",async () => {
+    const choices = [choice("play",tr("Включить сейчас"),play)];
+    if (i > 0) choices.push(choice("up",tr("На позицию выше"), () => moveRow(ul,line,items[i-1],false)));
+    if (i < items.length-1) choices.push(choice("down",tr("На позицию ниже"), () => moveRow(ul,line,items[i+1],true)));
+    if (!q) choices.push(choice("plus",tr("В конец очереди"),async () => {
       const r = await cmd("q_add",identity);
-      toast(r.ok ? "Трек добавлен в очередь" : r.error);
+      toast(r.ok ? tr("Трек добавлен в очередь") : r.error);
     }));
-    const remove = q ? paid ? "Убрать без возврата денег" : manual ? "Убрать из очереди" : flag ? "Убрать без возврата баллов" : "Убрать и запросить возврат баллов" : "Убрать из плейлиста";
+    const remove = q ? paid ? tr("Убрать без возврата денег") : manual ? tr("Убрать из очереди") : flag ? tr("Убрать без возврата баллов") : tr("Убрать и запросить возврат баллов") : tr("Убрать из плейлиста");
     choices.push(choice("trash",remove+"…",() => confirmAction(t.title,remove,
       () => cmd(q ? "remove" : "pl_remove",identity)),true));
     openMenu(t.title,choices);
   };
   const button = (name,title,click,cls) => h("button",{class:cls,title,"aria-label":title,onclick:click},icon(name,name==="play"));
   line.append(
-    h("button",{class:"artbox",title:"Включить сейчас","aria-label":"Включить "+t.title,onclick:play},
+    h("button",{class:"artbox",title:tr("Включить сейчас"),"aria-label":tr("Включить {0}", t.title),onclick:play},
       art(t.thumbnail),h("span",{class:"over"},icon("play",true))),
     h("button",{class:"tracktxt",onclick:actions,title:t.title},
       h("b",{class:"cut",text:t.title}),
       h("small",{class:"who"},h("span",{class:"cut",text:t.artist || (q ? "" : t.site)}),
         user ? h("span",{class:"inlineuser",text:(t.artist?"· ":"")+user}) : null),
       flag ? h("span",{class:"flag",text:flag}) : null,
-      current ? h("span",{class:"tag small",text:"Приоритет"}) : null),
+      current ? h("span",{class:"tag small",text:tr("Приоритет")}) : null),
     user ? h("span",{class:"requested"},icon(paid?"gift":manual?"user":"twitch"),h("span",{class:"cut",text:user})) : h("span",{}),
     h("span",{class:"dur",text:t.duration ? fmt(t.duration) : ""}),
     h("div",{class:"actions"},
-      button("more","Действия · "+t.title,actions,"icon"),
-      button("grip","Перетащите или нажмите для изменения порядка · Alt + ↑/↓",actions,"icon grip")));
+      button("more",tr("Действия · ")+t.title,actions,"icon"),
+      button("grip",tr("Перетащите или нажмите для изменения порядка · Alt + ↑/↓"),actions,"icon grip")));
   return line;
 }
 function markPending(row) {
@@ -1911,10 +1940,10 @@ function renderQueue(s) {
   const key = JSON.stringify([s.queue,s.priority_eid]);
   if (key !== queueKey) {
     queueKey = key;
-    text("q-label",s.queue.some(t => t.kind === "manual") ? "Очередь" : "Заказы зрителей");
+    text("q-label",s.queue.some(t => t.kind === "manual") ? tr("Очередь") : tr("Заказы зрителей"));
     text("q-count",s.queue.length);
     const rows = s.queue.map(t => newTrackRow(t,null,s.instance,t.eid === s.priority_eid));
-    $("queue").replaceChildren(...(rows.length ? rows : [h("li",{class:"empty"},icon("note"),"Заказов пока нет")]));
+    $("queue").replaceChildren(...(rows.length ? rows : [h("li",{class:"empty"},icon("note"),tr("Заказов пока нет"))]));
     if (rows.length) pop($("q-count"));
   }
   const next = $("next");
@@ -1938,7 +1967,7 @@ function moveRow(ul, row, target, after, undo=true) {
   const index = key => rows.findIndex(x => x.dataset[col] === key && x.dataset.pid === list);
   const i = index(id), j = index(end);
   if (i < 0 || j < 0 || (!q && (ul === $("pl-tracks") ? viewPl : S.active) !== list))
-    return toast("Очередь уже изменилась");
+    return toast(tr("Очередь уже изменилась"));
   if (i === j || i === j + (after ? 1 : -1)) return;
   row = rows[i]; target = rows[j];
   const anchor = (rows[i+1] || rows[i-1]).dataset[col], beforeEnd = !rows[i+1];
@@ -1955,11 +1984,11 @@ function moveRow(ul, row, target, after, undo=true) {
   if (q) queueKey = ""; else { libRev = 0; upcomingKey = ""; }
   return cmd(q ? "q_move" : "pl_move",{instance,...fields,after}).then(r => {
     if (instance !== S?.instance) return;
-    if (r.ok && undo) toast("Порядок изменён", () => {
+    if (r.ok && undo) toast(tr("Порядок изменён"), () => {
       const current = [...ul.children], find = key => current.find(x => x.dataset[col] === key && x.dataset.pid === list);
       const entry = find(id), dest = find(anchor);
       if (!entry || !dest || !find(end) || instance !== S?.instance || current[current.indexOf(entry)+(after ? -1 : 1)] !== find(end))
-        return toast("Очередь уже изменилась");
+        return toast(tr("Очередь уже изменилась"));
       moveRow(ul,entry,dest,beforeEnd,false);
     });
     if (!r.ok) { renderQueue(S); renderLists(); }
@@ -2120,7 +2149,7 @@ async function like(name) {
     if (adding) burst($("b-like"));
     loadLibrary();
   }
-  if (r.added && name) toast(`♥ теперь сохраняются в «${r.added}»`);
+  if (r.added && name) toast(tr("♥ теперь сохраняются в «{0}»",r.added));
 }
 $("b-like").onclick = () => like();
 $("like-ok").onclick = () => $("like-name").value.trim() && like($("like-name").value.trim());
@@ -2135,7 +2164,7 @@ function clearBan() {
   const b = $("b-ban");
   b.classList.remove("armed");
   b.replaceChildren(icon("ban"));
-  b.setAttribute("aria-label", b.title = "В стоп-лист и пропустить");
+  b.setAttribute("aria-label", b.title = tr("В стоп-лист и пропустить"));
 }
 $("b-ban").onclick = () => {
   if (!S?.now) return;
@@ -2148,8 +2177,8 @@ $("b-ban").onclick = () => {
   const b = $("b-ban");
   b.classList.add("armed");
   b.replaceChildren(icon("check"));
-  b.setAttribute("aria-label", b.title = "Подтвердить добавление в стоп-лист");
-  banHint = toast("Нажмите ещё раз, чтобы добавить в стоп-лист и пропустить", null, 3000);
+  b.setAttribute("aria-label", b.title = tr("Подтвердить добавление в стоп-лист"));
+  banHint = toast(tr("Нажмите ещё раз, чтобы добавить в стоп-лист и пропустить"), null, 3000);
   banTimer = setTimeout(clearBan, 3000);
 };
 $("mini-back").onclick = $("b-back").onclick;
@@ -2168,7 +2197,7 @@ function hint(node,value) {
   hintTimeout = setTimeout(()=>tip.classList.add("hidden"),650);
 }
 $("q-add").onclick = () => {
-  openMenu("Добавить в очередь",[],"q-import");
+  openMenu(tr("Добавить в очередь"),[],"q-import");
   $("q-url").focus();
 };
 $("q-submit").onclick = async () => {
@@ -2178,10 +2207,10 @@ $("q-submit").onclick = async () => {
   if (!url) return search(input,true);
   $("q-found").replaceChildren();
   $("q-submit").disabled = true;
-  text("q-status","Добавляю трек…");
+  statusText($("q-status"),() => tr("Добавляю трек…"));
   const result = await cmd("q_add",{instance:S.instance,url});
   $("q-submit").disabled = false;
-  text("q-status",result.ok ? "Добавлено в очередь" : result.error);
+  statusText($("q-status"),() => result.ok ? tr("Добавлено в очередь") : result.error);
   if (result.ok && $("q-url").value.trim() === input) $("q-url").value = "";
 };
 $("q-url").onkeydown = e => { if (e.key === "Enter") $("q-submit").click(); };
@@ -2198,12 +2227,12 @@ for (const b of document.querySelectorAll("#wmode button")) {
   b.onkeydown = e => { if (e.key === "Escape") hideModeTip(); };
   b.onclick = () => { hideModeTip(); cmd("widget", {mode:b.dataset.mode}); };
 }
-$("w-expand").addEventListener("input", e => { dragging = "expand"; paintRange(e.target, " с"); });
+$("w-expand").addEventListener("input", e => { dragging = "expand"; paintRange(e.target, tr(" с")); });
 $("w-expand").addEventListener("change", e => { cmd("widget_expand", {value: +e.target.value}); setTimeout(() => dragging = null, 800); });
 
 /* --- плейлисты --- */
 let viewPl = null, confirmDel = null, libraryRequest = 0, libraryApplied = 0;
-const importHelp = $("pl-status").textContent;
+const importHelp = $("pl-status").textContent?.trim().replace(/\s+/g," ") || "";
 function showPlaylist(pid, refresh = false) {
   if (pid !== viewPl) {
     endRename(false);
@@ -2211,7 +2240,7 @@ function showPlaylist(pid, refresh = false) {
     $("pl-import").classList.add("hidden");
     $("pl-found").replaceChildren();
     $("pl-status").className = "status";
-    $("pl-status").textContent = importHelp;
+    statusText($("pl-status"),() => tr(importHelp));
     $("pl-url").value = "";
   }
   viewPl = pid;
@@ -2220,7 +2249,7 @@ function showPlaylist(pid, refresh = false) {
     if (!refresh && libRev === S?.rev) return;
   } else {
     $("pl-tracks").replaceChildren();
-    text("pl-name","Загрузка…");
+    text("pl-name",tr("Загрузка…"));
     $("pl-cover").replaceChildren();
   }
   libRev = 0;
@@ -2266,14 +2295,14 @@ $("pl-show-add").onclick = () => {
   $("pl-url").focus();
 };
 $("create").onclick = $("side-create").onclick = () => {
-  openMenu("Новый плейлист",[],"pl-new");
+  openMenu(tr("Новый плейлист"),[],"pl-new");
   $("pl-new-name").focus();
 };
 $("pl-background").onclick = async () => {
   const id = viewPl, instance = S?.instance;
   if (!id || !lib?.lists.some(p => p.id === id && p.tracks.length)) return;
   const r = await cmd("pl_select",{instance,id});
-  if (r.ok && instance === S?.instance) toast("Фоновый плейлист выбран");
+  if (r.ok && instance === S?.instance) toast(tr("Фоновый плейлист выбран"));
 };
 $("pl-listen").onclick = async () => {
   const p = lib?.lists.find(x => x.id === viewPl);
@@ -2282,12 +2311,13 @@ $("pl-listen").onclick = async () => {
   const r = await (p.tracks.length ? cmd("pl_play",{id:p.id,url:p.tracks[0].url,instance}) : cmd("pl_select",{id:p.id,instance}));
   if (r.ok && tab === "lists" && p.id === viewPl && S?.instance === instance) go("now");
 };
+function trackCount(n) { return n === 1 ? tr("1 тр.") : tr("{0} тр.",n); }
 function renderLists() {
   if (!lib || sorting) return;
   if (confirmDel && confirmDel.id !== viewPl) resetPlaylistDelete();
   const tile = (p, side) => {
     const current = p.id === lib.active;
-    const label = (current ? "Текущий · " : "") + p.tracks.length + " тр.";
+    const label = (current ? tr("Текущий · ") : "") + trackCount(p.tracks.length);
     const image = art(p.tracks[0]?.thumbnail, !side);
     return h("button",{class:side?"plist":"tile",title:p.name,onclick:()=>openPlaylist(p.id)},
       side ? image : h("span",{class:"cover"},image),
@@ -2300,17 +2330,17 @@ function renderLists() {
   const p = lib.lists.find(x => x.id === viewPl);
   if (!p) return;
   text("pl-name",p.name);
-  text("pl-summary",(p.id === lib.active ? "Текущий плейлист · " : "")+p.tracks.length+" тр.");
+  text("pl-summary",(p.id === lib.active ? tr("Текущий плейлист · ") : "")+trackCount(p.tracks.length));
   $("pl-background").classList.toggle("hidden",p.id === lib.active || !p.tracks.length);
   $("pl-cover").replaceChildren(art(p.tracks[0]?.thumbnail, true));
-  $("pl-listen").replaceChildren(icon("play",true),p.tracks.length ? "Слушать" : "Выбрать");
+  $("pl-listen").replaceChildren(icon("play",true),p.tracks.length ? tr("Слушать") : tr("Выбрать"));
   $("pl-src").classList.toggle("hidden",!p.source);
-  $("pl-src").lastChild.textContent = p.source ? "Подборка · " + p.source.replace(/^https?:\/\/(www\.)?/, "") : "";
+  $("pl-src").lastChild.textContent = p.source ? tr("Подборка · ") + p.source.replace(/^https?:\/\/(www\.)?/, "") : "";
   $("pl-src").title = p.source || "";
   $("pl-del").classList.toggle("hidden",lib.lists.length < 2);
   if (!p.tracks.length) $("pl-import").classList.remove("hidden");
   const rows = p.tracks.map(t=>newTrackRow(t,p.id,S?.instance));
-  $("pl-tracks").replaceChildren(...(rows.length ? rows : [h("li",{class:"empty",text:"Здесь пока нет музыки"})]));
+  $("pl-tracks").replaceChildren(...(rows.length ? rows : [h("li",{class:"empty",text:tr("Здесь пока нет музыки")})]));
   markCurrent(true);
 }
 let markedUrl, markedPending;
@@ -2333,27 +2363,27 @@ async function search(q, queue = false) {  // название — 5 вариа�
   const btn = $(queue ? "q-submit" : "pl-add"), st = $(queue ? "q-status" : "pl-status"), ul = $(queue ? "q-found" : "pl-found");
   const pid = viewPl;
   btn.disabled = true; btn.replaceChildren(h("span", {class: "spin"}));
-  st.className = "status"; st.textContent = "Ищу «" + q + "»…";
+  st.className = "status"; statusText(st,() => tr("Ищу «{0}»…",q));
   const r = await cmd("pl_search", {q});
   btn.disabled = false; btn.replaceChildren(icon("plus"));
   if (instance !== S?.instance || (!queue && pid !== viewPl)) return;
-  if (!r.results) { ul.classList.add("hidden"); st.className = "status err"; st.textContent = r.error || "Не получилось"; return; }
-  st.className = "status"; st.textContent = queue ? "Выберите трек для очереди" : "Выберите трек для плейлиста";
+  if (!r.results) { ul.classList.add("hidden"); st.className = "status err"; statusText(st,() => r.error || tr("Не получилось")); return; }
+  st.className = "status"; statusText(st,() => queue ? tr("Выберите трек для очереди") : tr("Выберите трек для плейлиста"));
   ul.classList.remove("hidden");
   ul.replaceChildren(...r.results.map(t => {
-    const add = h("button", {class: "mini", title: queue ? "В очередь" : "В плейлист"}, icon("plus"));
+    const add = h("button", {class: "mini", title: queue ? tr("В очередь") : tr("В плейлист")}, icon("plus"));
     add.onclick = async () => {
       add.disabled = true;
       const data = {url:t.url,search_id:r.search_id,instance:r.instance ?? instance};
       const a = queue ? await cmd("q_add",data) : await cmd("pl_add",{...data,id:pid});
       if (instance !== S?.instance || (!queue && pid !== viewPl)) return;
-      if (a.ok && !a.banned) { add.classList.add("ok"); add.replaceChildren(icon("check")); st.className = "status ok"; st.textContent = queue || a.added ? "Добавлено: " + t.title : "Уже в плейлисте"; }
-      else { add.disabled = false; st.className = "status err"; st.textContent = a.error || (a.banned ? "Трек в чёрном списке" : "Не получилось"); }
+      if (a.ok && !a.banned) { add.classList.add("ok"); add.replaceChildren(icon("check")); st.className = "status ok"; statusText(st,() => queue || a.added ? tr("Добавлено: ") + t.title : tr("Уже в плейлисте")); }
+      else { add.disabled = false; st.className = "status err"; statusText(st,() => a.error || (a.banned ? tr("Трек в чёрном списке") : tr("Не получилось"))); }
     };
     return h("li", {class: "item"}, thumb(t.thumbnail),
       h("div", {class: "it"}, h("div", {class: "t", text: t.title, title: t.title}),
         h("div", {class: "s", text: [t.artist, t.duration ? fmt(t.duration) : ""].filter(Boolean).join(" · ")})), add);
-  }), h("li", {class: "next"}, h("button", {class: "gbtn", onclick: () => ul.classList.add("hidden")}, icon("x"), "Скрыть")));
+  }), h("li", {class: "next"}, h("button", {class: "gbtn", onclick: () => ul.classList.add("hidden")}, icon("x"), tr("Скрыть"))));
 }
 async function addLink() {
   const input = $("pl-url").value.trim();
@@ -2363,7 +2393,7 @@ async function addLink() {
   $("pl-found").classList.add("hidden");
   const btn = $("pl-add"), st = $("pl-status");
   btn.disabled = true; btn.replaceChildren(h("span", {class: "spin"}));
-  st.className = "status"; st.textContent = "Ищу треки…";
+  st.className = "status"; statusText(st,() => tr("Ищу треки…"));
   const target = viewPl, instance = S?.instance;
   const r = await cmd("pl_add", {instance, id: target, url});
   btn.disabled = false; btn.replaceChildren(icon("plus"));
@@ -2371,18 +2401,18 @@ async function addLink() {
   const here = target === viewPl && detail;
   if (r.ok) {
     if (target === viewPl && $("pl-url").value.trim() === input) $("pl-url").value = "";
-    const into = r.pid !== target ? `Новая подборка «${r.name}». ` : target !== viewPl ? `Плейлист «${r.name}». ` : "";
+    const into = () => r.pid !== target ? tr("Новая подборка «{0}». ",r.name) : target !== viewPl ? tr("Плейлист «{0}». ",r.name) : "";
     if (r.pid && here) showPlaylist(r.pid,true);
-    const message = into + (r.truncated ? "Обработаны только первые 500 треков. " : "")
-      + `Добавлено ${r.added} из ${r.found}` + (r.found - r.added - r.banned > 0 ? `, ${r.found - r.added - r.banned} уже были` : "")
-      + (r.banned ? `, ${r.banned} в чёрном списке` : "") + (r.filling ? `. Названия ${r.filling} треков подтянутся в фоне` : "");
-    if (!here || r.pid !== target) return toast(message);
+    const message = () => into() + (r.truncated ? tr("Обработаны только первые 500 треков. ") : "")
+      + tr("Добавлено {0} из {1}",r.added,r.found) + (r.found - r.added - r.banned > 0 ? tr(", {0} уже были",r.found-r.added-r.banned) : "")
+      + (r.banned ? tr(", {0} в чёрном списке",r.banned) : "") + (r.filling ? tr(". Названия {0} треков подтянутся в фоне",r.filling) : "");
+    if (!here || r.pid !== target) return toast(message());
     st.className = "status ok";
-    st.textContent = message;
+    statusText(st,message);
   } else {
-    if (!here) return toast(r.error || "Не удалось добавить треки");
+    if (!here) return toast(r.error || tr("Не удалось добавить треки"));
     st.className = "status err";
-    st.textContent = r.error || "Не получилось";
+    statusText(st,() => r.error || tr("Не получилось"));
   }
 }
 $("pl-add").onclick = addLink;
@@ -2403,7 +2433,7 @@ $("pl-del").onclick = () => {  // два нажатия: confirm() в доке O
     return cmd("pl_delete", {id, instance});
   }
   const confirmation = confirmDel = {id:viewPl, instance:S.instance, at:Date.now()};
-  b.classList.add("gbtn", "danger"); b.replaceChildren(icon("trash"), "Удалить?");
+  b.classList.add("gbtn", "danger"); b.replaceChildren(icon("trash"), tr("Удалить?"));
   setTimeout(() => { if (confirmDel === confirmation) resetPlaylistDelete(); }, 4000);
 };
 let renameTarget;
@@ -2442,8 +2472,8 @@ let histRev = -1, histLibraryRev = -1, historyRequest = 0, historyApplied = 0;
 const STATUS = {skipped:"пропущен",played: "сыграно", refund: "баллы возвращены", refused: "не принят", pending: "Ожидает подтверждения Twitch",
   unconfirmed: "Возврат не подтверждён", fulfilled: "Выполнено в Twitch"};
 function when(t) {
-  const d = new Date(t * 1000), now = new Date(), hm = d.toLocaleTimeString("ru", {hour: "2-digit", minute: "2-digit"});
-  return d.toDateString() === now.toDateString() ? hm : d.toLocaleDateString("ru", {day: "2-digit", month: "2-digit"}) + " " + hm;
+  const d = new Date(t * 1000), now = new Date(), hm = d.toLocaleTimeString(PanelI18n.lang, {hour: "2-digit", minute: "2-digit"});
+  return d.toDateString() === now.toDateString() ? hm : d.toLocaleDateString(PanelI18n.lang, {day: "2-digit", month: "2-digit"}) + " " + hm;
 }
 async function loadHistory() {
   const request = ++historyRequest;
@@ -2458,25 +2488,25 @@ async function loadHistory() {
     thumb(x.thumbnail),
     h("div", {class: "it"}, h("div", {class: "t", text: x.title, title: x.title}),
       h("div", {class: "s"}, h("em", {text: x.user}), x.donation ? " · " + x.donation : null, " · " + when(x.time) + " · ",
-        h("span", {class: "st-" + x.status, text: STATUS[x.status] || x.status}),
+        h("span", {class: "st-" + x.status, text: STATUS[x.status] ? tr(STATUS[x.status]) : x.status}),
         x.reason ? h("span", {text: ": " + x.reason, title: x.reason}) : null)),
-    x.url ? h("button", {class: "heart" + (x.liked ? " on" : ""), title: x.liked ? "Убрать из своего плейлиста" : "В свой плейлист",
+    x.url ? h("button", {class: "heart" + (x.liked ? " on" : ""), title: x.liked ? tr("Убрать из своего плейлиста") : tr("В свой плейлист"),
       onclick: async () => {
         const res = await cmd("hist_like", {hid: x.id, instance, library_rev});
-        if (res.need_playlist) toast("Своих плейлистов нет — создайте на вкладке «Плейлисты» или нажмите ♥ у играющего трека");
-        else if (res.added) toast("♥ в «" + res.added + "»");
+        if (res.need_playlist) toast(tr("Своих плейлистов нет — создайте на вкладке «Плейлисты» или нажмите ♥ у играющего трека"));
+        else if (res.added) toast(tr("♥ в «{0}»",res.added));
         loadHistory();
       }}, icon("heart")) : null)));
-  if (!r.items.length) $("hist-list").replaceChildren(h("li", {class: "empty", text: "Заказов ещё не было."}));
+  if (!r.items.length) $("hist-list").replaceChildren(h("li", {class: "empty", text: tr("Заказов ещё не было.")}));
 }
 
 /* --- чёрный список --- */
 function blockedFallback(entry) {
   const video = entry.match(/(?:youtu\.be\/|[?&]v=|\/(?:shorts|embed|live)\/)([\w-]{11})(?:[?&#/]|$)/i);
-  if (video) return "Видео YouTube · " + video[1];
+  if (video) return tr("Видео YouTube · ") + video[1];
   const track = entry.match(/soundcloud\.com\/([^?#]+)/i);
   if (track) return "SoundCloud · " + track[1].replace(/\/+/g," / ");
-  return "Трек без названия";
+  return tr("Трек без названия");
 }
 const titleRequests = new Map();
 async function loadBlockedNames(source, missing) {
@@ -2497,7 +2527,7 @@ async function loadBlockedNames(source, missing) {
 function renderBlacklist() {
   const bl = lib.blacklist, missing = [];
   $("bl-count").textContent = bl.length;
-  text("s-banned",bl.length ? String(bl.length) : "Пусто");
+  text("s-banned",bl.length ? String(bl.length) : tr("Пусто"));
   $("bl-list").replaceChildren(...bl.slice().reverse().map(x => {
     const link = x.includes("/"), name = link && lib.blacklist_titles?.[x];
     const label = h("div", {class:"t", text:link ? name || blockedFallback(x) : x, title:x});
@@ -2505,9 +2535,9 @@ function renderBlacklist() {
     return h("li", {class:"item"},
       h("span", {class:"k"}, icon(link ? "link" : "text")),
       h("div", {class:"it"}, label),
-      h("div", {class:"acts"}, h("button", {class:"mini del", title:"Убрать", onclick:() => cmd("bl_remove", {entry:x})}, icon("x"))));
+      h("div", {class:"acts"}, h("button", {class:"mini del", title:tr("Убрать"), onclick:() => cmd("bl_remove", {entry:x})}, icon("x"))));
   }));
-  if (!bl.length) $("bl-list").replaceChildren(h("li", {class:"empty", text:"В стоп-листе пока нет ограничений."}));
+  if (!bl.length) $("bl-list").replaceChildren(h("li", {class:"empty", text:tr("В стоп-листе пока нет ограничений.")}));
   for (let i=0; i<3 && missing.length; i++) loadBlockedNames(lib, missing);
 }
 function addBan() {
@@ -2523,12 +2553,12 @@ $("bl-entry").onkeydown = e => { if (e.key === "Enter") addBan(); };
 let tw = null, twKey = "", twClientId = null, editRid = null, confirmRw = {rid: null, at: 0};
 let twitchRequest = 0, twitchApplied = 0, savingReward = false;
 function rewardWarning(r) {
-  return r.auto_fulfill ? h("div", {class:"reward-alert", text:"Баллы вернуть нельзя. Twitch сразу считает заказ выполненным."}) : null;
+  return r.auto_fulfill ? h("div", {class:"reward-alert", text:tr("Баллы вернуть нельзя. Twitch сразу считает заказ выполненным.")}) : null;
 }
 $("tw-retry").onclick = async () => {
   $("tw-retry").disabled = true;
   const result = await cmd("tw_save");
-  if (result.ok) toast("Привязка наград сохранена");
+  if (result.ok) toast(tr("Привязка наград сохранена"));
   $("tw-retry").disabled = false;
 };
 async function loadTwitch() {
@@ -2543,12 +2573,12 @@ async function loadTwitch() {
     $("tw-client-id").value = tw.client_id || "";
     twClientId = tw.client_id;
   }
-  $("tw-who").textContent = tw.login ? `Вошли как ${tw.login}. ` + (tw.points_unavailable
-    ? "Баллы канала недоступны. Когда Twitch включит их, нажмите «Проверить снова»."
-    : tw.online ? "Покупки приходят." : "Нет связи с Twitch, переподключаюсь…")
-    : tw.busy ? "Вход…"
-    : tw.client_id ? "Войдите, чтобы создать награду и принимать заказы за баллы канала."
-    : "Укажите Client ID вашего приложения Twitch, затем нажмите «Войти через Twitch».";
+  $("tw-who").textContent = tw.login ? tr("Вошли как {0}. ",tw.login) + (tw.points_unavailable
+    ? tr("Баллы канала недоступны. Когда Twitch включит их, нажмите «Проверить снова».")
+    : tw.online ? tr("Покупки приходят.") : tr("Нет связи с Twitch, переподключаюсь…"))
+    : tw.busy ? tr("Вход…")
+    : tw.client_id ? tr("Войдите, чтобы создать награду и принимать заказы за баллы канала.")
+    : tr("Укажите Client ID вашего приложения Twitch, затем нажмите «Войти через Twitch».");
   $("tw-code").classList.toggle("hidden", !tw.code);
   if (tw.code) { $("tw-code").querySelector("b").textContent = tw.code.code; $("tw-uri").textContent = tw.code.uri; }
   $("tw-login").classList.toggle("hidden", !!tw.login);
@@ -2570,8 +2600,8 @@ async function loadTwitch() {
   twKey = key;
   $("tw-unlinked").replaceChildren(...unlinked.map(r => h("li", {class:"item"},
     h("span", {class:"k"}, icon("gift")),
-    h("div", {class:"it"}, h("div", {class:"t", text:r.title}), h("div", {class:"s", text:`${r.cost} баллов`}), rewardWarning(r)),
-    h("button", {class:"gbtn", text:"Привязать", disabled: tw.unsaved, onclick: async e => {
+    h("div", {class:"it"}, h("div", {class:"t", text:r.title}), h("div", {class:"s", text:r.cost === 1 ? tr("1 балл") : tr("{0} баллов",r.cost)}), rewardWarning(r)),
+    h("button", {class:"gbtn", text:tr("Привязать"), disabled: tw.unsaved, onclick: async e => {
       const b = e.currentTarget;
       b.disabled = true;
       const result = await cmd("tw_link", {rid:r.id});
@@ -2580,22 +2610,22 @@ async function loadTwitch() {
   $("tw-list").replaceChildren(...tw.rewards.map(r => h("li", {class: "item" + (r.enabled ? "" : " off")},
     h("span", {class: "k"}, icon("gift")),
     h("div", {class: "it"}, h("div", {class: "t", text: r.title, title: r.title}),
-      h("div", {class: "s", text: `${r.cost} баллов` + (r.cooldown ? ` · перезарядка ${r.cooldown} с` : "")}), rewardWarning(r)),
+      h("div", {class: "s", text: (r.cost === 1 ? tr("1 балл") : tr("{0} баллов",r.cost)) + (r.cooldown ? tr(" · перезарядка {0} с",r.cooldown) : "")}), rewardWarning(r)),
     h("div", {class: "acts"},
-      h("button", {class: "mini", title: "Изменить", onclick: () => editReward(r)}, icon("pen")),
-      h("button", {class: "mini del", title: confirmRw.rid === r.id ? "Нажмите ещё раз — удалить" : "Удалить награду",
+      h("button", {class: "mini", title: tr("Изменить"), onclick: () => editReward(r)}, icon("pen")),
+      h("button", {class: "mini del", title: confirmRw.rid === r.id ? tr("Нажмите ещё раз — удалить") : tr("Удалить награду"),
         onclick: () => delReward(r)}, icon(confirmRw.rid === r.id ? "check" : "trash"))),
     h("button", {class: "sw" + (r.enabled ? " on" : ""), role: "switch", "aria-checked": String(r.enabled),
-      title: r.enabled ? "Включена — выключить" : "Выключена — включить",
+      title: r.enabled ? tr("Включена — выключить") : tr("Выключена — включить"),
       onclick: () => cmd("tw_toggle", {rid: r.id, enabled: !r.enabled})}))));
   if (!tw.rewards.length) $("tw-list").replaceChildren(h("li", {class: "empty",
-    text: tw.login ? "Наград ещё нет — создайте ниже." : "Сначала войдите в Twitch."}));
+    text: tw.login ? tr("Наград ещё нет — создайте ниже.") : tr("Сначала войдите в Twitch.")}));
 }
 function editReward(r) {
-  if (edits.has("reward")) return toast("Дождитесь сохранения награды или исправьте ошибку");
+  if (edits.has("reward")) return toast(tr("Дождитесь сохранения награды или исправьте ошибку"));
   editRid = r.id;
   $("tw-title").value = r.title; $("tw-cost").value = r.cost; $("tw-cd").value = r.cooldown; $("tw-prompt").value = r.prompt;
-  $("tw-form-title").textContent = "Изменить «" + r.title + "»";
+  $("tw-form-title").textContent = tr("Изменить «{0}»",r.title);
   $("tw-save").classList.add("hidden"); $("tw-cancel").classList.remove("hidden");
   $("tw-form").scrollIntoView({behavior: "smooth"});
 }
@@ -2603,10 +2633,10 @@ function resetForm() {
   editRid = null;
   $("reward-status").textContent = "";
   $("tw-save").classList.remove("hidden");
-  $("tw-form-title").textContent = "Новая награда"; $("tw-cancel").classList.add("hidden");
+  $("tw-form-title").textContent = tr("Новая награда"); $("tw-cancel").classList.add("hidden");
 }
 function delReward(r) {  // два нажатия: confirm() в доке OBS может не работать
-  if (edits.get("reward")?.body.rid === r.id) return toast("Дождитесь сохранения награды или исправьте ошибку");
+  if (edits.get("reward")?.body.rid === r.id) return toast(tr("Дождитесь сохранения награды или исправьте ошибку"));
   if (confirmRw.rid === r.id && Date.now() - confirmRw.at < 4000) { confirmRw.rid = null; cmd("tw_delete", {rid: r.id}); return; }
   confirmRw = {rid: r.id, at: Date.now()};
   twKey = "";
@@ -2624,10 +2654,10 @@ $("tw-test-send").onclick = async () => {
   if (button.disabled || !S) return;
   if (!query) { input.focus(); return; }
   button.disabled = true;
-  text("tw-test-status","Проверяю трек…");
+  statusText($("tw-test-status"),() => tr("Проверяю трек…"));
   const result = await cmd("test_order", {instance:S.instance, text:query});
   button.disabled = false;
-  text("tw-test-status", result.ok ? "Тестовый заказ принят" : result.error);
+  statusText($("tw-test-status"),() => result.ok ? tr("Тестовый заказ принят") : result.error);
   if (result.ok && input.value.trim() === query) input.value = "";
 };
 $("tw-test-query").onkeydown = e => { if (e.key === "Enter") $("tw-test-send").click(); };
@@ -2649,17 +2679,17 @@ $("tw-save").onclick = async () => {
   savingReward = false;
   if (!r.ok) await loadTwitch();
   btn.disabled = !!tw?.unsaved;
-  if (r.ok) { toast("Награда создана — видна зрителям"); resetForm(); }
+  if (r.ok) { toast(tr("Награда создана — видна зрителям")); resetForm(); }
 };
 
 /* --- настройки --- */
 let settingsRequest = 0, settingsInstance = null;
-const bridgeOutput = "CP Player Bridge";
+const bridgeOutput = "CP Player Bridge"; // Stable device ID, independent of the display name.
 let bridgePresent=false;
 $("s-retry").onclick = loadSettings;
 async function loadSettings() {
   if (settingsInstance != null && [...edits.values()].some(e => e.status === "s-status")) return;
-  const request = ++settingsRequest;
+  const request = ++settingsRequest, before = stateApplied;
   settingsInstance = null;
   $("s-fields").disabled = true;
   $("s-load-error").classList.add("hidden");
@@ -2670,17 +2700,21 @@ async function loadSettings() {
     $("s-load-error").classList.remove("hidden");
     return;
   }
+  syncLanguage(before === stateApplied ? s : S || s);
   const fill = (sel, first, cur="", stream=false) => {
     const names = s.devices.filter(n => n !== bridgeOutput);
     if (cur && cur !== bridgeOutput && !names.includes(cur)) names.unshift(cur);
     sel.replaceChildren(h("option", {value:"", text:first}));
-    if (stream) sel.append(h("option", {value:bridgeOutput, text:bridgeOutput}));
-    for (const n of names) sel.append(h("option", {value:n, text:n + (s.devices.includes(n) ? "" : " — не найдено")}));
+    if (stream) sel.append(h("option", {value:bridgeOutput, text:"Luma Bridge"}));
+    for (const n of names) {
+      const missing = !s.devices.includes(n);
+      sel.append(h("option", {value:n, "data-missing":missing, text:n + (missing ? tr(" — не найдено") : "")}));
+    }
     sel.value = sel.dataset.output = cur;
     sel.title = sel.selectedOptions?.[0]?.textContent || "";
   };
-  fill($("s-dev-self"), "По умолчанию", s.device_self);
-  fill($("s-dev-stream"), "Один выход", s.device_stream, true);
+  fill($("s-dev-self"), tr("По умолчанию"), s.device_self);
+  fill($("s-dev-stream"), tr("Один выход"), s.device_stream, true);
   bridgePresent=!!s.bridge_present;
   updateBridge(S);
   $("s-views").value = s.music_min_views; $("s-likes").value = s.music_min_likes; $("s-max").value = s.music_max_minutes;
@@ -2710,19 +2744,20 @@ async function loadSettings() {
 const edits = new Map();
 let writing = null;
 function saveStatus() {
-  text("paid-error",edits.get("donation_rules")?.error || "");
+  const message = e => typeof e?.error === "function" ? e.error() : e?.error || "";
+  text("paid-error",message(edits.get("donation_rules")));
   for (const key of ["music_min_views","music_min_likes","music_max_minutes","music_sites","music_proxy"]) {
-    text("error-"+key,edits.get(key)?.error || "");
+    text("error-"+key,message(edits.get(key)));
   }
   for (const id of ["s-status","tw-status","reward-status"]) {
     const list = [...edits.values()].filter(e => e.status === id);
-    const error = list.find(e => e.error)?.error;
+    const error = message(list.find(e => e.error));
     $(id).classList.toggle("error", !!error);
     const failed = list.find(e => e.retry);
     const retry = $(id+"-retry");
     retry.classList.toggle("hidden", !failed);
     retry.onclick = failed?.retry || null;
-    text(id, error || (list.length ? "Сохраняю…" : id === "s-status" ? "Автосохранение" : ""));
+    text(id, error || (list.length ? tr("Сохраняю…") : id === "s-status" ? tr("Автосохранение") : ""));
   }
 }
 function discardEdits() {
@@ -2758,11 +2793,11 @@ async function drainEdits() {
           twClientId = e.body.client_id;
           twitchApplied = ++twitchRequest;
         }
-        if (reward) $("tw-form-title").textContent = "Изменить «" + e.body.title + "»";
+        if (reward) $("tw-form-title").textContent = tr("Изменить «{0}»",e.body.title);
         tick();
       } else {
         e.ready = false;
-        e.error = r.error || "Не удалось записать изменения";
+        e.error = r.error || tr("Не удалось записать изменения");
         e.field.setAttribute("aria-invalid","true");
         e.retry = () => {
           if (edits.get(key) !== e || !e.retry) return;
@@ -2773,7 +2808,7 @@ async function drainEdits() {
           saveStatus();
           return drainEdits();
         };
-        toast(e.error,e.retry,7000,"Повторить");
+        toast(e.error,e.retry,7000,tr("Повторить"));
       }
       if (key === "widget_theme" && e.field === gallery) {
         $("s-widget-theme").value = r.ok ? e.body.widget_theme : S?.widget_theme || "island";
@@ -2822,11 +2857,20 @@ function fillPaid(rules) {
   renderRanges();
   describePaid();
 }
+function labelRanges() {
+  const labels = [tr("Валюта"),tr("От"),tr("До")];
+  let i = 0;
+  for (const row of $("paid-ranges").children) {
+    i++;
+    labels.forEach((name,j) => row.children[j].setAttribute("aria-label",name+" "+i));
+    row.lastChild.setAttribute("aria-label",tr("Убрать валюту {0}",i));
+  }
+}
 function renderRanges(){
   $("paid-ranges").replaceChildren(...ranges.map((range,i)=>{
-    const input=(key,label)=>{
+    const input=key=>{
       const currency=key==="currency";
-      const field=h("input",{class:"inp","aria-label":label+" "+(i+1),maxlength:currency?3:15,
+      const field=h("input",{class:"inp",maxlength:currency?3:15,
         list:currency?"currency-list":null,inputmode:currency?"text":"decimal",autocomplete:"off",
         placeholder:currency?"RUB":key==="max"?"∞":"0"});
       field.value=range[key];
@@ -2837,10 +2881,11 @@ function renderRanges(){
       field.onchange=()=>{field.value=range[key];return savePaid(0);};
       return field;
     };
-    return h("div",{class:"money-grid"},input("currency","Валюта"),input("min","От"),input("max","До"),
-      h("button",{class:"mini del",disabled:ranges.length===1,"aria-label":"Убрать валюту "+(i+1),
+    return h("div",{class:"money-grid"},input("currency"),input("min"),input("max"),
+      h("button",{class:"mini del",disabled:ranges.length===1,
         onclick:()=>{ranges.splice(i,1);renderRanges();savePaid(0);}},icon("x")));
   }));
+  labelRanges();
   $("currency-add").disabled=ranges.length>=24;
 }
 $("currency-add").onclick=()=>{
@@ -2854,36 +2899,40 @@ function paidRules(){
   return {enabled:$("paid-enable").checked,priority:$("paid-priority").checked,mode:$("paid-mode").value,
     donatex_tests:dxTests.checked,command:$("paid-command").value.trim(),ranges:ranges.map(r=>({...r}))};
 }
+function sampleMessage(){
+  return $("paid-mode").value==="link" ? "https://youtu.be/zbi-oaBXjkM" : ($("paid-command").value+tr(" Кино — Кукушка")).trim();
+}
 function describePaid(){
   const rules=paidRules();
-  text("s-paid",rules.enabled?"Вкл.":"Выкл.");
+  text("s-paid",rules.enabled?tr("Вкл."):tr("Выкл."));
+  $("sample-text").placeholder=sampleMessage();
   $("command-row").classList.toggle("hidden",rules.mode==="link");
   text("paid-hint",{
-    link_or_command:!rules.command?"Без команды любое непустое сообщение подходящей суммы станет заказом. Укажите название или ссылку.":"В начале сообщения — ссылка на трек или команда. Например, "+rules.command+" Кино — Кукушка.",
-    command:"Сообщение должно начинаться с "+rules.command+". После пробела — название или ссылка.",
-    link:"Заказом считается ссылка на YouTube или SoundCloud в начале сообщения. У DonateX и Donatty подойдёт и отдельное поле для музыки.",
-    message:"Даже обычное поздравление станет поисковым запросом, если сумма подходит."
+    link_or_command:!rules.command?tr("Без команды любое непустое сообщение подходящей суммы станет заказом. Укажите название или ссылку."):tr("В начале сообщения — ссылка на трек или команда. Например, ")+rules.command+tr(" Кино — Кукушка."),
+    command:tr("Сообщение должно начинаться с ")+rules.command+tr(". После пробела — название или ссылка."),
+    link:tr("Заказом считается ссылка на YouTube или SoundCloud в начале сообщения. У DonateX и Donatty подойдёт и отдельное поле для музыки."),
+    message:tr("Даже обычное поздравление станет поисковым запросом, если сумма подходит.")
   }[rules.mode]);
-  text("feed-tip",rules.enabled?"Подключите один или несколько сервисов.":"Приём выключен. Ключи можно добавить сейчас и включить приём в «Правилах».");
+  text("feed-tip",rules.enabled?tr("Подключите один или несколько сервисов."):tr("Приём выключен. Ключи можно добавить сейчас и включить приём в «Правилах»."));
 }
 function savePaid(delay){
   describePaid();
   const rules=paidRules(), seen=new Set();
   let error="";
-  if ((!rules.command && rules.mode==="command") || /\s/.test(rules.command)) error="Укажите команду без пробелов";
+  if ((!rules.command && rules.mode==="command") || /\s/.test(rules.command)) error=()=>tr("Укажите команду без пробелов");
   for (const r of rules.ranges) {
-    if (!/^[A-Z]{3}$/.test(r.currency)) error="Код валюты — три латинские буквы";
-    if (seen.has(r.currency)) error="Валюта уже есть в списке";
+    if (!/^[A-Z]{3}$/.test(r.currency)) error=()=>tr("Код валюты — три латинские буквы");
+    if (seen.has(r.currency)) error=()=>tr("Валюта уже есть в списке");
     seen.add(r.currency);
     const money=/^\d{1,10}(?:\.\d{1,4})?$/;
-    if (!money.test(r.min) || r.max && !money.test(r.max)) error="Проверьте сумму в "+r.currency;
-    else if (r.max && (+r.max<+r.min || +r.max===0)) error="Проверьте верхнюю границу в "+r.currency;
+    if (!money.test(r.min) || r.max && !money.test(r.max)) error=()=>tr("Проверьте сумму в {0}",r.currency);
+    else if (r.max && (+r.max<+r.min || +r.max===0)) error=()=>tr("Проверьте верхнюю границу в {0}",r.currency);
   }
   return queueEdit($("s-paid"),"donation_rules",rules,delay,error);
 }
 for (const id of ["paid-enable","paid-priority","paid-command","paid-mode"]) $(id).onchange=()=>savePaid(0);
 $("paid-command").oninput=()=>savePaid(500);
-const dxTests=h("input",{type:"checkbox",id:"donatex-tests","aria-describedby":"donatex-tests-hint","aria-label":"Принимать тестовые донаты"});
+const dxTests=h("input",{type:"checkbox",id:"donatex-tests","aria-describedby":"donatex-tests-hint","aria-label":tr("Принимать тестовые донаты")});
 dxTests.onchange=()=>savePaid(0);
 $("open-donations").onclick=()=>openSheet("paid");
 function openPaidTab(page){
@@ -2900,8 +2949,8 @@ function openPaidTab(page){
     codes.replaceChildren(...ranges.map(r=>h("option",{value:r.currency,text:r.currency})));
     codes.value=ranges.some(r=>r.currency===last)?last:ranges[0].currency;
     $("sample-value").value=ranges.find(r=>r.currency===codes.value)?.min || "100";
-    $("sample-text").value=$("paid-mode").value==="link"?"https://youtu.be/zbi-oaBXjkM":($("paid-command").value+" Кино — Кукушка").trim();
-    text("sample-result","");
+    $("sample-text").value=sampleMessage();
+    statusText($("sample-result"),() => "");
   }
 }
 for(const name of ["rule","feed","test"]) $(name+"-tab").onclick=()=>openPaidTab(name);
@@ -2912,49 +2961,49 @@ $("try-paid").onclick=async()=>{
   const r=await post("/api/donations",{instance:settingsInstance,action:"preview",rules:paidRules(),sample});
   if (version!==sampleRequest) return;
   $("sample-result").classList.toggle("error",!r.ok);
-  text("sample-result",r.ok?"Подходит для заказа · "+r.query:"Не пройдёт · "+r.error);
+  statusText($("sample-result"),() => r.ok?tr("Подходит для заказа · ")+r.query:tr("Не пройдёт · ")+r.error);
 };
-for(const id of ["sample-code","sample-value","sample-text"]) $(id).oninput=()=>{++sampleRequest;text("sample-result","");};
+for(const id of ["sample-code","sample-value","sample-text"]) $(id).oninput=()=>{++sampleRequest;statusText($("sample-result"),() => "");};
 
 const providers=[
-  ["donationalerts","DonationAlerts","#ff9855","Создайте приложение в DonationAlerts. Скопируйте адрес возврата ниже в Redirect URI и введите только Client ID. Подтвердите доступ в браузере.","https://www.donationalerts.com/application/clients"],
-  ["donatex","DonateX","#9f8bff","Создайте публичное приложение в DonateX.","https://donatex.gg/streamer/settings#oauth-apps"],
-  ["donatty","Donatty","#78dcbd","Выпустите секретный ключ для чтения донатов и потока событий. Донаты из DonationAlerts повторно не обрабатываются.","https://developers.donatty.com/tokens/secret-key/"],
-  ["local","Другой сервис","#9abbfc","Для бота на этом компьютере. Задайте один и тот же случайный ключ от 32 символов здесь и в боте. Формат запроса есть в гайде."]
+  ["donationalerts","DonationAlerts","#ff9855",tr("Создайте приложение в DonationAlerts. Скопируйте адрес возврата ниже в Redirect URI и введите только Client ID. Подтвердите доступ в браузере."),"https://www.donationalerts.com/application/clients"],
+  ["donatex","DonateX","#9f8bff",tr("Создайте публичное приложение в DonateX."),"https://donatex.gg/streamer/settings#oauth-apps"],
+  ["donatty","Donatty","#78dcbd",tr("Выпустите секретный ключ для чтения донатов и потока событий. Донаты из DonationAlerts повторно не обрабатываются."),"https://developers.donatty.com/tokens/secret-key/"],
+  ["local",tr("Другой сервис"),"#9abbfc",tr("Для бота на этом компьютере. Задайте один и тот же случайный ключ от 32 символов здесь и в боте. Формат запроса есть в гайде.")]
 ];
 const providerFields=new Map();
 for (const [provider,name,color,help,url] of providers){
   const da=provider==="donationalerts", dx=provider==="donatex", local=provider==="local";
   let oauth=da||dx;
-  const status=h("small",{text:"Не подключено"});
+  const status=h("small",{text:tr("Не подключено")});
   const result=h("p",{class:"hint",role:"status"});
   const field=h("input",{id:"feed-key-"+provider,type:"password",autocomplete:"new-password",maxlength:2400,spellcheck:"false"});
   const label=h("label",{class:"auth-caption",for:field.id});
   const address=h("span",{class:"mono"});
-  const copy=h("button",{class:"mini",title:"Скопировать адрес","aria-label":"Скопировать адрес",onclick:async()=>{
+  const copy=h("button",{class:"mini",title:tr("Скопировать адрес"),"aria-label":tr("Скопировать адрес"),onclick:async()=>{
     if(!address.textContent)return;
-    try {await navigator.clipboard.writeText(address.textContent);result.textContent="Адрес скопирован";}
-    catch {result.textContent="Скопируйте выделенный адрес"; const r=document.createRange();r.selectNodeContents(address);getSelection().removeAllRanges();getSelection().addRange(r);}
+    try {await navigator.clipboard.writeText(address.textContent);statusText(result,() => tr("Адрес скопирован"));}
+    catch {statusText(result,() => tr("Скопируйте выделенный адрес")); const r=document.createRange();r.selectNodeContents(address);getSelection().removeAllRanges();getSelection().addRange(r);}
   }},icon("copy"));
   const connect=h("button",{class:"pbtn"});
-  const disconnect=h("button",{class:"gbtn hidden",text:"Отключить и удалить ключ"});
+  const disconnect=h("button",{class:"gbtn hidden",text:tr("Отключить и удалить ключ")});
   const instructions=h("div",{class:"auth-instructions"},
-    dx?h("p",{class:"hint"},h("a",{href:url,target:"_blank",rel:"noreferrer",text:"Создайте приложение в DonateX"})," и выберите ",h("b",{text:"«Публичное (PKCE)»"}),". Разрешите только ",h("b",{text:"«Оповещения и вебхуки»"}),".")
-      :h("p",{class:"hint"},help," ",url?h("a",{href:url,target:"_blank",rel:"noreferrer",text:da?"Приложения":"Инструкция"}):null),
-    oauth?h("span",{class:"auth-caption",text:"Адрес возврата (Redirect URI)"}):null,
+    dx?h("p",{class:"hint"},h("a",{href:url,target:"_blank",rel:"noreferrer",text:tr("Создайте приложение в DonateX")}),tr(" и выберите "),h("b",{text:tr("«Публичное (PKCE)»")}),tr(". Разрешите только "),h("b",{text:tr("«Оповещения и вебхуки»")}),".")
+      :h("p",{class:"hint"},help," ",url?h("a",{href:url,target:"_blank",rel:"noreferrer",text:da?tr("Приложения"):tr("Инструкция")}):null),
+    oauth?h("span",{class:"auth-caption",text:tr("Адрес возврата (Redirect URI)")}):null,
     oauth||local?h("div",{class:"url"},address,copy):null,
-    dx?h("p",{class:"hint",text:"Скопируйте адрес в DonateX, нажмите «Создать» и вставьте полученный Client ID ниже."}):null);
-  const external=dx?h("p",{class:"hint hidden",text:"Личный токен из раздела «Настройки → API и доступ» даёт полный доступ. Адрес возврата для него не нужен."}):null;
+    dx?h("p",{class:"hint",text:tr("Скопируйте адрес в DonateX, нажмите «Создать» и вставьте полученный Client ID ниже.")}):null);
+  const external=dx?h("p",{class:"hint hidden",text:tr("Личный токен из раздела «Настройки → API и доступ» даёт полный доступ. Адрес возврата для него не нужен.")}):null;
   const alternate=dx?h("button",{class:"auth-alt"}):null;
   const form=h("div",{},instructions,external,label,field,connect,alternate);
   function showMethod(){
-    const caption=oauth?"Client ID":local?"Ключ бота":dx?"External token":"Секретный ключ";
+    const caption=oauth?"Client ID":local?tr("Ключ бота"):dx?"External token":tr("Секретный ключ");
     label.textContent=caption;
-    field.placeholder="Вставьте "+caption;
-    field.setAttribute("aria-label",name+" · "+caption);
-    connect.textContent=oauth?"Войти в "+name:"Подключить";
+    field.placeholder=tr("Вставьте ")+caption;
+    field.setAttribute("aria-label",tr(name)+" · "+caption);
+    connect.textContent=oauth?tr("Войти в ")+name:tr("Подключить");
     if(dx){
-      alternate.textContent=oauth?"У меня есть External token":"Войти через OAuth";
+      alternate.textContent=oauth?tr("У меня есть External token"):tr("Войти через OAuth");
       instructions.classList.toggle("hidden",!oauth);
       external.classList.toggle("hidden",oauth);
     }
@@ -2963,22 +3012,22 @@ for (const [provider,name,color,help,url] of providers){
   if(dx)alternate.onclick=()=>{
     oauth=!oauth;
     field.value="";
-    result.textContent="";
+    statusText(result,() => "");
     showMethod();
   };
   const tests=dx?h("label",{class:"check dx-tests"},dxTests,
-    h("span",{},"Принимать тестовые донаты",h("small",{id:"donatex-tests-hint",
-      text:"Тест из DonateX пройдёт обычные проверки. Трек попадёт в очередь, а зрители увидят уведомление в OBS."}))):null;
+    h("span",{},tr("Принимать тестовые донаты"),h("small",{id:"donatex-tests-hint",
+      text:tr("Тест из DonateX пройдёт обычные проверки. Трек попадёт в очередь, а зрители увидят уведомление в OBS.")}))):null;
   const section=h("details",{},h("summary",{},name,status,icon("right")),form,tests,disconnect,result);
   section.style.setProperty("--service",color);
   $("feed-list").append(section);
-  const controls={status,field,form,address,result,disconnect,connect,alternate,copy};
+  const controls={status,field,form,address,result,disconnect,connect,alternate,copy,showMethod};
   providerFields.set(provider,controls);
   const send=async action=>{
     if (settingsInstance==null || settingsInstance!==S?.instance || connect.disabled) return;
     const value=field.value.trim();
     if(action!=="disconnect" && !value){
-      result.textContent=field.placeholder;
+      statusText(result,() => field.placeholder);
       return field.focus();
     }
     connect.disabled=disconnect.disabled=true;
@@ -2988,10 +3037,10 @@ for (const [provider,name,color,help,url] of providers){
     const r=await post("/api/donations",{instance:settingsInstance,action,provider,...(action==="disconnect"?{}:oauth?{client_id:value}:{token:value})});
     connect.disabled=disconnect.disabled=false;
     if(alternate)alternate.disabled=false;
+    statusLabels.delete(result);
     result.textContent=r.ok?"":r.error;
     if(r.ok && action==="oauth"){
-      result.textContent="Подтвердите доступ в браузере.";
-      if(dx)result.textContent+=" При ID2051 включите «Оповещения и вебхуки» в приложении DonateX. При ID2052 скопируйте актуальный Client ID. Затем повторите вход.";
+      statusText(result,() => tr("Подтвердите доступ в браузере.") + (dx ? tr(" При ID2051 включите «Оповещения и вебхуки» в приложении DonateX. При ID2052 скопируйте актуальный Client ID. Затем повторите вход.") : ""));
     }
     if(dx && action==="disconnect" && r.ok){oauth=true;showMethod();}
     await refreshFeeds();
@@ -3010,8 +3059,8 @@ async function refreshFeeds(){
   let data;
   try {data=await read("/api/donations");} catch {}
   if(seq!==feedRequest || !sheet.open)return;
-  if (!data?.sources || data.instance!==settingsInstance) return text("feed-last","Не удалось проверить подключение");
-  const labels={renew:"Нужен вход",paused:"Приём выключен",waiting:"Ключ сохранён",online:"Подключено",connecting:"Подключаю…",off:"Не подключено",retry:"Повторяю…",vault:"Проверьте доступ"};
+  if (!data?.sources || data.instance!==settingsInstance) return text("feed-last",tr("Не удалось проверить подключение"));
+  const labels={renew:tr("Нужен вход"),paused:tr("Приём выключен"),waiting:tr("Ключ сохранён"),online:tr("Подключено"),connecting:tr("Подключаю…"),off:tr("Не подключено"),retry:tr("Повторяю…"),vault:tr("Проверьте доступ")};
   for(const [name,controls] of providerFields){
     const src=data.sources[name];
     if(!src) continue;
@@ -3024,7 +3073,7 @@ async function refreshFeeds(){
     if(name==="donationalerts")address.textContent=data.redirect;
     if(name==="donatex" && address.textContent!==data.donatex_redirect)address.textContent=data.donatex_redirect||"";
     if(name==="local")address.textContent=data.endpoint;
-    if(src.saved)result.textContent=src.status==="renew"?"Не удалось обновить доступ DonateX. Проверьте сеть. Если ошибка повторится, отключите сервис и войдите заново.":src.status==="retry"?"Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически.":"";
+    if(src.saved)statusText(result,() => src.status==="renew"?tr("Не удалось обновить доступ DonateX. Проверьте сеть. Если ошибка повторится, отключите сервис и войдите заново."):src.status==="retry"?tr("Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически."):"");
   }
   text("feed-last",data.last||"");
 }
@@ -3033,10 +3082,10 @@ setInterval(refreshFeeds,2500);
 function sourceHint() {
   const youtube = $("s-youtube").checked, cloud = $("s-soundcloud").checked;
   text("source-hint", youtube
-    ? cloud ? "Поиск по названию работает через YouTube. Если трек недоступен, плеер ищет его на SoundCloud."
-      : "Для поиска и заказов доступны названия и ссылки на YouTube."
-    : cloud ? "Принимаются только ссылки на SoundCloud. Для поиска по названию включите YouTube."
-      : "Новые заказы и добавление по ссылке отключены. Включите хотя бы один источник.");
+    ? cloud ? tr("Поиск по названию работает через YouTube. Если трек недоступен, плеер ищет его на SoundCloud.")
+      : tr("Для поиска и заказов доступны названия и ссылки на YouTube.")
+    : cloud ? tr("Принимаются только ссылки на SoundCloud. Для поиска по названию включите YouTube.")
+      : tr("Новые заказы и добавление по ссылке отключены. Включите хотя бы один источник."));
 }
 for (const field of [$("s-youtube"), $("s-soundcloud")]) field.onchange = () => {
   sourceHint();
@@ -3045,7 +3094,7 @@ for (const field of [$("s-youtube"), $("s-soundcloud")]) field.onchange = () => 
   return queueEdit(field,"music_sites",sites,0);
 };
 for (const [id,key] of Object.entries({
-  "dev-self":"device_self", "dev-stream":"device_stream", prefetch:"prefetch_count", "widget-theme":"widget_theme",
+  language:"language", "dev-self":"device_self", "dev-stream":"device_stream", prefetch:"prefetch_count", "widget-theme":"widget_theme",
   first:"orders_first", norm:"normalize", "cover-transition":"cover_transition", "music-glow":"music_glow",
   views:"music_min_views", likes:"music_min_likes", max:"music_max_minutes", proxy:"music_proxy"
 })) {
@@ -3069,10 +3118,10 @@ for (const [id,key] of Object.entries({
       : number || id === "prefetch" ? +v : v;
     let error = "";
     if (number && (!v || !Number.isInteger(value) || value < 0 || value > (id === "max" ? 600 : 2000000000)))
-      error = id === "max" ? "Введите целое число от 0 до 600" : "Введите целое число от 0 до 2 000 000 000";
+      error = () => id === "max" ? tr("Введите целое число от 0 до 600") : tr("Введите целое число от 0 до 2 000 000 000");
     if (id === "proxy" && v) {
       try { if (new URL(v).protocol !== "http:" || !v.startsWith("http://")) throw Error(); }
-      catch { error = "Прокси — только http://хост:порт"; }
+      catch { error = () => tr("Прокси — только http://хост:порт"); }
     }
     return queueEdit(field, key, value, delay, error);
   };
@@ -3083,16 +3132,16 @@ for (const [id,key] of Object.entries({
 }
 function bridgeInfo(s=S) {
   const b=s?.bridge || {};
-  if (!b.installed) return "CP Player Bridge подключит виджет к OBS Studio 33.";
-  if (s.obs_status==="busy") return "Bridge подключён к другому экземпляру плеера.";
-  if (!b.online) return "Запустите OBS заново. Если Bridge не появился, проверьте его в менеджере плагинов.";
-  if (!b.api) return "Проверьте, включён ли встроенный плагин obs-websocket в OBS.";
-  if (!b.shader) return "Связь установлена, но видеокарта не запустила эффект стекла.";
-  if (s.obs_status==="hidden") return "Включите видимость виджета в активной сцене OBS.";
-  if (s.obs_status==="missing") return "Нет виджета в активной сцене. Если он уже добавлен, проверьте видимость и вынесите его из группы.";
-  if (!b.glass) return "Поместите виджет целиком на холст без группы, поворота и обрезки. Оставьте одну копию каждого размера.";
-  if (s.widget_theme==="glass" && !b.drawing) return "Жду кадр виджета. Проверьте, что источник полностью внутри холста.";
-  return "Виджет найден на холсте. Доступно «Жидкое стекло».";
+  if (!b.installed) return tr("Luma Bridge подключит виджет к OBS Studio 33.");
+  if (s.obs_status==="busy") return tr("Bridge подключён к другому экземпляру плеера.");
+  if (!b.online) return tr("Запустите OBS заново. Если Bridge не появился, проверьте его в менеджере плагинов.");
+  if (!b.api) return tr("Проверьте, включён ли встроенный плагин obs-websocket в OBS.");
+  if (!b.shader) return tr("Связь установлена, но видеокарта не запустила эффект стекла.");
+  if (s.obs_status==="hidden") return tr("Включите видимость виджета в активной сцене OBS.");
+  if (s.obs_status==="missing") return tr("Нет виджета в активной сцене. Если он уже добавлен, проверьте видимость и вынесите его из группы.");
+  if (!b.glass) return tr("Поместите виджет целиком на холст без группы, поворота и обрезки. Оставьте одну копию каждого размера.");
+  if (s.widget_theme==="glass" && !b.drawing) return tr("Жду кадр виджета. Проверьте, что источник полностью внутри холста.");
+  return tr("Виджет найден на холсте. Доступно «Жидкое стекло».");
 }
 
 function updateBridge(s) {
@@ -3102,54 +3151,54 @@ function updateBridge(s) {
   remove.classList.toggle("hidden",!pending && !bridgePresent && !b.installed);
   remove.classList.toggle("pending",pending);
   remove.disabled=s?.obs_status==="busy" && !pending;
-  text("bridge-remove-text",pending?"Отменить удаление Bridge":"Удалить CP Player Bridge");
+  text("bridge-remove-text",pending?tr("Отменить удаление Bridge"):tr("Удалить Luma Bridge"));
   $("bridge-wait").classList.toggle("hidden",!pending);
   $("bridge-install").disabled=$("bridge-audio").disabled=pending;
   text("bridge-state",bridgeInfo(s));
   const missing=b.api && s.obs_status==="missing";
   $("bridge-install").classList.toggle("hidden",!!b.online && !missing);
-  text("bridge-install",missing?"Добавить виджет":b.installed?"Проверить":"Подключить");
+  text("bridge-install",missing?tr("Добавить виджет"):b.installed?tr("Проверить"):tr("Подключить"));
   const ready=b.online && b.api && b.shader && b.glass && !missing && (s.widget_theme!=="glass" || b.drawing);
   $("widget-notice").classList.toggle("hidden",!!ready);
   $("widget-ready").classList.toggle("hidden",!ready);
   $("widget-ready").title=$("bridge-state").textContent;
-  text("bridge-title",b.online?"Виджет в OBS":"Автонастройка виджета");
+  text("bridge-title",b.online?tr("Виджет в OBS"):tr("Автонастройка виджета"));
   $("obs-setup").classList.toggle("hidden",!!b.installed);
   const active=b.audio && b.receiving;
   $("audio-notice").classList.toggle("hidden",!!active);
   $("audio-ready").classList.toggle("hidden",!active);
-  $("audio-ready").title="В микшере OBS — «CP Player · Музыка».";
-  text("audio-title",b.audio?"Проверьте звук в OBS":"Автонастройка звука");
+  $("audio-ready").title=tr("Откройте источник музыки в микшере OBS.");
+  text("audio-title",b.audio?tr("Проверьте звук в OBS"):tr("Автонастройка звука"));
   text("audio-state",b.audio
-    ? "Нет связи с источником музыки в активной сцене."
-    : "Bridge добавит музыку в микшер OBS с отдельной громкостью.");
-  text("bridge-audio",b.audio?"Проверить":"Настроить");
+    ? tr("Нет связи с источником музыки в активной сцене.")
+    : tr("Bridge добавит музыку в микшер OBS с отдельной громкостью."));
+  text("bridge-audio",b.audio?tr("Проверить"):tr("Настроить"));
   $("bridge-audio").classList.toggle("hidden",!!active);
 }
 
 function bridgePrompt(purpose) {
-  if(S?.bridge_removing) return toast("Сначала отмените удаление Bridge в настройках виджета.");
+  if(S?.bridge_removing) return toast(tr("Сначала отмените удаление Bridge в настройках виджета."));
   const b=S?.bridge || {};
   const audio=purpose==="audio";
   const setup=audio && b.online;
   const widget=!audio && b.api && S.obs_status==="missing";
   const blocked=S?.obs_status==="busy" || !audio && !widget && b.online;
-  const title=widget?"Добавить виджет":setup?"Звук в OBS":purpose==="glass"?"Жидкое стекло":"CP Player Bridge";
+  const title=widget?tr("Добавить виджет"):setup?tr("Звук в OBS"):purpose==="glass"?tr("Жидкое стекло"):"Luma Bridge";
   const details=widget?
-    "Добавим в текущую сцену OBS источник «CP Player · Виджет» размером 500 × 440. Его можно переместить в любой угол холста.":
+    tr("Добавим в текущую сцену OBS источник «Luma · Виджет» размером 500 × 440. Его можно переместить в любой угол холста."):
     setup?
-    "Добавим «CP Player · Музыка» в текущую сцену OBS и выберем отдельный выход плеера со следующего трека. Остальные источники останутся как есть.":
+    tr("Добавим «Luma · Музыка» в текущую сцену OBS и выберем отдельный выход плеера со следующего трека. Остальные источники останутся как есть."):
     blocked?bridgeInfo():
-    "Установим локальный плагин CP Player Bridge для OBS Studio 33 (Windows x64). Он добавит эффект стекла и отдельный источник музыки.";
-  const warning=widget?"Если виджет уже есть, сначала проверьте его видимость и вынесите из группы. Настройка доступна вне эфира и записи.":
-    setup?"Если OBS уже захватывает звук ваших наушников, музыка может дублироваться. Проверьте микшер перед эфиром.":
-    S?.obs_status==="busy"?"Закройте второй плеер. Подключение восстановится автоматически.":
-    blocked?"Стекло станет доступно после проверки плагина и источника.":
-    "После установки нужно полностью закрыть OBS и запустить снова. Эфир не прервётся автоматически.";
+    tr("Установим локальный плагин Luma Bridge для OBS Studio 33 (Windows x64). Он добавит эффект стекла и отдельный источник музыки.");
+  const warning=widget?tr("Если виджет уже есть, сначала проверьте его видимость и вынесите из группы. Настройка доступна вне эфира и записи."):
+    setup?tr("Если OBS уже захватывает звук ваших наушников, музыка может дублироваться. Проверьте микшер перед эфиром."):
+    S?.obs_status==="busy"?tr("Закройте второй плеер. Подключение восстановится автоматически."):
+    blocked?tr("Стекло станет доступно после проверки плагина и источника."):
+    tr("После установки нужно полностью закрыть OBS и запустить снова. Эфир не прервётся автоматически.");
   const instance=S?.instance;
   const note=h("p",{class:"bridge-note",text:details});
   const alert=h("p",{class:"bridge-warning",text:warning});
-  const accept=h("button",{class:"pbtn",text:blocked?"Понятно":widget?"Добавить в OBS":setup?"Настроить в OBS":"Установить Bridge"});
+  const accept=h("button",{class:"pbtn",text:blocked?tr("Понятно"):widget?tr("Добавить в OBS"):setup?tr("Настроить в OBS"):tr("Установить Bridge")});
   if (widget) accept.dataset.addWidget="true";
   accept.onclick=async()=>{
     if (blocked) return menu.close();
@@ -3159,25 +3208,25 @@ function bridgePrompt(purpose) {
       await flushEdits();
       if (instance!==S?.instance || !menu.open || accept.parentNode!==$("menu-items")) return;
       if (edits.has("device_stream")) {
-        note.textContent="Не удалось сохранить выход. Проверьте настройку «На стрим» и повторите.";
+        note.textContent=tr("Не удалось сохранить выход. Проверьте настройку «На стрим» и повторите.");
         accept.disabled=false;
         return;
       }
     }
-    accept.textContent=setup || widget?"Настраиваю…":"Устанавливаю…";
+    accept.textContent=setup || widget?tr("Настраиваю…"):tr("Устанавливаю…");
     const result=await post("/api/cmd",{cmd:widget?"bridge_widget":setup?"bridge_audio":"bridge_install",instance,confirmed:true,canvas:purpose==="canvas"});
     delete accept.dataset.addWidget;
     await tick();
     if (menu.open && accept.parentNode===$("menu-items")) {
-      const widgetTitle=result.existing?"Виджет найден":"Виджет добавлен";
+      const widgetTitle=result.existing?tr("Виджет найден"):tr("Виджет добавлен");
       const widgetNote=result.existing ? S?.bridge?.glass
-        ? "Можно выбрать «Жидкое стекло» в галерее. Положение виджета сохранено."
-        : bridgeInfo() : "Расположите виджет в OBS и выберите его оформление в галерее.";
-      text("menu-title",result.ok ? widget?widgetTitle:setup?"Звук подключён":"Bridge установлен" : "Не удалось подключить");
-      note.textContent=result.ok ? widget?widgetNote:setup?"Громкость эфира меняется ползунком «Зрителям». Новый выход заработает со следующего трека.":
-        "Перезапустите OBS после эфира. "+(audio?"Затем нажмите «Настроить» в разделе «Звук».":purpose==="glass"?"Затем выберите «Жидкое стекло» в галерее.":"Плеер подключится автоматически.") : result.error;
+        ? tr("Можно выбрать «Жидкое стекло» в галерее. Положение виджета сохранено.")
+        : bridgeInfo() : tr("Расположите виджет в OBS и выберите его оформление в галерее.");
+      text("menu-title",result.ok ? widget?widgetTitle:setup?tr("Звук подключён"):tr("Bridge установлен") : tr("Не удалось подключить"));
+      note.textContent=result.ok ? widget?widgetNote:setup?tr("Громкость эфира меняется ползунком «Зрителям». Новый выход заработает со следующего трека."):
+        tr("Перезапустите OBS после эфира. ")+(audio?tr("Затем нажмите «Настроить» в разделе «Звук»."):purpose==="glass"?tr("Затем выберите «Жидкое стекло» в галерее."):tr("Плеер подключится автоматически.")) : result.error;
       alert.classList.add("hidden");
-      accept.textContent="Понятно";
+      accept.textContent=tr("Понятно");
       accept.disabled=false;
       accept.onclick=()=>menu.close();
     }
@@ -3196,12 +3245,12 @@ $("bridge-remove").onclick=async()=>{
   if(S.bridge_removing){
     const r=await post("/api/cmd",{cmd:"bridge_remove_cancel",instance,confirmed:true});
     await tick();
-    if(instance===S?.instance)toast(r.ok?"Удаление отменено":r.error);
+    if(instance===S?.instance)toast(r.ok?tr("Удаление отменено"):r.error);
     return;
   }
-  const note=h("p",{class:"bridge-note",text:"Сцены и источники OBS сохранятся. Если выбрано «Жидкое стекло», его заменит «Островок». Звук через Bridge переключится на один выход."});
-  const warning=h("p",{class:"bridge-warning",text:"Если OBS открыта, завершите эфир и запись, затем закройте OBS. Оставьте плеер открытым до завершения удаления."});
-  const accept=h("button",{class:"pbtn danger",text:"Удалить плагин"});
+  const note=h("p",{class:"bridge-note",text:tr("Сцены и источники OBS сохранятся. Если выбрано «Жидкое стекло», его заменит «Островок». Звук через Bridge переключится на один выход.")});
+  const warning=h("p",{class:"bridge-warning",text:tr("Если OBS открыта, завершите эфир и запись, затем закройте OBS. Оставьте плеер открытым до завершения удаления.")});
+  const accept=h("button",{class:"pbtn danger",text:tr("Удалить плагин")});
   accept.onclick=async()=>{
     if(accept.disabled || instance!==S?.instance || S.bridge_removing)return;
     accept.disabled=true;
@@ -3209,7 +3258,7 @@ $("bridge-remove").onclick=async()=>{
     if(relevant())await flushEdits();
     if(instance!==S?.instance || !menu.open || accept.parentNode!==$("menu-items"))return;
     if(relevant()){
-      warning.textContent="Проверьте несохранённые изменения звука и виджета.";
+      warning.textContent=tr("Проверьте несохранённые изменения звука и виджета.");
       accept.disabled=false;
       return;
     }
@@ -3218,34 +3267,34 @@ $("bridge-remove").onclick=async()=>{
     if(result.ok && !result.pending)bridgePresent=false;
     await tick();
     if(instance!==S?.instance || !menu.open || accept.parentNode!==$("menu-items"))return;
-    text("menu-title",!result.ok?"Не удалось удалить Bridge":result.pending?"Ожидаю выхода из OBS":"Плагин удалён");
+    text("menu-title",!result.ok?tr("Не удалось удалить Bridge"):result.pending?tr("Ожидаю выхода из OBS"):tr("Плагин удалён"));
     note.textContent=!result.ok?result.error:result.pending?
-      "Закройте OBS после эфира и оставьте плеер открытым. В настройках можно отменить удаление.":
-      "Сцены и браузерный виджет сохранены. Если источник «CP Player · Музыка» больше не нужен, его можно убрать из сцены в OBS.";
+      tr("Закройте OBS после эфира и оставьте плеер открытым. В настройках можно отменить удаление."):
+      tr("Сцены и браузерный виджет сохранены. Если источник музыки больше не нужен, его можно убрать из сцены в OBS.");
     warning.classList.add("hidden");
     accept.classList.remove("danger");
     accept.disabled=false;
-    accept.textContent="Понятно";
+    accept.textContent=tr("Понятно");
     accept.onclick=()=>menu.close();
   };
-  openMenu("Удалить CP Player Bridge?",[note,warning,accept]);
+  openMenu(tr("Удалить Luma Bridge?"),[note,warning,accept]);
 };
 $("bridge-install").onclick=()=>bridgePrompt("canvas");
 $("bridge-audio").onclick=()=>bridgePrompt("audio");
 
 function obsStatus(status) {
   const label={
-    offline:"Нет связи с OBS. Проверьте сервер и порт. Повторим автоматически.",
-    password:"OBS запрашивает пароль сервера. Вставьте его ниже.",
-    rejected:"OBS отклонил пароль. Проверьте данные подключения.",
-    busy:"Bridge подключён к другому экземпляру плеера.",
-    hidden:"Виджет скрыт в активной сцене OBS.",
-    missing:"OBS подключён. Не вижу виджет в активной сцене. Проверьте адрес и вынесите источник из группы.",
-    multiple:"В сцене несколько копий виджета. Оставьте одну видимую копию каждого размера.",
-    unsupported:"Не могу определить границы. Уберите поворот, отражение и ограничивающую рамку в OBS.",
-    ready:"OBS подключён · направление выбирается автоматически"
-  }[status] || "Подключаюсь к OBS…";
-  text("obs-state",S?.bridge?.installed && status==="offline" ? "Жду подключения Bridge…" : label);
+    offline:tr("Нет связи с OBS. Проверьте сервер и порт. Повторим автоматически."),
+    password:tr("OBS запрашивает пароль сервера. Вставьте его ниже."),
+    rejected:tr("OBS отклонил пароль. Проверьте данные подключения."),
+    busy:tr("Bridge подключён к другому экземпляру плеера."),
+    hidden:tr("Виджет скрыт в активной сцене OBS."),
+    missing:tr("OBS подключён. Не вижу виджет в активной сцене. Проверьте адрес и вынесите источник из группы."),
+    multiple:tr("В сцене несколько копий виджета. Оставьте одну видимую копию каждого размера."),
+    unsupported:tr("Не могу определить границы. Уберите поворот, отражение и ограничивающую рамку в OBS."),
+    ready:tr("OBS подключён · направление выбирается автоматически")
+  }[status] || tr("Подключаюсь к OBS…");
+  text("obs-state",S?.bridge?.installed && status==="offline" ? tr("Жду подключения Bridge…") : label);
   $("obs-state").classList.toggle("ready",status==="ready");
   $("obs-link").classList.toggle("hidden",!$("s-obs-canvas").checked ||
     (status==="ready" && S?.bridge?.installed && !$("widget-ready").classList.contains("hidden")));
@@ -3266,7 +3315,7 @@ $("s-obs-canvas").onchange = () => {
 $("s-obs-port").onchange = () => {
   const field=$("s-obs-port"), port=Number(field.value);
   const valid=Number.isInteger(port) && port>0 && port<=65535;
-  return queueEdit(field,"obs_port",port,0,valid ? "" : "Порт OBS должен быть от 1 до 65535");
+  return queueEdit(field,"obs_port",port,0,valid ? "" : () => tr("Порт OBS должен быть от 1 до 65535"));
 };
 const obsPassword=$("s-obs-password");
 function updateObsPassword(forget=false) {
@@ -3308,7 +3357,7 @@ for (const id of ["tw-title","tw-cost","tw-cd","tw-prompt"]) {
     const value = rewardBody();
     const valid = value.title.trim() && +$("tw-cost").value >= 1 && Number.isInteger(value.cost)
       && value.cooldown >= 0 && value.cooldown <= 604800 && Number.isInteger(value.cooldown);
-    return queueEdit(field,"reward",value,700,valid ? "" : "Проверьте название, цену и перезарядку");
+    return queueEdit(field,"reward",value,700,valid ? "" : () => tr("Проверьте название, цену и перезарядку"));
   };
 }
 addEventListener("pagehide",flushEdits);
@@ -3320,9 +3369,53 @@ document.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
     const r = document.createRange(); r.selectNodeContents($(b.dataset.copy));
     getSelection().removeAllRanges(); getSelection().addRange(r); document.execCommand("copy");
   }
-  toast("Скопировано");
+  toast(tr("Скопировано"));
 });
 
+// The server resolves the system default. Never reload the form on a language
+// change: a second panel may have a pending edit, password or search in progress.
+function syncLanguage(s) {
+  if (s.language && !edits.has("language")) $("s-language").value = s.language;
+  if (!PanelI18n.setLanguage(s.lang)) return;
+  queueKey = upcomingKey = twKey = "";
+  histRev = -1;
+  if (loadingTimer != null) {
+    clearTimeout(loadingTimer);
+    loadingTimer = null;
+    text("state",tr("Подготовка…"));
+  }
+  hideModeTip();
+  if (banTarget) clearBan();
+  for (const tile of tiles) labelTile(tile);
+  if (galleryButton) galleryButton.setAttribute("aria-label",galleryButton.title=tr("Закрыть галерею"));
+  if (lib) {
+    renderLists();
+    renderBlacklist();
+  }
+  if (sheet.open) labelSheet(sheet.dataset.view);
+  if (menu.open && !$("pl-new").classList.contains("hidden")) text("menu-title",tr("Новый плейлист"));
+  if (menu.open && !$("q-import").classList.contains("hidden")) text("menu-title",tr("Добавить в очередь"));
+  if (editRid == null) text("tw-form-title",tr("Новая награда"));
+  else text("tw-form-title",tr("Изменить «{0}»",tw?.rewards.find(r => r.id === editRid)?.title || $("tw-title").value));
+  for (const {showMethod} of providerFields.values()) showMethod();
+  for (const [el,format] of statusLabels) el.textContent = format();
+  if (settingsInstance != null) {
+    for (const id of ["s-dev-self","s-dev-stream"]) {
+      const field = $(id);
+      for (const option of field.children) {
+        if (!option.value) option.textContent = id === "s-dev-self" ? tr("По умолчанию") : tr("Один выход");
+        else if (option.dataset.missing != null) option.textContent = option.value + tr(" — не найдено");
+      }
+      field.title = field.selectedOptions?.[0]?.textContent || "";
+    }
+    sourceHint();
+    describePaid();
+    labelRanges();
+    refreshFeeds();
+  }
+  saveStatus();
+}
+PanelI18n.capture();
 {  // вкладка из ссылки (/panel#lists) или последняя открытая
   let t = location.hash.slice(1);
   if (!t) try { t = localStorage.getItem("cp-tab"); } catch (e) {}

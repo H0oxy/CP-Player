@@ -17,7 +17,7 @@ fn read_rows(path: &Path) -> Result<Option<VecDeque<Value>>> {
             && (v["status"] != "pending"
                 || (!string(v, "oid").is_empty()
                     && matches!(string(v, "decision"), "played" | "refund" | "refused")))),
-        "Неверная запись в истории"
+        crate::i18n::text("Неверная запись в истории", "Invalid history entry")
     );
     Ok(Some(rows))
 }
@@ -49,7 +49,10 @@ impl Engine {
             }
             Err(err) => {
                 if !self.history_blocked {
-                    self.notice(format!("Не удалось прочитать историю заказов. Восстановление Twitch приостановлено: {err}"));
+                    self.notice(crate::tr!(
+                        "Не удалось прочитать историю заказов. Восстановление Twitch приостановлено: {err}",
+                        "Could not read request history. Twitch recovery paused: {err}"
+                    ));
                 }
                 self.history_blocked = true;
             }
@@ -73,11 +76,15 @@ impl Engine {
         }
         if let Err(e) = store::write_json(&path, &self.log) {
             if !recovering {
-                store::write_json(&rescue, &self.log).context(
+                store::write_json(&rescue, &self.log).context(crate::i18n::text(
                     "Не удалось записать и резервную копию. Решения пока только в памяти",
-                )?;
+                    "Could not save the backup either. Request decisions are only in memory",
+                ))?;
             }
-            return Err(e.context("Решения в history.pending.json"));
+            return Err(e.context(crate::i18n::text(
+                "Решения в history.pending.json",
+                "Request decisions saved to history.pending.json",
+            )));
         }
         if recovering {
             fs::remove_file(rescue)?;
@@ -97,8 +104,9 @@ impl Engine {
             Err(e) => {
                 self.history_dirty = true;
                 if !was_dirty {
-                    self.notice(format!(
-                        "История заказов: {e:#}. Повторю запись автоматически"
+                    self.notice(crate::tr!(
+                        "История заказов: {e:#}. Повторю запись автоматически",
+                        "Request history: {e:#}. Saving will retry automatically"
                     ));
                 }
             }
@@ -118,7 +126,10 @@ impl Engine {
             .find(|r| r["status"] == "pending" && r["oid"] == oid)
         {
             row["status"] = json!("unconfirmed");
-            row["reason"] = json!("Награда удалена. Twitch не подтвердил решение по баллам");
+            row["reason"] = json!(crate::i18n::text(
+                "Награда удалена. Twitch не подтвердил решение по баллам",
+                "Reward deleted. Twitch did not confirm the points transaction"
+            ));
             self.save_history();
         }
     }
@@ -132,7 +143,14 @@ impl Engine {
             json!({"title":text}),
             user.into(),
         );
-        self.record("refund", &item, "Заказ получен вне сеанса");
+        self.record(
+            "refund",
+            &item,
+            crate::i18n::text(
+                "Заказ получен вне сеанса",
+                "Request received outside the session",
+            ),
+        );
         self.save_history();
     }
 }

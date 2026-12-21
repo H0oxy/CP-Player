@@ -69,7 +69,10 @@ impl Session {
                 && id
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"-._~".contains(&c)),
-            "Введите Client ID публичного приложения DonateX"
+            crate::i18n::text(
+                "Введите Client ID публичного приложения DonateX",
+                "Enter the Client ID of your public DonateX app"
+            )
         );
         let login = Login {
             client_id: id.to_owned(),
@@ -98,7 +101,10 @@ impl Session {
             self.login.as_ref().is_some_and(
                 |l| l.started.elapsed() < Duration::from_secs(600) && state == &l.state
             ),
-            "Ссылка устарела. Начните вход в DonateX заново из плеера"
+            crate::i18n::text(
+                "Ссылка устарела. Начните вход в DonateX заново из плеера",
+                "This link has expired. Restart DonateX sign-in from the player"
+            )
         );
         Ok((self.generation, self.login.take().unwrap()))
     }
@@ -106,10 +112,17 @@ impl Session {
     fn save(&mut self, link: &Link, generation: u64, grant: Grant) -> Result<()> {
         ensure!(
             self.generation == generation,
-            "Подключение DonateX изменилось. Повторите вход"
+            crate::i18n::text(
+                "Подключение DonateX изменилось. Повторите вход",
+                "The DonateX connection has changed. Sign in again"
+            )
         );
-        credentials::write(&link.path, &json!(grant))
-            .map_err(|e| anyhow::anyhow!("Не удалось сохранить доступ DonateX в Windows. {e}"))?;
+        credentials::write(&link.path, &json!(grant)).map_err(|e| {
+            anyhow::anyhow!(crate::tr!(
+                "Не удалось сохранить доступ DonateX в Windows. {e}",
+                "Could not save your DonateX credentials in Windows. {e}"
+            ))
+        })?;
         *link.status.lock() = "waiting";
         link.key.send_replace(Some(grant.access_token.clone()));
         self.grant = Some(grant);
@@ -129,16 +142,28 @@ async fn exchange(url: &str, id: &str, fields: &[(&str, &str)]) -> Result<Grant>
         .form(&params)
         .send()
         .await
-        .context("Не удалось связаться с DonateX")?;
+        .context(crate::i18n::text(
+            "Не удалось связаться с DonateX",
+            "Could not reach DonateX",
+        ))?;
     ensure!(
         response.status().is_success(),
-        "DonateX отклонил запрос. Проверьте тип «Публичное (PKCE)», Client ID и адрес возврата"
+        crate::i18n::text(
+            "DonateX отклонил запрос. Проверьте тип «Публичное (PKCE)», Client ID и адрес возврата",
+            "DonateX rejected the request. Check the Public (PKCE) app type, Client ID and redirect URI"
+        )
     );
-    let payload: Value = response.json().await.context("Неверный ответ DonateX")?;
+    let payload: Value = response.json().await.context(crate::i18n::text(
+        "Неверный ответ DonateX",
+        "Invalid response from DonateX",
+    ))?;
     if let Some(scope) = payload["scope"].as_str() {
         ensure!(
             scope.split_whitespace().any(|s| s == "donations.subscribe"),
-            "Разрешите «Оповещения и вебхуки» в DonateX"
+            crate::i18n::text(
+                "Разрешите «Оповещения и вебхуки» в DonateX",
+                "Allow notifications and webhooks in DonateX"
+            )
         );
     }
     let read = |field: &str| {
@@ -150,12 +175,20 @@ async fn exchange(url: &str, id: &str, fields: &[(&str, &str)]) -> Result<Grant>
     let lifetime = payload["expires_in"].as_u64().unwrap_or(3600);
     ensure!(
         lifetime > 60,
-        "DonateX вернул истекающий ключ. Повторите вход"
+        crate::i18n::text(
+            "DonateX вернул истекающий ключ. Повторите вход",
+            "The DonateX token is about to expire. Sign in again"
+        )
     );
     Ok(Grant {
-        access_token: read("access_token").context("DonateX не предоставил доступ")?,
-        refresh_token: read("refresh_token")
-            .context("DonateX не предоставил ключ обновления. Подтвердите доступ заново")?,
+        access_token: read("access_token").context(crate::i18n::text(
+            "DonateX не предоставил доступ",
+            "DonateX did not grant access",
+        ))?,
+        refresh_token: read("refresh_token").context(crate::i18n::text(
+            "DonateX не предоставил ключ обновления. Подтвердите доступ заново",
+            "DonateX did not return a refresh token. Authorize the app again",
+        ))?,
         expires_at: now().saturating_add(lifetime),
         client_id: id.to_owned(),
     })
@@ -178,7 +211,10 @@ async fn complete(session: &Mutex<Session>, link: &Link, d: &Value, url: &str) -
     let code = d["code"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 4096)
-        .context("Вход в DonateX отменён")?;
+        .context(crate::i18n::text(
+            "Вход в DonateX отменён",
+            "DonateX sign-in canceled",
+        ))?;
     let (generation, login) = session.lock().take_login(&d["state"])?;
     let grant = exchange(
         url,

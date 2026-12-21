@@ -23,11 +23,13 @@ impl Parts {
         if value.get("dx_chunks").is_none() {
             return Ok(None);
         }
-        let parts: Self =
-            serde_json::from_value(value.clone()).context("Повреждена запись DonateX")?;
+        let parts: Self = serde_json::from_value(value.clone()).context(crate::i18n::text(
+            "Повреждена запись DonateX",
+            "Corrupted DonateX credential",
+        ))?;
         ensure!(
             (1..=MAX_CHUNKS).contains(&parts.dx_chunks),
-            "Повреждена запись DonateX"
+            crate::i18n::text("Повреждена запись DonateX", "Corrupted DonateX credential")
         );
         Ok(Some(parts))
     }
@@ -60,8 +62,17 @@ pub(super) fn read(path: &Path) -> Result<Option<Value>> {
     };
     let mut bytes = Vec::new();
     for i in 0..parts.dx_chunks {
-        let part = vault::read(&parts.key(path, i))?.context("Нет части ключа DonateX")?;
-        STANDARD.decode_vec(part.as_str().context("Повреждён ключ DonateX")?, &mut bytes)?;
+        let part = vault::read(&parts.key(path, i))?.context(crate::i18n::text(
+            "Нет части ключа DonateX",
+            "Part of the DonateX key is missing",
+        ))?;
+        STANDARD.decode_vec(
+            part.as_str().context(crate::i18n::text(
+                "Повреждён ключ DonateX",
+                "Corrupted DonateX key",
+            ))?,
+            &mut bytes,
+        )?;
     }
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
@@ -86,7 +97,10 @@ pub(super) fn write(path: &Path, value: &Value) -> Result<()> {
     } else {
         ensure!(
             bytes.len() <= MAX_CHUNKS * CHUNK,
-            "Слишком длинный ключ DonateX"
+            crate::i18n::text(
+                "Слишком длинный ключ DonateX",
+                "The DonateX key is too long"
+            )
         );
         let next = Parts {
             dx_chunks: bytes.len().div_ceil(CHUNK),

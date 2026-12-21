@@ -12,7 +12,7 @@ const WidgetThemes = (() => {
       <path fill="#ffb128" d="M12 5l6-3v12h-3v-2h2V6l-4 2v8H8v-2h4z"/>
       <path fill="#fff8b6" d="M12 5l6-3v1l-6 3zM8 14h3v1H8z"/>
     </svg>
-    <b>CP Плеер</b><div class="xpKeys"><i></i><i></i><i></i></div>
+    <b>Luma</b><div class="xpKeys"><i></i><i></i><i></i></div>
   </div>`;
   const xpInfo = `<div class="xpInfo">
     <img class="pCover" data-cover alt="">
@@ -179,6 +179,7 @@ const WidgetThemes = (() => {
     shadow.append(link,frame);
     let k = -1, root, full, card, notice, parent, artwork, fullMeter, cardMeter;
     let mode = "hidden", playing = false, current, orderId, status, fx = true;
+    let lang = document.documentElement.lang;
     let hideTimer, scrollAt = 0, lastTime = 0, lastDuration = 0;
     const silence = [0,0,0,0,0,0];
     let levels = silence, nextFrame = 0, previous = 0, left = 0, right = 0;
@@ -295,13 +296,14 @@ const WidgetThemes = (() => {
     }
 
     function updateText(n) {
+      const by = lang === "en" ? "requested by " : "заказал ";
+      const subtitle = (n.kind==="order" && n.user ? [by+n.user,n.artist] : [n.artist,n.playlist])
+        .filter(Boolean).join(" · ");
       for (const layer of [full,card]) {
         const title = layer.querySelector(".title"), artist = layer.querySelector(".artist");
-        const subtitle = (n.kind==="order" && n.user ? ["заказал "+n.user,n.artist] : [n.artist,n.playlist])
-          .filter(Boolean).join(" · ");
         title.toggleAttribute("data-long",n.title?.length > 17);
         artist.toggleAttribute("data-long",subtitle.length > 22);
-        WidgetMotion.line(title,n.title || "Без названия");
+        WidgetMotion.line(title,n.title || (lang === "en" ? "Untitled" : "Без названия"));
         if (subtitle) WidgetMotion.line(artist,subtitle);
         else artist.replaceChildren();
       }
@@ -357,7 +359,7 @@ const WidgetThemes = (() => {
     }
 
 
-    function order(data) {
+    function order(data, languageChanged) {
       const same = orderId === data.id;
       const key = [data.status, data.label, data.title, data.image].join("\n");
       if (same && status === key) return;
@@ -365,22 +367,22 @@ const WidgetThemes = (() => {
       orderId = data.id;
       const old = notice.lastElementChild;
       while (notice.childElementCount > 1) notice.firstElementChild.remove();
-      const reuse = same && old && k!==1;
+      const state = data.status === "received" ? "checking" : data.status;
+      const translateOnly = languageChanged && same && old?.dataset.state === state;
+      const reuse = same && old && (k!==1 || translateOnly);
       const box = reuse ? old : document.createElement("div");
       box.className = "toastCard";
       if (box !== old) {
         box.innerHTML = '<img alt=""><span><small></small><strong></strong></span><svg viewBox="0 0 24 24"><path/></svg>';
+        if (k===1) box.querySelector("span").append(document.createElement("em"));
         notice.append(box);
       }
-      const denied = data.status === "rejected", waiting = data.status === "received";
-      box.dataset.state = waiting ? "checking" : data.status;
-      if (k===1) {
-        box.querySelector("small").textContent = data.heading;
-        const by = document.createElement("em");
-        by.textContent = data.credit;
-        box.querySelector("span").append(by);
-      } else box.querySelector("small").textContent = data.label;
+      box.querySelector("small").textContent = k===1 ? data.heading : data.label;
+      if (k===1) box.querySelector("em").textContent = data.credit;
       box.querySelector("strong").textContent = data.title;
+      if (translateOnly) return;
+      const denied = data.status === "rejected", waiting = data.status === "received";
+      box.dataset.state = state;
       const img = box.querySelector("img");
       img.onerror = () => { img.onerror = null; img.src = fallback; };
       img.src = data.image || fallback;
@@ -416,6 +418,9 @@ const WidgetThemes = (() => {
         return;
       }
       clearTimeout(hideTimer);
+      // The dock gallery and the viewer both set the document language before rendering.
+      const languageChanged = lang !== document.documentElement.lang;
+      lang = document.documentElement.lang;
       const returning = mode==="notice";
       const reshape = state!==mode;
       const wasPlaying = playing;
@@ -448,13 +453,14 @@ const WidgetThemes = (() => {
       if (k===5) root.classList.toggle("paused",!playing);
       if (state==="notice") {
         lights(0,0);
-        if (data) order(data);
+        if (languageChanged && current) updateText(current);
+        if (data) order(data, languageChanged);
         if (n?.eid === current?.eid) posterCards(cards);
         return;
       }
 
       const newTrack = n && current && n.eid !== current.eid;
-      if (n && (!current || newTrack || n.title !== current.title || n.artist !== current.artist ||
+      if (n && (!current || newTrack || languageChanged || n.title !== current.title || n.artist !== current.artist ||
           n.kind !== current.kind || n.user !== current.user || n.playlist !== current.playlist)) {
         const top = k===1 && root.querySelector('[data-upcoming="0"]');
         const swap = top && !top.hidden && top.naturalWidth && n.kind==="order" && n.thumbnail &&

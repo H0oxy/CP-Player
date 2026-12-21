@@ -40,14 +40,20 @@ fn plugin_dir() -> Result<PathBuf> {
     };
     ensure!(
         result == 0 && size >= 4,
-        "Не найдена установленная OBS Studio для Windows"
+        crate::i18n::text(
+            "Не найдена установленная OBS Studio для Windows",
+            "Could not find OBS Studio for Windows"
+        )
     );
     let path = PathBuf::from(OsString::from_wide(&buffer[..size as usize / 2 - 1]));
     ensure!(
         path.is_absolute()
             && path.join("bin/64bit/obs64.exe").is_file()
             && path.join("core/obs-websocket/obs-websocket.dll").is_file(),
-        "Нужна OBS Studio 33 для Windows x64 со встроенным obs-websocket"
+        crate::i18n::text(
+            "Нужна OBS Studio 33 для Windows x64 со встроенным obs-websocket",
+            "OBS Studio 33 for Windows x64 with the built-in obs-websocket module is required"
+        )
     );
     let plugins = if [
         "portable_mode.txt",
@@ -60,8 +66,11 @@ fn plugin_dir() -> Result<PathBuf> {
     {
         path.join("plugins")
     } else {
-        PathBuf::from(std::env::var_os("ProgramData").context("Не найдена ProgramData")?)
-            .join("obs-studio/plugins")
+        PathBuf::from(std::env::var_os("ProgramData").context(crate::i18n::text(
+            "Не найдена ProgramData",
+            "Could not find ProgramData",
+        ))?)
+        .join("obs-studio/plugins")
     };
     Ok(plugins.join("cp-player-bridge"))
 }
@@ -69,13 +78,17 @@ fn plugin_dir() -> Result<PathBuf> {
 pub fn install() -> Result<()> {
     #[cfg(windows)]
     {
-        deploy(&plugin_dir()?).context(
+        deploy(&plugin_dir()?).context(crate::i18n::text(
             "Не удалось установить Bridge. Закройте OBS и проверьте права на папку плагинов",
-        )
+            "Could not install Bridge. Close OBS and check the plug-ins folder permissions",
+        ))
     }
     #[cfg(not(windows))]
     {
-        bail!("Нужна Windows x64")
+        bail!(crate::i18n::text(
+            "Нужна Windows x64",
+            "Windows x64 is required"
+        ))
     }
 }
 
@@ -88,12 +101,21 @@ fn deploy(dir: &Path) -> Result<()> {
         if old == DLL {
             return Ok(());
         }
-        ensure!(removal::ours(&old), "Файл другого плагина уже существует");
+        ensure!(
+            removal::ours(&old),
+            crate::i18n::text(
+                "Файл другого плагина уже существует",
+                "A file from another plug-in already exists"
+            )
+        );
     }
     write_dll(dir, &dest, DLL, existing)?;
     ensure!(
         std::fs::read(dest)? == DLL,
-        "Проверка установленного плагина не прошла"
+        crate::i18n::text(
+            "Проверка установленного плагина не прошла",
+            "Could not verify the installed plug-in"
+        )
     );
     Ok(())
 }
@@ -234,31 +256,54 @@ pub enum SourceSetup {
 }
 
 pub async fn setup_source(audio: bool) -> Result<SourceSetup> {
-    let label = if audio {
-        "CP Player · Музыка"
-    } else {
-        "CP Player · Виджет"
-    };
-    let l = link::get().context("Нет соединения с Bridge")?;
+    let english = crate::i18n::is_en();
+    let label = link::source_names(audio, english)[0].to_string_lossy();
+    let l = link::get().context(crate::i18n::text(
+        "Нет соединения с Bridge",
+        "Cannot connect to Bridge",
+    ))?;
     ensure!(
         link::recent(&l.obs),
-        "Перезапустите OBS для загрузки Bridge"
+        crate::i18n::text(
+            "Перезапустите OBS для загрузки Bridge",
+            "Restart OBS to load Bridge"
+        )
     );
-    l.result.store(0, SeqCst);
+    l.result
+        .store(if english { link::PENDING_EN } else { 0 }, SeqCst);
     l.setup.store(if audio { 1 } else { 2 }, SeqCst);
     for _ in 0..80 {
         tokio::time::sleep(Duration::from_millis(50)).await;
         match l.result.load(SeqCst) {
             1 if !audio || link::within(&l.active, 200) => return Ok(SourceSetup::Ready),
-            2 => bail!("Остановите трансляцию и запись перед настройкой сцены"),
-            3 => bail!("OBS не удалось добавить источник"),
-            4 => bail!("Имя «{label}» уже занято другим источником"),
+            2 => bail!(crate::i18n::text(
+                "Остановите трансляцию и запись перед настройкой сцены",
+                "Stop streaming and recording before setting up the scene"
+            )),
+            3 => bail!(crate::i18n::text(
+                "OBS не удалось добавить источник",
+                "OBS could not add the source"
+            )),
+            4 => bail!(crate::tr!(
+                "Имя «{label}» уже занято другим источником",
+                "Another source is already named “{label}”"
+            )),
             5 if !audio => return Ok(SourceSetup::ExistingWidget),
             _ => {}
         }
     }
     l.setup.store(0, SeqCst);
-    bail!("Проверьте, что источник «{label}» включён в активной сцене OBS")
+    bail!(if audio {
+        crate::i18n::text(
+            "Проверьте, что источник музыки включён в активной сцене OBS",
+            "Make sure the music source is enabled in the active OBS scene",
+        )
+    } else {
+        crate::i18n::text(
+            "Проверьте, что виджет включён в активной сцене OBS",
+            "Make sure the widget is enabled in the active OBS scene",
+        )
+    })
 }
 
 pub struct Sender {
@@ -322,6 +367,23 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_lookup_keeps_both_locales_and_existing_scenes() {
+        for audio in [false, true] {
+            let [ru, en, old] = link::source_names(audio, false);
+            assert_eq!(link::source_names(audio, true), [en, ru, old]);
+            assert!(old.to_bytes().starts_with(b"CP Player"));
+            assert_eq!(
+                en,
+                if audio {
+                    c"Luma · Music"
+                } else {
+                    c"Luma · Widget"
+                }
+            );
+        }
+    }
+
     #[test]
     fn install_is_idempotent_and_preserves_a_foreign_dll() {
         let temp = tempfile::tempdir().unwrap();

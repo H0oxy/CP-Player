@@ -61,7 +61,10 @@ pub fn allow(page: &str, settings: &Value) -> Result<()> {
             let domain = s.trim().trim_start_matches("www.");
             !domain.is_empty() && (h == domain || h.ends_with(&format!(".{domain}")))
         });
-    ensure!(http(page) && allowed, "сайт {h} не разрешён");
+    ensure!(
+        http(page) && allowed,
+        crate::tr!("сайт {h} не разрешён", "the site {h} is not allowed")
+    );
     Ok(())
 }
 
@@ -73,7 +76,10 @@ pub fn query(text: &str, settings: &Value) -> Result<String> {
     static DOMAIN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^([\w-]+\.)+[a-z]{2,}(/\S*)?$").unwrap());
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let first = text.split_whitespace().next().context("пустой заказ")?;
+    let first = text
+        .split_whitespace()
+        .next()
+        .context(crate::i18n::text("пустой заказ", "empty request"))?;
     if first.contains("://") || DOMAIN.is_match(first) {
         let page = if first.contains("://") {
             first.to_owned()
@@ -83,31 +89,63 @@ pub fn query(text: &str, settings: &Value) -> Result<String> {
         allow(&page, settings)?;
         return Ok(page);
     }
-    allow("https://youtube.com", settings).context("нужна ссылка, поиск по YouTube отключён")?;
+    allow("https://youtube.com", settings).context(crate::i18n::text(
+        "нужна ссылка, поиск по YouTube отключён",
+        "YouTube search is off. Enter a link",
+    ))?;
     Ok(format!("ytsearch1:{text}"))
 }
 
 fn check(info: &Value, settings: &Value) -> Result<()> {
-    ensure!(!live(info), "прямые трансляции не заказываются");
+    ensure!(
+        !live(info),
+        crate::i18n::text(
+            "прямые трансляции не заказываются",
+            "live streams cannot be requested"
+        )
+    );
     allow(string(info, "webpage_url"), settings)?;
     let limit = settings["music_max_minutes"].as_u64().unwrap_or_default();
     if limit > 0 {
         let dur = info["duration"]
             .as_f64()
             .filter(|n| *n > 0.)
-            .context("неизвестна длительность")?;
-        ensure!(dur <= limit as f64 * 60., "длиннее {limit} мин");
+            .context(crate::i18n::text(
+                "неизвестна длительность",
+                "unknown duration",
+            ))?;
+        ensure!(
+            dur <= limit as f64 * 60.,
+            crate::tr!("длиннее {limit} мин", "longer than {limit} min")
+        );
     }
     for (field, key, label) in [
-        ("view_count", "music_min_views", "просмотров"),
-        ("like_count", "music_min_likes", "лайков"),
+        (
+            "view_count",
+            "music_min_views",
+            crate::i18n::text("просмотров", "views"),
+        ),
+        (
+            "like_count",
+            "music_min_likes",
+            crate::i18n::text("лайков", "likes"),
+        ),
     ] {
         let min = settings[key].as_u64().unwrap_or_default();
         if min > 0 {
-            let actual = info[field]
-                .as_u64()
-                .with_context(|| format!("площадка не показывает число {label}"))?;
-            ensure!(actual >= min, "{actual} {label}, нужно от {min}");
+            let actual = info[field].as_u64().with_context(|| {
+                crate::tr!(
+                    "площадка не показывает число {label}",
+                    "the source does not report the number of {label}"
+                )
+            })?;
+            ensure!(
+                actual >= min,
+                crate::tr!(
+                    "{actual} {label}, нужно от {min}",
+                    "{label}: {actual}, minimum {min}"
+                )
+            );
         }
     }
     Ok(())
@@ -115,7 +153,7 @@ fn check(info: &Value, settings: &Value) -> Result<()> {
 
 pub fn sanitize(error: &str) -> String {
     static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)https?://\S+").unwrap());
-    let clean = URL.replace_all(error, "<ссылка>");
+    let clean = URL.replace_all(error, crate::i18n::text("<ссылка>", "<link>"));
     clean.trim().chars().take(400).collect()
 }
 
@@ -176,6 +214,7 @@ pub fn connection_lost(error: &anyhow::Error) -> bool {
         "503 service unavailable",
         "504 gateway timeout",
         "нет данных от ffmpeg",
+        "no data from ffmpeg",
     ]
     .iter()
     .any(|needle| message.contains(needle))
@@ -197,19 +236,29 @@ fn extraction_error(stderr: &str) -> anyhow::Error {
             } else {
                 format!(" ({owner})")
             };
-            return Unavailable(format!(
-                "YouTube заблокировал видео по требованию правообладателя{suffix}"
+            return Unavailable(crate::tr!(
+                "YouTube заблокировал видео по требованию правообладателя{suffix}",
+                "YouTube blocked this video at the request of the copyright holder{suffix}"
             ))
             .into();
         }
         if lower.contains("on copyright grounds") || lower.contains("due to a copyright claim") {
-            return Unavailable("YouTube заблокировал видео по требованию правообладателя".into())
-                .into();
+            return Unavailable(
+                crate::i18n::text(
+                    "YouTube заблокировал видео по требованию правообладателя",
+                    "YouTube blocked this video at the request of the copyright holder",
+                )
+                .into(),
+            )
+            .into();
         }
     }
     anyhow::anyhow!(
         "yt-dlp: {}",
-        error.lines().next().unwrap_or("ошибка получения трека")
+        error.lines().next().unwrap_or(crate::i18n::text(
+            "ошибка получения трека",
+            "could not retrieve the track"
+        ))
     )
 }
 
@@ -261,7 +310,7 @@ async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
             || query.starts_with("ytsearch1:")
             || query.starts_with("ytsearch5:")
             || query.starts_with("scsearch5:"),
-        "Нужна ссылка HTTP или HTTPS"
+        crate::i18n::text("Нужна ссылка HTTP или HTTPS", "Enter an HTTP or HTTPS link")
     );
     let urgent = URGENT.try_with(|v| *v).ok();
     let _background = background_permit(&BACKGROUND).await?;
@@ -301,13 +350,22 @@ async fn extract(query: &str, proxy: &str, options: &[&str]) -> Result<Value> {
         cmd.args(options).arg("--").arg(query).output(),
     )
     .await
-    .context("истекло время ожидания yt-dlp")?
-    .context("не удалось запустить yt-dlp")?;
+    .context(crate::i18n::text(
+        "истекло время ожидания yt-dlp",
+        "yt-dlp timed out",
+    ))?
+    .context(crate::i18n::text(
+        "не удалось запустить yt-dlp",
+        "could not start yt-dlp",
+    ))?;
     timing(urgent.flatten(), "extract_end");
     if !result.status.success() {
         return Err(extraction_error(&String::from_utf8_lossy(&result.stderr)));
     }
-    serde_json::from_slice(&result.stdout).context("не удалось прочитать данные yt-dlp")
+    serde_json::from_slice(&result.stdout).context(crate::i18n::text(
+        "не удалось прочитать данные yt-dlp",
+        "could not read data from yt-dlp",
+    ))
 }
 
 fn live(e: &Value) -> bool {
@@ -423,7 +481,10 @@ async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
     let read = async |options: &[&str]| {
         let mut data = extract(q, proxy, options).await?;
         if data["entries"].is_array() {
-            ensure!(data["entries"][0].is_object(), "ничего не найдено");
+            ensure!(
+                data["entries"][0].is_object(),
+                crate::i18n::text("ничего не найдено", "no results found")
+            );
             data = data["entries"][0].take();
         }
         Ok(data)
@@ -435,7 +496,10 @@ async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
     let lookup = async |args: &[&str]| {
         tokio::time::timeout_at(deadline, read(args))
             .await
-            .context("YouTube не ответил вовремя")?
+            .context(crate::i18n::text(
+                "YouTube не ответил вовремя",
+                "YouTube timed out",
+            ))?
     };
     if light || q.starts_with("ytsearch1:") {
         return lookup(&opts).await;
@@ -521,7 +585,10 @@ pub async fn vet(text: &str, s: &Value, imminent: bool) -> Result<(Value, Option
     let info = match lookup {
         Err(err) if can_switch => {
             let Ok(original) = fallback::order_meta(&q, proxy).await else {
-                anyhow::bail!("{err}. Укажите исполнителя и название трека вместо ссылки");
+                anyhow::bail!(crate::tr!(
+                    "{err}. Укажите исполнителя и название трека вместо ссылки",
+                    "{err}. Enter the artist and track title instead of a link"
+                ));
             };
             let track = fallback::find(&original, s, true)
                 .await
@@ -554,7 +621,10 @@ pub struct Stream {
 impl Stream {
     fn from_format(format: &Value, info: &Value) -> Result<Self> {
         let url = string(format, "url");
-        ensure!(http(url), "нет доступного потока HTTP");
+        ensure!(
+            http(url),
+            crate::i18n::text("нет доступного потока HTTP", "no HTTP stream available")
+        );
         let mut headers = String::new();
         if let Some(map) = format["http_headers"]
             .as_object()
@@ -588,7 +658,13 @@ pub struct Track {
 }
 
 fn parse_track(info: &Value, proxy: &str) -> Result<Track> {
-    ensure!(!live(info), "прямые трансляции не играют");
+    ensure!(
+        !live(info),
+        crate::i18n::text(
+            "прямые трансляции не играют",
+            "live streams are not supported"
+        )
+    );
     let formats = info["requested_formats"]
         .as_array()
         .map(Vec::as_slice)
@@ -603,7 +679,7 @@ fn parse_track(info: &Value, proxy: &str) -> Result<Track> {
                 .iter()
                 .find(|f| f["acodec"] != "none" && !codec(f, "vcodec") && http(string(f, "url")))
         })
-        .context("нет звука")?;
+        .context(crate::i18n::text("нет звука", "no audio"))?;
     let video = formats
         .iter()
         .find(|f| {
@@ -635,7 +711,10 @@ fn parse_track(info: &Value, proxy: &str) -> Result<Track> {
 }
 
 pub async fn resolve(page: &str, proxy: &str) -> Result<Track> {
-    ensure!(http(page), "некорректная ссылка на трек");
+    ensure!(
+        http(page),
+        crate::i18n::text("некорректная ссылка на трек", "invalid track link")
+    );
     parse_track(&one(page, proxy, false).await?, proxy)
 }
 
@@ -712,12 +791,40 @@ mod tests {
     }
 
     #[test]
+    fn english_request_errors_keep_the_same_limits_and_hide_stream_urls() {
+        let settings = json!({
+            "language":"en",
+            "music_sites":["youtube.com"],
+            "music_min_likes":2
+        });
+        crate::i18n::activate(&settings);
+        assert_eq!(query("Кино", &settings).unwrap(), "ytsearch1:Кино");
+        let mut track = json!({"webpage_url":"https://youtube.com/watch?v=abc","like_count":1});
+        assert_eq!(
+            check(&track, &settings).unwrap_err().to_string(),
+            "likes: 1, minimum 2"
+        );
+        track["like_count"] = json!(2);
+        check(&track, &settings).unwrap();
+        assert_eq!(
+            sanitize("HTTP 403 https://cdn.test/song?signature=secret"),
+            "HTTP 403 <link>"
+        );
+        crate::i18n::activate(&json!({"language":"ru"}));
+    }
+
+    #[test]
     fn only_a_format_error_needs_manifest_fallback() {
         let missing = extraction_error("ERROR: [youtube] Requested format is not available");
         assert!(missing_format(&missing));
         assert!(!connection_lost(&missing));
         for msg in [
             "YouTube не ответил вовремя",
+            "YouTube timed out",
+            "истекло время ожидания yt-dlp",
+            "yt-dlp timed out",
+            "нет данных от FFmpeg",
+            "no data from FFmpeg",
             "[tls @ 123] IO error: Error number -138 occurred",
             "[tls @ 456] Error in the pull function.",
             "Stream ends prematurely at 1130496, should be 2265067",

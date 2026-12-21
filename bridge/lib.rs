@@ -1,4 +1,4 @@
-//! Native CP Player bridge for OBS on Windows x64. No sockets or driver.
+//! Native Luma bridge for OBS on Windows x64. No sockets or driver.
 #![allow(dead_code)]
 mod api;
 mod cable;
@@ -28,11 +28,11 @@ pub extern "C" fn obs_module_ver() -> u32 {
 }
 #[no_mangle]
 pub extern "C" fn obs_module_name() -> S {
-    c"CP Player Bridge".as_ptr()
+    c"Luma Bridge".as_ptr()
 }
 #[no_mangle]
 pub extern "C" fn obs_module_description() -> S {
-    c"CP Player: Liquid Glass, canvas positioning and direct music output".as_ptr()
+    c"Luma: Liquid Glass, canvas positioning and direct music output".as_ptr()
 }
 #[no_mangle]
 pub unsafe extern "C" fn obs_module_load() -> bool {
@@ -53,11 +53,7 @@ pub unsafe extern "C" fn obs_module_post_load() {
     l.setup.store(0, SeqCst);
     let ok = glass::test();
     GLASS_OK.store(ok, SeqCst);
-    blog(
-        300,
-        c"[CP Player] Bridge loaded, shader=%d".as_ptr(),
-        ok as i32,
-    );
+    blog(300, c"[Luma] Bridge loaded, shader=%d".as_ptr(), ok as i32);
     READY.store(true, SeqCst);
     obs_add_tick_callback(tick, null_mut());
 }
@@ -227,9 +223,12 @@ unsafe extern "C" fn visit(_: P, item: P, data: P) -> bool {
     true
 }
 unsafe fn filter(src: P, enable: bool) {
-    let label = c"CP Player · Glass".as_ptr();
+    let label = c"Luma · Glass".as_ptr();
     let id = c"cp_player_glass".as_ptr();
     let mut f = obs_source_get_filter_by_name(src, label);
+    if f.is_null() {
+        f = obs_source_get_filter_by_name(src, c"CP Player · Glass".as_ptr());
+    }
     if f.is_null() {
         if enable {
             f = obs_source_create_private(id, label, null_mut());
@@ -265,15 +264,16 @@ unsafe extern "C" fn sync(_: P) {
                 }
                 let request = l.setup.swap(0, SeqCst);
                 if request != 0 && link::recent(&l.player) {
+                    let english = l.result.load(SeqCst) == link::PENDING_EN;
                     let result =
                         if obs_frontend_streaming_active() || obs_frontend_recording_active() {
                             2
                         } else {
                             match request {
-                                1 => add_source(scene, None),
+                                1 => add_source(scene, None, english),
                                 2 if scan.hidden || !scan.sources.is_empty() => 5,
                                 2 if (1..=65535).contains(&scan.port) => {
-                                    add_source(scene, Some(scan.port))
+                                    add_source(scene, Some(scan.port), english)
                                 }
                                 _ => 3,
                             }
@@ -317,13 +317,33 @@ unsafe extern "C" fn tick(_: P, _: f32) {
 
 // Only explicit setup requests can add sources. Never overwrite another
 // source's URL, visibility, mixer settings or transform.
-unsafe fn add_source(scene: P, port: Option<u32>) -> u32 {
-    let (label, id) = if port.is_some() {
-        (c"CP Player · Виджет", c"browser_source")
+unsafe fn add_source(scene: P, port: Option<u32>, english: bool) -> u32 {
+    let id = if port.is_some() {
+        c"browser_source"
     } else {
-        (c"CP Player · Музыка", c"cp_player_cable")
+        c"cp_player_cable"
     };
-    let mut source = obs_get_source_by_name(label.as_ptr());
+    // A language or product-name change must not create a second audio input.
+    let names = link::source_names(port.is_none(), english);
+    let mut label = names[0];
+    let mut source = null_mut();
+    for candidate in names {
+        let existing = obs_get_source_by_name(candidate.as_ptr());
+        if existing.is_null() {
+            continue;
+        }
+        if CStr::from_ptr(obs_source_get_id(existing)) == id
+            && port.is_none_or(|port| has_url(existing, port))
+        {
+            label = candidate;
+            source = existing;
+            break;
+        }
+        obs_source_release(existing);
+        if candidate == names[0] {
+            return 4;
+        }
+    }
     if source.is_null() {
         let settings = if let Some(port) = port {
             let json = std::ffi::CString::new(format!(

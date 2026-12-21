@@ -88,9 +88,15 @@ pub(super) struct Connection {
 
 async fn frame(socket: &mut Socket) -> Result<Value> {
     loop {
-        match socket.next().await.context("Нет связи")?? {
+        match socket
+            .next()
+            .await
+            .context(crate::i18n::text("Нет связи", "Connection lost"))??
+        {
             Message::Text(text) => return Ok(serde_json::from_str(&text)?),
-            Message::Close(_) => bail!("Соединение закрыто"),
+            Message::Close(_) => {
+                bail!(crate::i18n::text("Соединение закрыто", "Connection closed"))
+            }
             _ => continue,
         }
     }
@@ -101,14 +107,20 @@ async fn open(url: &str) -> Result<Connection> {
     let data = frame(&mut socket).await?;
     ensure!(
         data["metadata"]["message_type"] == "session_welcome",
-        "Twitch не подтвердил подключение"
+        crate::i18n::text(
+            "Twitch не подтвердил подключение",
+            "Twitch did not confirm the connection"
+        )
     );
     let session = &data["payload"]["session"];
     let seconds = session["keepalive_timeout_seconds"]
         .as_u64()
         .unwrap_or(10)
         .clamp(1, 600);
-    let id = session["id"].as_str().context("Нет ID сессии")?.to_owned();
+    let id = session["id"]
+        .as_str()
+        .context(crate::i18n::text("Нет ID сессии", "Missing session ID"))?
+        .to_owned();
     Ok(Connection {
         socket,
         wait: Duration::from_secs(seconds + 5),
@@ -221,7 +233,10 @@ impl Twitch {
                     (missed, partial) = &mut scan, if inbox.collecting => {
                         inbox.merge(self, missed);
                         if partial && !retry {
-                            self.notice("Не все награды удалось сверить. Повторю автоматически");
+                            self.notice(crate::i18n::text(
+                                "Не все награды удалось сверить. Повторю автоматически",
+                                "Could not verify all rewards. Retrying automatically",
+                            ));
                         }
                         retry = partial;
                         next_scan = Instant::now() + Duration::from_secs(30);
@@ -240,12 +255,21 @@ impl Twitch {
                         match data["metadata"]["message_type"].as_str() {
                             Some("notification") => self.notification(payload, &mut inbox),
                             Some("session_reconnect") => {
-                                let url = payload["session"]["reconnect_url"].as_str().context("Нет адреса переноса сессии")?;
-                                ensure!(url.starts_with("wss://"), "Некорректный адрес переноса сессии");
+                                let url = payload["session"]["reconnect_url"].as_str().context(crate::i18n::text(
+                                    "Нет адреса переноса сессии",
+                                    "Missing session reconnect URL",
+                                ))?;
+                                ensure!(url.starts_with("wss://"), crate::i18n::text(
+                                    "Некорректный адрес переноса сессии",
+                                    "Invalid session reconnect URL",
+                                ));
                                 conn = self.handoff(&mut conn, url, &mut inbox).await?;
                             }
                             Some("revocation") if payload["subscription"]["status"] == "authorization_revoked" => return Ok(()),
-                            Some("revocation") => bail!("Подписка отозвана Twitch"),
+                            Some("revocation") => bail!(crate::i18n::text(
+                                "Подписка отозвана Twitch",
+                                "Twitch revoked the subscription",
+                            )),
                             _ => (),
                         }
                         deadline = Instant::now() + conn.wait;
@@ -339,9 +363,10 @@ impl Twitch {
     }
 
     fn overflow(&self, oid: &str) {
-        self.engine
-            .lock()
-            .reject_order(oid, "Слишком много заказов");
+        self.engine.lock().reject_order(
+            oid,
+            crate::i18n::text("Слишком много заказов", "Too many requests"),
+        );
         self.answer(oid, false);
     }
 

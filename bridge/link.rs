@@ -2,7 +2,26 @@
 //! normalized source geometry and a single producer/consumer stereo FIFO.
 use std::sync::atomic::{AtomicU32 as Word, Ordering::SeqCst};
 pub const N: usize = 16384;
+// This value is an existing saved device ID, not the label in the dock.
 pub const AUDIO: &str = "CP Player Bridge";
+
+// setup is still 1 (audio) or 2 (widget) for older plug-ins. The player
+// initializes result before publishing setup. Both generations overwrite
+// the pending value with a result code between 1 and 5.
+pub const PENDING_EN: u32 = u32::MAX;
+
+pub fn source_names(audio: bool, english: bool) -> [&'static std::ffi::CStr; 3] {
+    let [ru, en, old] = if audio {
+        [c"Luma · Музыка", c"Luma · Music", c"CP Player · Музыка"]
+    } else {
+        [c"Luma · Виджет", c"Luma · Widget", c"CP Player · Виджет"]
+    };
+    if english {
+        [en, ru, old]
+    } else {
+        [ru, en, old]
+    }
+}
 #[repr(C)]
 pub struct Link {
     pub player: Word,

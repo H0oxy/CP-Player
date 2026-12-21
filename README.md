@@ -1,22 +1,24 @@
-# <img src="web/icon.png" width="40" height="40" align="absmiddle" alt=""> CP Player
+# <img src="web/icon.png" width="40" height="40" align="absmiddle" alt=""> Luma
 
 **[На русском](#ru)** · [Portable ZIP][zip] · [Windows installer][exe] · [Гайд на русском][guide] · [Release notes][release]
 
-Play your music between viewer requests, control the queue from OBS and show the current song on stream. CP Player runs on **Windows x64**. Its interface is in Russian. You can listen without a Twitch account.
+Play your music between viewer requests, control the queue from OBS and show the current song on stream. Luma runs on **Windows x64**. The dock, widgets and tray support English and Russian. Choose **Settings → Language** to follow the Windows display language or override it. You can listen without a Twitch account.
 
 ![The playback panel with two viewer requests, a playlist, independent volume controls and the OBS preview](docs/images/now-playing.png)
+
+**Release status** — The download links still point to the earlier CP Player release. The Luma name and [language options](docs/localization.md) are available in the source tree.
 
 ## Start listening
 
 1. **Portable** — [download the ZIP][zip] and extract the entire folder to a writable location. Run `CP_Player\CP_Player.exe`. **Installer** — [run the EXE][exe] for a per-user installation with a Start menu shortcut.
-2. Open the [control panel](http://127.0.0.1:8735/panel) from the tray icon. In **Плейлисты**, paste a link, search by title or import a playlist. Drag tracks into order.
-3. In **Настройки → Звук**, choose your output devices. Use **Воспроизведение** to choose how many tracks to prepare. The player prepares three to five tracks in parallel, prioritizing viewer requests. If the next song needs more time, the dock shows which song is loading while the current one keeps playing.
+2. Open the [control panel](http://127.0.0.1:8735/panel) from the tray icon. In **Playlists**, paste a link, search by title or import a playlist. Drag tracks into order.
+3. In **Settings → Audio**, choose your output devices. Use **Playback** to choose how many tracks to prepare. The player prepares three to five tracks in parallel, prioritizing viewer requests. If the next song needs more time, the dock shows which song is loading while the current one keeps playing.
 
-**Updating from 0.7.2?** Quit from the tray and back up your settings, playlists and history first. Replace the whole program including `tools\_internal`. Keep your local data and never share `player_token.json`. Choose **Авто** to have the cover fold away on a timer. **Обложка** now stays open.
+**Updating from 0.7.2?** Quit from the tray and back up your settings, playlists and history first. Replace the whole program including `tools\_internal`. Keep your local data and never share `player_token.json`. Choose **Auto** to have the cover fold away on a timer. **Cover** now stays open.
 
 ## Put the player in OBS
 
-Start CP Player, then add these items in OBS. The addresses below use the default port.
+Start Luma, then add these items in OBS. The addresses below use the default port.
 
 | OBS item | Local URL | Purpose |
 | --- | --- | --- |
@@ -25,7 +27,7 @@ Start CP Player, then add these items in OBS. The addresses below use the defaul
 
 <p align="center"><img src="docs/images/widget.gif" width="522" alt="The Island widget changes tracks and displays a viewer request"></p>
 
-In **Сейчас → Виджет OBS**, use the four-square button to preview nine designs. Mist adds a translucent background and soft light without a plugin. Liquid Glass uses Bridge for refraction. Panorama adds a live waveform, and Windows XP shows the track in a small desktop window. Hover to enlarge a tile and click to apply it. The same source URL works for every design. The backgrounds in the animations are for demonstration. The widget is transparent in OBS. [Poster](docs/images/poster.gif) shows the next two covers behind the playing track and flips a new card forward for each request.
+In **Now → OBS widget**, use the four-square button to preview nine designs. Mist adds a translucent background and soft light without a plugin. Liquid Glass uses Bridge for refraction. Panorama adds a live waveform, and Windows XP shows the track in a small desktop window. Hover to enlarge a tile and click to apply it. The same source URL works for every design. The backgrounds in the animations are for demonstration. The widget is transparent in OBS. [Poster](docs/images/poster.gif) shows the next two covers behind the playing track and flips a new card forward for each request.
 
 | Playback dock | Theme gallery | Settings |
 | :---: | :---: | :---: |
@@ -33,24 +35,24 @@ In **Сейчас → Виджет OBS**, use the four-square button to preview 
 
 | Mode | On stream |
 | --- | --- |
-| Авто | Start with artwork. Show the muted clip when movement is detected, or fold into Mini on the timer. |
-| Обложка | Keep the large artwork and progress bar visible. |
-| Мини | Keep the compact player visible between notifications. |
-| Клип | Show any available video, even a still image. Fall back to the cover if unavailable. |
-| Скрыт | Hide the player and request notifications. Playback continues. |
+| Auto | Start with artwork. Show the muted clip when movement is detected, or fold into Mini on the timer. |
+| Cover | Keep the large artwork and progress bar visible. |
+| Mini | Keep the compact player visible between notifications. |
+| Clip | Show any available video, even a still image. Fall back to the cover if unavailable. |
+| Off | Hide the player and request notifications. Playback continues. |
 
 Auto checks small samples of the same video stream. It stops loading a still video after about eight seconds without motion. A looping cover may look like a clip, and a long still opening may hide a real clip. Choose a fixed mode to override the decision.
 
 <details>
 <summary><strong>Send separate mixes to headphones and OBS</strong></summary>
 
-The widget is silent. In **Настройки → Звук**, select your headphones under **Себе**. Choose **Настроить** to install CP Player Bridge for OBS Studio 33 on Windows x64. After the broadcast, restart OBS, open the target scene and confirm setup in the player to add **CP Player · Музыка**. The stream output changes on the next song. Check that Desktop Audio does not capture the same music twice. You can also choose another Windows device under **На стрим**.
+The widget is silent. In **Settings → Audio**, select your headphones under **Monitor**. Choose **Set up** to install Luma Bridge for OBS Studio 33 on Windows x64. After the broadcast, restart OBS, open the target scene and confirm setup in the player to add **Luma · Music**. The stream output changes on the next song. Check that Desktop Audio does not capture the same music twice. You can also choose another Windows device under **Stream**.
 
 </details>
 
 ## Take music requests from donations
 
-Open **Настройки → Заказы зрителей → Заказы за донаты**. Choose a command, link or message rule and optional maximum for each currency. Check an example without spending money or showing an alert. Connect DonationAlerts, DonateX, Donatty or a local bot, then enable reception. Playback keeps the current viewer request and gives new validated donations priority by default.
+Open **Settings → Viewer requests → Donation requests**. Choose a command, link or message rule and optional maximum for each currency. Check an example without spending money or showing an alert. Connect DonationAlerts, DonateX, Donatty or a local bot, then enable reception. Playback keeps the current viewer request and gives new validated donations priority by default.
 
 [Setup, delivery and limitations](docs/donations.md) covers the local bot API, moderation, duplicate handling and the difference between paid requests and Twitch refunds.
 
@@ -59,17 +61,17 @@ Open **Настройки → Заказы зрителей → Заказы з�
 <p align="center"><img src="docs/images/request.gif" width="616" alt="Two viewer requests roll into view in sequence before the player returns to the current track"></p>
 
 1. Register a **Public** application in the [Twitch developer console](https://dev.twitch.tv/console/apps) with `http://localhost` as its redirect URL.
-2. Enter the Client ID under **Настройки → Заказы зрителей → Награды Twitch** and sign in with the channel owner's account. Create a Channel Points reward in the player. CP Player manages the rewards it creates.
-3. Choose YouTube and SoundCloud under **Источники музыки**. Set duration, views, likes and the stop list under **Заказы зрителей**. **Заказ играет сразу** is on by default. Turn it off to let the current playlist track finish before a request starts. New requests wait for earlier requests.
+2. Enter the Client ID under **Settings → Viewer requests → Twitch rewards** and sign in with the channel owner's account. Create a Channel Points reward in the player. Luma manages the rewards it creates.
+3. Choose YouTube and SoundCloud under **Music sources**. Set duration, views, likes and the stop list under **Viewer requests**. **Play requests immediately** is on by default. Turn it off to let the current playlist track finish before a request starts. New requests wait for earlier requests.
 
-If the channel has no points, use **Тестовый заказ**. It plays a real track and shows an OBS notification without spending points or sending chat messages. For live rewards, the player requests refunds for rejected or removed orders and for manual skips before 30 seconds of rendered audio.
+If the channel has no points, use **Test request**. It plays a real track and shows an OBS notification without spending points or sending chat messages. For live rewards, the player requests refunds for rejected or removed orders and for manual skips before 30 seconds of rendered audio.
 
 <details>
 <summary><strong>Playback recovery and troubleshooting</strong></summary>
 
-- A YouTube recording that cannot start may be matched on SoundCloud by artist, title and available duration. Switch off SoundCloud under **Источники музыки** to disable this search.
+- A YouTube recording that cannot start may be matched on SoundCloud by artist, title and available duration. Switch off SoundCloud under **Music sources** to disable this search.
 - During an interruption, the player attempts to continue the same recording. A prepared copy may take over. If a stream device disappears, reconnect it or choose another output.
-- Settings save automatically. If a write fails, keep the player open, correct the problem and retry. The [illustrated Russian guide][guide] is also bundled as `Гайд.html`.
+- Settings save automatically. If a write fails, keep the player open, correct the problem and retry. Open **User guide** from the tray for instructions in the selected language. The bilingual guide also works offline.
 
 </details>
 
@@ -77,9 +79,11 @@ If the channel has no points, use **Тестовый заказ**. It plays a re
 
 ## На русском
 
-**CP Плеер для Windows x64** управляет музыкой прямо в OBS. Зрители заказывают треки за баллы Twitch. Когда очередь заканчивается, плеер возвращается к вашему плейлисту. Для обычного прослушивания вход в Twitch не нужен.
+**Luma для Windows x64** управляет музыкой прямо в OBS. Зрители заказывают треки за баллы Twitch. Когда очередь заканчивается, плеер возвращается к вашему плейлисту. Для обычного прослушивания вход в Twitch не нужен.
 
 **[Скачать Portable][zip]** · [Установщик][exe] · [Гайд с иллюстрациями][guide] · [Что изменилось и замеры скорости][release]
+
+Язык дока, виджетов и меню в трее можно изменить в **Настройки → Язык**. По умолчанию Luma ориентируется на язык Windows. По ссылкам пока доступен предыдущий выпуск CP Player. Переименование и выбор языка уже есть в исходном коде.
 
 ### Как запустить
 
@@ -105,7 +109,7 @@ If the channel has no points, use **Тестовый заказ**. It plays a re
 <details>
 <summary><strong>Раздельная громкость и заказы Twitch</strong></summary>
 
-Виджет работает без звука. В «Настройки → Звук» выберите наушники для себя и нажмите **«Настроить»**. После установки CP Player Bridge перезапустите OBS, откройте нужную сцену и подтвердите добавление источника **«CP Player · Музыка»** в плеере. Отдельная громкость заработает со следующей песни. Убедитесь, что музыка не дублируется через звук рабочего стола. В строке **«На стрим»** можно выбрать и другое устройство Windows.
+Виджет работает без звука. В «Настройки → Звук» выберите наушники для себя и нажмите **«Настроить»**. После установки Luma Bridge перезапустите OBS, откройте нужную сцену и подтвердите добавление источника **«Luma · Музыка»** в плеере. Отдельная громкость заработает со следующей песни. Убедитесь, что музыка не дублируется через звук рабочего стола. В строке **«На стрим»** можно выбрать и другое устройство Windows.
 
 В «Настройки → Заказы зрителей → Заказы за донаты» выберите правила сообщения, суммы и валюты. Проверьте пример, подключите DonationAlerts, DonateX, Donatty или своего бота и включите приём. Автоматического возврата денег нет.
 

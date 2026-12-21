@@ -13,7 +13,7 @@ unsafe fn compile() -> P {
     let mut err = null_mut();
     let fx = gs_effect_create(source.as_ptr(), c"cp-glass.effect".as_ptr(), &mut err);
     if !err.is_null() {
-        blog(200, c"CP Player Bridge: %s".as_ptr(), err);
+        blog(200, c"Luma Bridge: %s".as_ptr(), err);
         bfree(err)
     }
     fx
@@ -56,7 +56,7 @@ unsafe extern "C" fn destroy(data: P) {
 }
 
 unsafe extern "C" fn name(_: P) -> S {
-    c"CP Player Liquid Glass".as_ptr()
+    c"Luma Liquid Glass".as_ptr()
 }
 
 unsafe extern "C" fn render(data: P, _: P) {

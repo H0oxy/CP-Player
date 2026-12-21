@@ -158,7 +158,10 @@ impl Entry {
                 }
                 let result = if mode == Lookup::Alternate && can_switch {
                     // The decoder received no audio from either YouTube URL.
-                    Err(anyhow::anyhow!("YouTube не отдал звук"))
+                    Err(anyhow::anyhow!(crate::i18n::text(
+                        "YouTube не отдал звук",
+                        "YouTube returned no audio"
+                    )))
                 } else {
                     let lookup = music::resolve(page, proxy).await;
                     if can_switch
@@ -344,8 +347,10 @@ impl Engine {
     }
 
     pub fn try_save_settings(&mut self) -> Result<()> {
-        store::write_json(&self.dir.join("player.json"), &self.s)
-            .context("Не удалось сохранить настройки в player.json")
+        store::write_json(&self.dir.join("player.json"), &self.s).context(crate::i18n::text(
+            "Не удалось сохранить настройки в player.json",
+            "Could not save settings to player.json",
+        ))
     }
 
     pub fn save_settings(&mut self) {
@@ -418,7 +423,10 @@ impl Engine {
             "pending"
         };
         let reason = if item.fulfilled && reason.is_empty() {
-            "Награда уже выполнена в Twitch. Возврат недоступен"
+            crate::i18n::text(
+                "Награда уже выполнена в Twitch. Возврат недоступен",
+                "Twitch has already marked this reward as fulfilled. No refund is available",
+            )
         } else {
             reason
         };
@@ -459,11 +467,17 @@ impl Engine {
         }
         if accepted != expected {
             row["reason"] = json!(if accepted {
-                "Twitch отметил заказ выполненным"
+                crate::i18n::text(
+                    "Twitch отметил заказ выполненным",
+                    "Twitch marked the request as fulfilled",
+                )
             } else {
-                "Twitch отменил заказ"
+                crate::i18n::text("Twitch отменил заказ", "Twitch canceled the request")
             });
-            self.notice("Статус заказа в Twitch отличался от ожидаемого. История обновлена");
+            self.notice(crate::i18n::text(
+                "Статус заказа в Twitch отличался от ожидаемого. История обновлена",
+                "Twitch reported a different request status. Request history updated",
+            ));
         }
         self.save_history();
     }
@@ -477,18 +491,33 @@ impl Engine {
         ) {
             let item = self.current.take().unwrap();
             self.interrupt(0.);
-            self.record("refund", &item, "Выход из Twitch");
+            self.record(
+                "refund",
+                &item,
+                crate::i18n::text("Выход из Twitch", "Signed out of Twitch"),
+            );
         }
         for item in std::mem::take(&mut self.orders) {
             if matches!(item.origin, Origin::Order(_)) {
-                self.record("refund", &item, "Выход из Twitch");
+                self.record(
+                    "refund",
+                    &item,
+                    crate::i18n::text("Выход из Twitch", "Signed out of Twitch"),
+                );
             } else {
                 self.orders.push_back(item);
             }
         }
         for (_, item) in std::mem::take(&mut self.checking) {
             self.event(&item, "rejected");
-            self.record("refund", &item, "Выход из Twitch во время проверки");
+            self.record(
+                "refund",
+                &item,
+                crate::i18n::text(
+                    "Выход из Twitch во время проверки",
+                    "Signed out of Twitch during verification",
+                ),
+            );
         }
         if self.log.len() != before {
             self.save_history();
@@ -501,7 +530,11 @@ impl Engine {
             self.record(if accepted { "played" } else { "skipped" }, e, reason);
             self.save_history();
             if !accepted {
-                self.notice(format!("Донат от {} · {reason}", e.user));
+                self.notice(crate::tr!(
+                    "Донат от {} · {reason}",
+                    "Donation from {} · {reason}",
+                    e.user
+                ));
             }
         } else if let Origin::Order(oid) = &e.origin {
             self.record(if accepted { "played" } else { "refund" }, e, reason);
@@ -511,8 +544,9 @@ impl Engine {
             }
             let _ = self.reply.send((oid.clone(), accepted));
             if !accepted {
-                self.notice(format!(
+                self.notice(crate::tr!(
                     "Заказ от {} не сыгран: {reason}. Запрошен возврат баллов",
+                    "Could not play the request from {}: {reason}. A points refund was requested",
                     e.user
                 ));
             }
@@ -608,7 +642,11 @@ impl Engine {
 
     fn queue_manual(&mut self, meta: Value, track: Option<Arc<Track>>) -> Value {
         if self.manual_full() {
-            return json!({"error":format!("В очереди уже {MAX_MANUAL} треков, добавленных вручную")});
+            let message = crate::tr!(
+                "В очереди уже {MAX_MANUAL} треков, добавленных вручную",
+                "The queue already contains {MAX_MANUAL} manually added tracks"
+            );
+            return json!({"error":message});
         }
         if let Some(reason) = store::banned(&self.s, &meta) {
             return json!({"error":reason});
@@ -977,9 +1015,12 @@ impl Engine {
             if ok {
                 ""
             } else if completed {
-                "воспроизведена только часть трека"
+                crate::i18n::text(
+                    "воспроизведена только часть трека",
+                    "only part of the track played",
+                )
             } else {
-                "пропущен стримером"
+                crate::i18n::text("пропущен стримером", "skipped by the streamer")
             },
         );
         if !matches!(e.origin, Origin::Replay) {
@@ -998,8 +1039,9 @@ impl Engine {
         if matches!(e.origin, Origin::Order(_) | Origin::Donation(_)) {
             self.answer(&e, false, reason);
         } else {
-            self.notice(format!(
+            self.notice(crate::tr!(
                 "Не играет «{}»: {reason}",
+                "Cannot play “{}”: {reason}",
                 string(&e.meta, "title")
             ));
             let Origin::Playlist(pid) = &e.origin else {
@@ -1021,7 +1063,10 @@ impl Engine {
                 self.paused = true;
                 self.fails = 0;
                 self.notice(
-                    "Не удалось открыть треки. Плейлист на паузе. Проверьте ссылки и подключение",
+                    crate::i18n::text(
+                        "Не удалось открыть треки. Плейлист на паузе. Проверьте ссылки и подключение",
+                        "Could not open the tracks. Playlist paused. Check the links and your connection",
+                    ),
                 );
             }
         }
@@ -1133,6 +1178,7 @@ impl Engine {
     }
 
     pub fn command(&mut self, d: &Value) -> Option<Value> {
+        let error = |ru, en| json!({"error":crate::i18n::text(ru, en)});
         let cmd = string(d, "cmd");
         let id = d["eid"].as_u64().unwrap_or_default();
         if matches!(
@@ -1155,7 +1201,10 @@ impl Engine {
                 && d.get("eid").is_some()
                 && self.current.as_ref().map_or(0, |e| e.id) != id))
         {
-            return Some(json!({"error":"Трек уже сменился. Обновите панель"}));
+            return Some(error(
+                "Трек уже сменился. Обновите панель",
+                "The track has changed. Refresh the panel",
+            ));
         }
         let name = string(d, "name");
         let pid = if string(d, "id").is_empty() {
@@ -1211,7 +1260,10 @@ impl Engine {
                             self.lib.rev += 1;
                         }
                     }
-                    self.notice(format!("«{title}» в чёрном списке"));
+                    self.notice(crate::tr!(
+                        "«{title}» в чёрном списке",
+                        "“{title}” is on the blocklist"
+                    ));
                 }
                 if cmd == "skip"
                     && (self.playback.live() || self.selection.is_some())
@@ -1230,7 +1282,10 @@ impl Engine {
                 {
                     self.arm(Mode::Queue, item);
                 } else if !self.play_now(id) {
-                    return Some(json!({"error":"Трека уже нет в очереди"}));
+                    return Some(error(
+                        "Трека уже нет в очереди",
+                        "The track is no longer in the queue",
+                    ));
                 }
             }
             "like" => {
@@ -1242,29 +1297,39 @@ impl Engine {
                 result = if let Some(item) = self.log.iter().find(|x| x["id"] == d["hid"]) {
                     self.lib.keep(item, name)
                 } else {
-                    json!({"error":"Нет в истории"})
+                    error("Нет в истории", "Not in history")
                 }
             }
             "remove" => {
                 let Some(o) = self.remove_queued(id) else {
-                    return Some(json!({"error":"Трека уже нет в очереди"}));
+                    return Some(error(
+                        "Трека уже нет в очереди",
+                        "The track is no longer in the queue",
+                    ));
                 };
-                self.answer(&o, false, "убран из очереди");
+                self.answer(
+                    &o,
+                    false,
+                    crate::i18n::text("убран из очереди", "removed from the queue"),
+                );
             }
             "q_move" => {
                 let Some(i) = self.orders.iter().position(|e| e.id == id) else {
-                    return Some(json!({"error":"Трека уже нет в очереди"}));
+                    return Some(error(
+                        "Трека уже нет в очереди",
+                        "The track is no longer in the queue",
+                    ));
                 };
                 let to = if let Some(target) = d.get("target") {
                     let Some(j) = self.orders.iter().position(|e| *target == e.id) else {
-                        return Some(json!({"error":"Очередь уже изменилась"}));
+                        return Some(error("Очередь уже изменилась", "The queue has changed"));
                     };
                     move_to(i, j, d["after"] == true)
                 } else {
                     d["to"].as_u64()? as usize
                 };
                 if to >= self.orders.len() {
-                    return Some(json!({"error":"Очередь уже изменилась"}));
+                    return Some(error("Очередь уже изменилась", "The queue has changed"));
                 }
                 let item = self.orders.remove(i).unwrap();
                 self.orders.insert(to, item);
@@ -1276,18 +1341,27 @@ impl Engine {
                         && urls.iter().all(Value::is_string)
                         && self.lib.upcoming().map(|t| &t["url"]).eq(urls.iter())
                 }) else {
-                    return Some(json!({"error":"Очередь плейлиста уже изменилась"}));
+                    return Some(error(
+                        "Очередь плейлиста уже изменилась",
+                        "The playlist queue has changed",
+                    ));
                 };
                 let index = |field: &str| urls.iter().position(|u| *u == d[field]);
                 let (Some(from), Some(target)) = (index("url"), index("target")) else {
-                    return Some(json!({"error":"Трека нет в очереди плейлиста"}));
+                    return Some(error(
+                        "Трека нет в очереди плейлиста",
+                        "The track is not in the playlist queue",
+                    ));
                 };
                 self.lib
                     .move_upcoming(&pid, from, move_to(from, target, d["after"] == true));
             }
             "pl_move" => {
                 let Some(from) = track_index("from") else {
-                    return Some(json!({"error":"Трек уже удалён из плейлиста"}));
+                    return Some(error(
+                        "Трек уже удалён из плейлиста",
+                        "The track has already been removed from the playlist",
+                    ));
                 };
                 let url = self
                     .current
@@ -1297,7 +1371,7 @@ impl Engine {
                     .unwrap_or_default();
                 let to = if let Some(target) = d.get("target") {
                     let Some(j) = target.as_str().and_then(|u| self.lib.find(&pid, u)) else {
-                        return Some(json!({"error":"Плейлист уже изменился"}));
+                        return Some(error("Плейлист уже изменился", "The playlist has changed"));
                     };
                     move_to(from, j, d["after"] == true)
                 } else {
@@ -1307,7 +1381,10 @@ impl Engine {
             }
             "pl_play" => {
                 let Some(index) = track_index("index") else {
-                    return Some(json!({"error":"Трек уже удалён из плейлиста"}));
+                    return Some(error(
+                        "Трек уже удалён из плейлиста",
+                        "The track has already been removed from the playlist",
+                    ));
                 };
                 self.play_at(&pid, index);
             }
@@ -1434,7 +1511,7 @@ impl Engine {
     }
 
     pub fn widget_snapshot(&self) -> Value {
-        let mut state = json!({"cover_preload":self.cover_preload(),"instance":self.instance,"now":self.now(false),"paused":self.paused,
+        let mut state = json!({"lang":crate::i18n::language(&self.s),"cover_preload":self.cover_preload(),"instance":self.instance,"now":self.now(false),"paused":self.paused,
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "widget":self.s["widget_mode"],"widget_theme":self.s["widget_theme"],"expand":self.s["widget_expand"]});
         if self.s["widget_theme"] == "glass" {
@@ -1479,7 +1556,7 @@ impl Engine {
                 view
             })
             .collect();
-        json!({"cover_preload":self.cover_preload(),"instance":self.instance,"now":now,"paused":self.paused,"added":self.added,"hist":self.log_rev,
+        json!({"lang":crate::i18n::language(&self.s),"language":self.s["language"],"cover_preload":self.cover_preload(),"instance":self.instance,"now":now,"paused":self.paused,"added":self.added,"hist":self.log_rev,
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
             "queue":queue,"next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
             "upcoming":upcoming, "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
@@ -1504,8 +1581,9 @@ impl Engine {
     fn retry(&mut self, attempt: u8, error: &anyhow::Error) -> bool {
         let pos = self.position + self.playback.resume_position();
         let heard = self.playback.heard();
-        crate::log(format!(
+        crate::log(crate::tr!(
             "Сеанс {}: {pos:.3} с, попытка {}: {error}",
+            "Session {}: {pos:.3} s, attempt {}: {error}",
             self.session,
             u16::from(attempt) + 1
         ));
@@ -1523,11 +1601,15 @@ impl Engine {
         {
             if (interrupted || attempt >= RETRIES) && !self.reconnecting {
                 if interrupted {
-                    self.notice(format!(
-                        "Звук прервался на {pos:.1} с. Восстанавливаю воспроизведение"
+                    self.notice(crate::tr!(
+                        "Звук прервался на {pos:.1} с. Восстанавливаю воспроизведение",
+                        "Audio cut out at {pos:.1} s. Restoring playback"
                     ));
                 } else {
-                    self.notice("Нет связи с площадкой. Повторю загрузку этого трека");
+                    self.notice(crate::i18n::text(
+                        "Нет связи с площадкой. Повторю загрузку этого трека",
+                        "Lost connection to the source. Retrying this track",
+                    ));
                 }
                 self.reconnecting = true;
                 self.wake();
@@ -1541,7 +1623,10 @@ impl Engine {
             }
             self.paused = true;
             self.selection = None;
-            self.notice(format!("Не удалось продолжить с {pos:.1} с. Нажмите ▶ для повтора или пропустите трек. {error}"));
+            self.notice(crate::tr!(
+                "Не удалось продолжить с {pos:.1} с. Нажмите ▶ для повтора или пропустите трек. {error}",
+                "Could not resume at {pos:.1} s. Press ▶ to retry or skip the track. {error}"
+            ));
         } else {
             self.failed(&error.to_string());
         }

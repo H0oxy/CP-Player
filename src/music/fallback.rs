@@ -70,7 +70,10 @@ fn matches_song(wanted: &str, seconds: f64, info: &Value) -> bool {
 
 fn validate(meta: &Value, settings: &Value, order: bool) -> Result<()> {
     let url = string(meta, "url");
-    ensure!(host(url) == "soundcloud.com", "неверный адрес SoundCloud");
+    ensure!(
+        host(url) == "soundcloud.com",
+        crate::i18n::text("неверный адрес SoundCloud", "invalid SoundCloud URL")
+    );
     allow(url, settings)?;
     if order {
         let mut info = meta.clone();
@@ -113,13 +116,17 @@ async fn search(original: &Value, settings: &Value, order: bool) -> Result<Track
     let wanted = terms(original);
     ensure!(
         wanted.split_whitespace().count() >= 2 && wanted.len() <= 300,
-        "не хватает данных для поиска на SoundCloud"
+        crate::i18n::text(
+            "не хватает данных для поиска на SoundCloud",
+            "not enough information to search SoundCloud"
+        )
     );
     let seconds = original["duration"].as_f64().unwrap_or_default();
     let results = extract(&format!("scsearch5:{wanted}"), proxy, &["--flat-playlist"]).await?;
-    let candidates = results["entries"]
-        .as_array()
-        .context("SoundCloud не вернул результаты")?;
+    let candidates = results["entries"].as_array().context(crate::i18n::text(
+        "SoundCloud не вернул результаты",
+        "SoundCloud returned no results",
+    ))?;
     for candidate in candidates
         .iter()
         .filter(|v| matches_song(&wanted, seconds, v))
@@ -139,17 +146,26 @@ async fn search(original: &Value, settings: &Value, order: bool) -> Result<Track
             return Ok(track);
         }
     }
-    bail!("на SoundCloud нет подходящей доступной записи")
+    bail!(crate::i18n::text(
+        "на SoundCloud нет подходящей доступной записи",
+        "no matching recording available on SoundCloud"
+    ))
 }
 
 pub async fn find(original: &Value, settings: &Value, order: bool) -> Result<Track> {
-    ensure!(enabled(settings), "SoundCloud отключён");
+    ensure!(
+        enabled(settings),
+        crate::i18n::text("SoundCloud отключён", "SoundCloud is disabled")
+    );
     if let Some(reason) = store::banned(settings, original) {
         bail!(reason);
     }
     timeout(Duration::from_secs(18), search(original, settings, order))
         .await
-        .context("SoundCloud не ответил вовремя")?
+        .context(crate::i18n::text(
+            "SoundCloud не ответил вовремя",
+            "SoundCloud timed out",
+        ))?
 }
 
 fn video_page(query: &str) -> Option<String> {
@@ -256,11 +272,14 @@ pub async fn order_meta(query: &str, proxy: &str) -> Result<Value> {
     if let Some(name) = query.strip_prefix("ytsearch1:") {
         return Ok(json!({"title":name}));
     }
-    let page = video_page(query).context("неизвестно название видео")?;
+    let page = video_page(query).context(crate::i18n::text(
+        "неизвестно название видео",
+        "unknown video title",
+    ))?;
     let info = oembed(&page, proxy, Duration::from_secs(4)).await?;
     ensure!(
         !string(&info, "title").is_empty(),
-        "неизвестно название видео"
+        crate::i18n::text("неизвестно название видео", "unknown video title")
     );
     Ok(json!({"title":info["title"],"artist":info["author_name"],"url":query}))
 }

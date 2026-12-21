@@ -33,28 +33,39 @@ pub(super) fn ours(data: &[u8]) -> bool {
         return false;
     };
     let pe = u32::from_le_bytes(offset.try_into().unwrap()) as usize;
+    let contains = |needle: &[u8]| data.windows(needle.len()).any(|w| w == needle);
     data.starts_with(b"MZ")
         && data
             .get(pe..)
             .is_some_and(|s| s.starts_with(b"PE\0\0\x64\x86"))
-        && [
-            b"CP Player Bridge\0".as_slice(),
-            b"CP Player: Liquid Glass, canvas positioning and ",
-            b"cp_player_glass\0",
-            b"cp_player_cable\0",
-            b"obs_module_load\0",
-        ]
-        .iter()
-        .all(|needle| data.windows(needle.len()).any(|w| w == *needle))
+        && ((contains(b"Luma Bridge\0")
+            && contains(b"Luma: Liquid Glass, canvas positioning and "))
+            || (contains(b"CP Player Bridge\0")
+                && contains(b"CP Player: Liquid Glass, canvas positioning and ")))
+        && contains(b"cp_player_glass\0")
+        && contains(b"cp_player_cable\0")
+        && contains(b"obs_module_load\0")
 }
 
 fn checked_file(dir: &Path) -> Result<Option<Vec<u8>>> {
     let path = dir.join(FILE);
-    for entry in [dir.parent().context("Нет папки плагинов")?, dir, &path] {
+    for entry in [
+        dir.parent().context(crate::i18n::text(
+            "Нет папки плагинов",
+            "Plug-ins folder not found",
+        ))?,
+        dir,
+        &path,
+    ] {
         let meta = match fs::symlink_metadata(entry) {
             Ok(meta) => meta,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err).context("Не удалось проверить папку Bridge"),
+            Err(err) => {
+                return Err(err).context(crate::i18n::text(
+                    "Не удалось проверить папку Bridge",
+                    "Could not check the Bridge folder",
+                ));
+            }
         };
         #[cfg(windows)]
         let linked = {
@@ -65,21 +76,39 @@ fn checked_file(dir: &Path) -> Result<Option<Vec<u8>>> {
         let linked = meta.is_symlink();
         ensure!(
             !linked,
-            "Путь Bridge содержит ссылку. Файлы оставлены на месте"
+            crate::i18n::text(
+                "Путь Bridge содержит ссылку. Файлы оставлены на месте",
+                "The Bridge path contains a symbolic link. All files were left in place"
+            )
         );
         if entry == path {
             ensure!(
                 meta.is_file() && meta.len() <= 8 * 1024 * 1024,
-                "Неизвестный файл вместо Bridge"
+                crate::i18n::text(
+                    "Неизвестный файл вместо Bridge",
+                    "Unexpected file at the Bridge location"
+                )
             );
         } else {
-            ensure!(meta.is_dir(), "Проверьте папку плагинов OBS");
+            ensure!(
+                meta.is_dir(),
+                crate::i18n::text(
+                    "Проверьте папку плагинов OBS",
+                    "Check the OBS plug-ins folder"
+                )
+            );
         }
     }
-    let bytes = fs::read(path).context("Не удалось прочитать файл Bridge")?;
+    let bytes = fs::read(path).context(crate::i18n::text(
+        "Не удалось прочитать файл Bridge",
+        "Could not read the Bridge file",
+    ))?;
     ensure!(
         ours(&bytes),
-        "Файл не распознан как CP Player Bridge. Удаление отменено"
+        crate::i18n::text(
+            "Файл не распознан как Luma Bridge. Удаление отменено",
+            "Could not identify the file as Luma Bridge. Removal canceled"
+        )
     );
     Ok(Some(bytes))
 }
@@ -95,7 +124,10 @@ impl Removal {
         #[cfg(all(windows, not(test)))]
         return Self::at(super::plugin_dir()?);
         #[cfg(any(not(windows), test))]
-        anyhow::bail!("Нужна установленная OBS Studio для Windows")
+        anyhow::bail!(crate::i18n::text(
+            "Нужна установленная OBS Studio для Windows",
+            "OBS Studio for Windows must be installed"
+        ))
     }
 
     fn at(dir: PathBuf) -> Result<Self> {
@@ -129,11 +161,17 @@ impl Removal {
         let current = checked_file(&self.dir)?;
         ensure!(
             current == self.original,
-            "Файл Bridge изменился. Удаление отменено"
+            crate::i18n::text(
+                "Файл Bridge изменился. Удаление отменено",
+                "The Bridge file has changed. Removal canceled"
+            )
         );
         let path = self.dir.join(FILE);
         if current.is_some() {
-            fs::remove_file(&path).context("Закройте OBS и проверьте права на папку Bridge")?;
+            fs::remove_file(&path).context(crate::i18n::text(
+                "Закройте OBS и проверьте права на папку Bridge",
+                "Close OBS and check the Bridge folder permissions",
+            ))?;
         }
         let previous = e.s.clone();
         e.s["obs_bridge"] = json!(false);
@@ -148,8 +186,10 @@ impl Removal {
         {
             e.s = previous;
             if let Some(bytes) = current {
-                write_dll(&self.dir, &path, &bytes, false)
-                    .context("Не удалось сохранить настройки и восстановить файл Bridge")?;
+                write_dll(&self.dir, &path, &bytes, false).context(crate::i18n::text(
+                    "Не удалось сохранить настройки и восстановить файл Bridge",
+                    "Could not save settings or restore the Bridge file",
+                ))?;
             }
             return Err(err);
         }
@@ -173,7 +213,10 @@ fn check_owner(e: &Engine) -> Result<()> {
         && link::get().is_some_and(|l| link::recent(&l.player) && l.port.load(SeqCst) != port);
     ensure!(
         e.obs.status != "busy" && !other_player,
-        "Bridge занят другим плеером"
+        crate::i18n::text(
+            "Bridge занят другим плеером",
+            "Another player is using Bridge"
+        )
     );
     Ok(())
 }
@@ -208,7 +251,10 @@ pub fn poll_removal(e: &mut Engine) {
         return;
     };
     match pending.finish(e) {
-        Ok(()) => e.notice("CP Player Bridge удалён"),
+        Ok(()) => e.notice(crate::i18n::text(
+            "Luma Bridge удалён",
+            "Luma Bridge removed",
+        )),
         Err(err) => {
             if err
                 .downcast_ref::<std::io::Error>()
@@ -222,7 +268,10 @@ pub fn poll_removal(e: &mut Engine) {
                 e.obs.removal = Some(pending);
                 return;
             }
-            e.notice(format!("Не удалось удалить Bridge. {err:#}"));
+            e.notice(crate::tr!(
+                "Не удалось удалить Bridge. {err:#}",
+                "Could not remove Bridge. {err:#}"
+            ));
         }
     }
     e.events.state_changed();
@@ -298,6 +347,17 @@ mod tests {
         assert!(Removal::at(dir).is_err());
         assert!(pending.finish(&mut e).is_err());
         assert_eq!(fs::read(&dll).unwrap(), b"CP Player Bridge");
+    }
+
+    #[test]
+    fn previous_product_name_still_requires_all_bridge_markers() {
+        let mut file = vec![0; 64];
+        file[..2].copy_from_slice(b"MZ");
+        file[60..].copy_from_slice(&64u32.to_le_bytes());
+        file.extend_from_slice(b"PE\0\0\x64\x86CP Player Bridge\0CP Player: Liquid Glass, canvas positioning and direct music output\0cp_player_glass\0cp_player_cable\0");
+        assert!(!ours(&file));
+        file.extend_from_slice(b"obs_module_load\0");
+        assert!(ours(&file));
     }
 
     #[cfg(windows)]

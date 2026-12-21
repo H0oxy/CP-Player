@@ -123,7 +123,7 @@ impl Server {
         tracks.truncate(5);
         tracks.retain(|t| blacklist.reason(t).is_none());
         if tracks.is_empty() {
-            return error("Ничего не найдено");
+            return error(crate::i18n::text("Ничего не найдено", "No results found"));
         }
         let id = rand::random::<u64>().to_string();
         let reply = response(json!({"instance":instance, "search_id":id, "results":tracks}));
@@ -165,6 +165,11 @@ impl Server {
     }
 }
 
+async fn donation_auth(State(server): State<Server>) -> Html<String> {
+    let lang = crate::i18n::language(&server.app.inner.lock().s);
+    Html(include_str!("../web/donation-auth.html").replace("__LANG__", lang))
+}
+
 pub fn router(app: App) -> Router {
     let port = app.inner.lock().s["port"].as_u64().unwrap_or(8735);
     Router::new()
@@ -172,6 +177,19 @@ pub fn router(app: App) -> Router {
         .route(
             "/panel",
             get(async || Html(include_str!("../web/panel.html"))),
+        )
+        .route(
+            "/guide",
+            get(async || Html(include_str!("../guide/Гайд.html"))),
+        )
+        .route(
+            "/panel-i18n.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/panel-i18n.js"),
+                )
+            }),
         )
         .route(
             "/icon.png",
@@ -222,14 +240,8 @@ pub fn router(app: App) -> Router {
         .route("/api/twitch", get(twitch))
         .route("/api/donations", get(donation_state).post(donation_setup))
         .route("/api/donations/incoming", post(donation_incoming))
-        .route(
-            "/donations/auth",
-            get(async || Html(include_str!("../web/donation-auth.html"))),
-        )
-        .route(
-            "/donations/donatex",
-            get(async || Html(include_str!("../web/donation-auth.html"))),
-        )
+        .route("/donations/auth", get(donation_auth))
+        .route("/donations/donatex", get(donation_auth))
         .route("/api/history", get(history))
         .route("/api/settings", get(get_settings).post(post_settings))
         .route("/api/cmd", post(command))
@@ -469,6 +481,7 @@ async fn get_settings(State(server): State<Server>) -> Json<Value> {
     let e = server.app.inner.lock();
     let base = format!("http://127.0.0.1:{}", e.s["port"]);
     let mut out = json!({
+        "lang":crate::i18n::language(&e.s), "language":e.s["language"],
         "instance":e.instance, "devices":devices,"bridge_present":bridge_file || e.s["obs_bridge"] == true,"panel_url":format!("{base}/panel"),"widget_url":format!("{base}/widget")
     });
     for k in [
@@ -523,7 +536,12 @@ fn error(message: impl ToString) -> Json<Value> {
 
 type Reply = Result<Json<Value>, StatusCode>;
 
-const RESTARTED: &str = "Плеер был перезапущен. Обновите панель";
+fn restarted() -> &'static str {
+    crate::i18n::text(
+        "Плеер был перезапущен. Обновите панель",
+        "Luma restarted. Reload the dock.",
+    )
+}
 
 fn update_settings(e: &mut Engine, apply: impl FnOnce(&mut Value)) -> Json<Value> {
     let old = e.s.clone();
@@ -531,6 +549,9 @@ fn update_settings(e: &mut Engine, apply: impl FnOnce(&mut Value)) -> Json<Value
     if let Err(err) = e.try_save_settings() {
         e.s = old;
         return error(format!("{err:#}"));
+    }
+    if e.s["language"] != old["language"] {
+        crate::i18n::activate(&e.s);
     }
     e.wake();
     response(json!({}))
@@ -543,7 +564,7 @@ async fn donation_state(State(server): State<Server>) -> Json<Value> {
 async fn donation_setup(State(server): State<Server>, Json(d): Json<Value>) -> Json<Value> {
     let hub = &server.app.donations;
     if d["action"] != "callback" && d["instance"] != server.app.inner.lock().instance {
-        return error(RESTARTED);
+        return error(restarted());
     }
     let result = if d["action"] == "callback" && d["provider"] == "donatex" {
         hub.complete_donatex(&d).await
@@ -579,18 +600,26 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
     if d.get("instance")
         .is_some_and(|id| *id != server.app.inner.lock().instance)
     {
-        return Ok(error(RESTARTED));
+        return Ok(error(restarted()));
     }
     let mut changes = serde_json::Map::new();
     if d["widget_theme"] == "glass" && !crate::bridge::available(&server.app.inner.lock()) {
-        return Ok(error(
-            "Сначала установите CP Player Bridge, перезапустите OBS и добавьте виджет в активную сцену",
-        ));
+        return Ok(error(crate::i18n::text(
+            "Сначала установите Luma Bridge, перезапустите OBS и добавьте виджет в активную сцену",
+            "Install Luma Bridge, restart OBS and add the widget to the active scene first.",
+        )));
     }
     if d["device_self"] == crate::bridge::AUDIO || d["device_stream"] == crate::bridge::AUDIO {
-        return Ok(error(
+        return Ok(error(crate::i18n::text(
             "Выберите «Настроить» в разделе «Звук», чтобы подключить OBS",
-        ));
+            "Select “Set up” under Audio to connect OBS.",
+        )));
+    }
+    if let Some(v) = d.get("language") {
+        if !crate::i18n::valid(v) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        changes.insert("language".into(), v.clone());
     }
     if let Some(password) = d.get("obs_password") {
         let password = password
@@ -611,9 +640,10 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
         })
         .await;
         if !matches!(result, Ok(Ok(()))) {
-            return Ok(error(
+            return Ok(error(crate::i18n::text(
                 "Не удалось обновить пароль OBS в диспетчере учётных данных Windows",
-            ));
+                "Could not update the OBS password in Windows Credential Manager.",
+            )));
         }
         signal.notify_one();
         return Ok(response(json!({})));
@@ -650,7 +680,10 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
     if let Some(v) = d.get("music_proxy") {
         let proxy = text(v).trim();
         if !proxy.is_empty() && !proxy.starts_with("http://") {
-            return Ok(error("Прокси — только http://хост:порт"));
+            return Ok(error(crate::i18n::text(
+                "Прокси — только http://хост:порт",
+                "Use the proxy format http://host:port",
+            )));
         }
         changes.insert("music_proxy".into(), json!(proxy));
     }
@@ -721,7 +754,7 @@ async fn blocked_title(app: &App, d: &Value) -> Reply {
     let proxy = {
         let e = app.inner.lock();
         if d["instance"] != e.instance {
-            return Ok(error(RESTARTED));
+            return Ok(error(restarted()));
         }
         if !entry.contains('/')
             || !e.s["blacklist"]
@@ -765,35 +798,47 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
             | "bridge_remove_cancel"
     ) {
         if d["instance"] != app.inner.lock().instance {
-            return Ok(error(RESTARTED));
+            return Ok(error(restarted()));
         }
         if d["confirmed"] != true {
             return Err(StatusCode::BAD_REQUEST);
         }
         let Ok(_guard) = server.bridge_setup.try_lock() else {
-            return Ok(error("Уже идёт настройка OBS"));
+            return Ok(error(crate::i18n::text(
+                "Уже идёт настройка OBS",
+                "OBS setup is already in progress.",
+            )));
         };
         {
             let mut e = app.inner.lock();
             if cmd == "bridge_remove_cancel" {
                 if e.obs.removal.take().is_none() {
-                    return Ok(error("Удаление уже завершено или отменено"));
+                    return Ok(error(crate::i18n::text(
+                        "Удаление уже завершено или отменено",
+                        "Removal has already finished or been cancelled.",
+                    )));
                 }
                 e.obs.changed.notify_one();
                 e.events.state_changed();
                 return Ok(response(json!({})));
             }
             if e.obs.removal.is_some() {
-                return Ok(error(
+                return Ok(error(crate::i18n::text(
                     "Ожидается удаление Bridge. Сначала отмените его в настройках.",
-                ));
+                    "Bridge removal is pending. Cancel removal in Settings first.",
+                )));
             }
         }
         if cmd == "bridge_remove" {
             let removal = match tokio::task::spawn_blocking(crate::bridge::Removal::prepare).await {
                 Ok(Ok(removal)) => removal,
                 Ok(Err(err)) => return Ok(error(format!("{err:#}"))),
-                Err(_) => return Ok(error("Не удалось проверить CP Player Bridge")),
+                Err(_) => {
+                    return Ok(error(crate::i18n::text(
+                        "Не удалось проверить Luma Bridge",
+                        "Could not verify Luma Bridge.",
+                    )));
+                }
             };
             return Ok(match removal.request(&mut app.inner.lock()) {
                 Ok(pending) => response(json!({"pending":pending})),
@@ -804,7 +849,12 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
             match tokio::task::spawn_blocking(crate::bridge::install).await {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => return Ok(error(format!("{err:#}"))),
-                Err(_) => return Ok(error("Не удалось установить CP Player Bridge")),
+                Err(_) => {
+                    return Ok(error(crate::i18n::text(
+                        "Не удалось установить Luma Bridge",
+                        "Could not install Luma Bridge.",
+                    )));
+                }
             }
             let mut e = app.inner.lock();
             let result = update_settings(&mut e, |s| {
@@ -820,7 +870,10 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
             return Ok(result);
         }
         if !crate::bridge::online(&app.inner.lock()) {
-            return Ok(error("Сначала установите Bridge и перезапустите OBS"));
+            return Ok(error(crate::i18n::text(
+                "Сначала установите Bridge и перезапустите OBS",
+                "Install Bridge and restart OBS first.",
+            )));
         }
         let outcome = match crate::bridge::setup_source(cmd == "bridge_audio").await {
             Ok(outcome) => outcome,
@@ -842,7 +895,7 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
         if d.get("instance")
             .is_some_and(|id| *id != app.inner.lock().instance)
         {
-            return Ok(error(RESTARTED));
+            return Ok(error(restarted()));
         }
         return Ok(match app.twitch.command(&d).await {
             Ok(value) => response(value),
@@ -851,11 +904,14 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     }
     if cmd == "test_order" {
         if d["instance"] != app.inner.lock().instance {
-            return Ok(error(RESTARTED));
+            return Ok(error(restarted()));
         }
         let query = text(&d["text"]).trim();
         if query.is_empty() || query.chars().count() > 500 {
-            return Ok(error("Укажите название или ссылку до 500 символов"));
+            return Ok(error(crate::i18n::text(
+                "Укажите название или ссылку до 500 символов",
+                "Enter a title or link of up to 500 characters.",
+            )));
         }
         return Ok(
             match crate::engine::test_order(app.inner.clone(), query.to_owned()).await {
@@ -870,7 +926,7 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
             && d.get("instance")
                 .map_or(cmd == "q_add", |id| *id != e.instance)
         {
-            return Ok(error(RESTARTED));
+            return Ok(error(restarted()));
         }
         if (cmd.starts_with("pl_") && cmd != "pl_search" || matches!(cmd, "like" | "hist_like"))
             && let Some(message) = e.lib.save_error()
@@ -890,7 +946,10 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     let mut e = app.inner.lock();
     let old_rev = e.lib.rev;
     if cmd == "hist_like" && d.get("library_rev").is_some_and(|rev| *rev != old_rev) {
-        return Ok(error("Плейлист изменился. Обновите историю"));
+        return Ok(error(crate::i18n::text(
+            "Плейлист изменился. Обновите историю",
+            "The playlist changed. Refresh your history.",
+        )));
     }
     let mut result = json!({});
     let name = text(&d["name"]);
@@ -921,7 +980,10 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
         "pl_save" => e.lib.retry_save(),
         "pl_select" => {
             if e.lib.get(&pid).is_none() {
-                return Ok(error("Плейлист уже удалён"));
+                return Ok(error(crate::i18n::text(
+                    "Плейлист уже удалён",
+                    "This playlist was already deleted.",
+                )));
             }
             e.lib.select(&pid);
             e.wake();
@@ -989,10 +1051,13 @@ async fn import(server: &Server, d: &Value, pid: &str) -> Json<Value> {
     if d["cmd"] == "pl_search" {
         let q = clean(&d["q"]);
         if q.is_empty() {
-            return error("Введите название");
+            return error(crate::i18n::text("Введите название", "Enter a title."));
         }
         if music::allow("https://youtube.com", &settings).is_err() {
-            return error("Для поиска по названию включите YouTube в источниках музыки");
+            return error(crate::i18n::text(
+                "Для поиска по названию включите YouTube в источниках музыки",
+                "Enable YouTube in Music sources to search by title.",
+            ));
         }
         return match music::listing(&format!("ytsearch5:{q}"), proxy, false).await {
             Ok((_, tracks, _, _)) => server.search_results(settings, tracks),
@@ -1002,7 +1067,10 @@ async fn import(server: &Server, d: &Value, pid: &str) -> Json<Value> {
     let app = &server.app;
     let source = text(&d["url"]).trim();
     if !source.starts_with("https://") && !source.starts_with("http://") {
-        return error("Нужна ссылка на трек или плейлист (http…)");
+        return error(crate::i18n::text(
+            "Нужна ссылка на трек или плейлист (http…)",
+            "Enter a track or playlist URL (http…).",
+        ));
     }
     if let Err(err) = music::allow(source, &settings) {
         return error(err);
@@ -1017,7 +1085,10 @@ async fn import(server: &Server, d: &Value, pid: &str) -> Json<Value> {
             .and_then(|p| p.tracks.iter().find(|t| t["url"] == source))
             .cloned()
         else {
-            return error("Трек уже удалён из плейлиста");
+            return error(crate::i18n::text(
+                "Трек уже удалён из плейлиста",
+                "This track was already removed from the playlist.",
+            ));
         };
         return response(e.enqueue_manual(meta));
     }
@@ -1028,12 +1099,18 @@ async fn import(server: &Server, d: &Value, pid: &str) -> Json<Value> {
         return response(result);
     }
     if !queue && app.inner.lock().lib.get(pid).is_none() {
-        return error("Плейлист не найден");
+        return error(crate::i18n::text(
+            "Плейлист не найден",
+            "Playlist not found.",
+        ));
     }
     let track = match server.selected_track(&d["search_id"], source, &settings) {
         Some(track) => Some(track),
         None if queue && d.get("search_id").is_some() => {
-            return error("Результат устарел. Повторите поиск");
+            return error(crate::i18n::text(
+                "Результат устарел. Повторите поиск",
+                "This result expired. Search again.",
+            ));
         }
         None => music::direct::metadata_for_file(source, &settings).await,
     };
@@ -1058,7 +1135,10 @@ async fn import(server: &Server, d: &Value, pid: &str) -> Json<Value> {
     if queue {
         let (_, mut tracks, many, truncated) = items;
         if many || truncated || tracks.len() != 1 {
-            return error("Нужна ссылка на один трек");
+            return error(crate::i18n::text(
+                "Нужна ссылка на один трек",
+                "Enter a link to a single track.",
+            ));
         }
         let mut e = app.inner.lock();
         if source != tracks[0]["url"]
@@ -1084,14 +1164,20 @@ fn apply_listing(
     let mut e = app.inner.lock();
     if tracks.is_empty() {
         let Some(p) = e.lib.get(pid) else {
-            return error("Плейлист не найден");
+            return error(crate::i18n::text(
+                "Плейлист не найден",
+                "Playlist not found.",
+            ));
         };
         return response(json!({"added":0,"found":found,"banned":found,"pid":pid,
             "name":p.name,"filling":0,"truncated":truncated}));
     }
     let pid = if many {
         let Some(id) = e.lib.collection(pid, &title, source) else {
-            return error("Плейлист не найден");
+            return error(crate::i18n::text(
+                "Плейлист не найден",
+                "Playlist not found.",
+            ));
         };
         id
     } else {
@@ -1099,7 +1185,10 @@ fn apply_listing(
     };
     // The target may have been deleted while the network request was pending.
     let Some(p) = e.lib.get(&pid) else {
-        return error("Плейлист не найден");
+        return error(crate::i18n::text(
+            "Плейлист не найден",
+            "Playlist not found.",
+        ));
     };
     let name = p.name.clone();
     let banned = found - tracks.len();
@@ -1374,6 +1463,12 @@ mod tests {
         let mut widget = subscribe("/api/orders?updates=true").await;
         assert!(read_event(&mut panel, "state").await["now"].is_null());
         assert!(read_event(&mut widget, "state").await["now"].is_null());
+        let request = post_request("/api/settings", json!({"language":"en"}));
+        assert_eq!(json_response(&router, request).await["ok"], true);
+        let full = read_event(&mut panel, "state").await;
+        assert_eq!(full["language"], "en");
+        assert_eq!(full["lang"], "en");
+        assert_eq!(read_event(&mut widget, "state").await["lang"], "en");
         // Back-to-back commands should coalesce to the latest state for a slow reader.
         for index in 0..2 {
             let req = post_request("/api/cmd", json!({"cmd":"pl_play","id":pid,"index":index}));
@@ -1715,7 +1810,7 @@ mod tests {
             post_request("/api/cmd", json!({"cmd":"q_add","id":pid})),
             like(stale),
         ] {
-            assert_eq!(json_response(&router, req).await["error"], RESTARTED);
+            assert_eq!(json_response(&router, req).await["error"], restarted());
         }
         assert_eq!(app.inner.lock().s["orders_first"], true);
         assert_eq!(json_response(&router, like(current)).await["added"], "Test");
@@ -2011,6 +2106,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn language_is_shared_by_the_dock_widget_and_auth_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        let initial = json_response(&router, get_request("/api/settings")).await;
+        assert_eq!(initial["language"], "auto");
+        for choice in ["en", "ru", "auto", "en"] {
+            let req = post_request("/api/settings", json!({"language":choice}));
+            assert_eq!(json_response(&router, req).await["ok"], true);
+            let settings = json_response(&router, get_request("/api/settings")).await;
+            let state = json_response(&router, get_request("/api/state")).await;
+            let widget = app.inner.lock().widget_snapshot();
+            let lang = if choice == "auto" {
+                text(&initial["lang"])
+            } else {
+                choice
+            };
+            assert_eq!(settings["language"], choice);
+            assert_eq!(state["language"], choice);
+            assert_eq!(state["lang"], lang);
+            assert_eq!(settings["lang"], lang);
+            assert_eq!(widget["lang"], lang);
+            assert_eq!(crate::i18n::is_en(), lang == "en");
+            assert_eq!(store::settings(dir.path())["language"], choice);
+            for path in ["/donations/auth", "/donations/donatex"] {
+                let res = router.clone().oneshot(get_request(path)).await.unwrap();
+                let bytes = to_bytes(res.into_body(), 100_000).await.unwrap();
+                let html = std::str::from_utf8(&bytes).unwrap();
+                assert!(html.contains(&format!("lang=\"{lang}\"")));
+                assert!(!html.contains("__LANG__"));
+            }
+        }
+        let res = router
+            .clone()
+            .oneshot(get_request("/panel-i18n.js"))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            res.headers()[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/javascript")
+        );
+        for invalid in [json!("de"), json!(null), json!(10), json!(["en"])] {
+            let req = post_request(
+                "/api/settings",
+                json!({"language":invalid,"orders_first":false}),
+            );
+            let response = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let (restored, _) = App::new(dir.path());
+        let e = restored.inner.lock();
+        assert_eq!(e.s["language"], "en");
+        assert_eq!(e.s["orders_first"], true);
+        assert_eq!(restarted(), "Luma restarted. Reload the dock.");
+    }
+
+    #[tokio::test]
     async fn failed_settings_writes_return_errors_and_keep_previous_values() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = App::new(dir.path());
@@ -2020,7 +2175,10 @@ mod tests {
         std::fs::rename(&path, dir.path().join("original.json")).unwrap();
         std::fs::create_dir(path).unwrap();
         for req in [
-            post_request("/api/settings", json!({"orders_first":false})),
+            post_request(
+                "/api/settings",
+                json!({"orders_first":false,"language":"en"}),
+            ),
             post_request("/api/cmd", json!({"cmd":"widget","mode":"off"})),
             post_request("/api/cmd", json!({"cmd":"bl_add","entry":"запрет"})),
         ] {
@@ -2028,6 +2186,7 @@ mod tests {
             assert_eq!(reply["ok"], false);
             assert!(text(&reply["error"]).contains("player.json"));
             assert_eq!(app.inner.lock().s, before);
+            assert!(!crate::i18n::is_en());
         }
     }
 

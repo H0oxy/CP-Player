@@ -6,7 +6,7 @@ fn main() {
         let target = std::env::var("TARGET").unwrap();
         assert_eq!(
             target, "x86_64-pc-windows-msvc",
-            "CP Player Bridge requires Windows x64 MSVC"
+            "Luma Bridge requires Windows x64 MSVC"
         );
         let status = std::process::Command::new(std::env::var_os("RUSTC").unwrap())
             .args([
@@ -23,13 +23,13 @@ fn main() {
             ])
             .arg(out.join("cp-player-bridge.dll"))
             .status()
-            .expect("build CP Player Bridge");
-        assert!(status.success(), "CP Player Bridge build failed");
+            .expect("build Luma Bridge");
+        assert!(status.success(), "Luma Bridge build failed");
         println!("cargo:rerun-if-changed=assets/cp-player.ico");
         winresource::WindowsResource::new()
             .set_icon_with_id("assets/cp-player.ico", "101")
-            .set("ProductName", "CP Player")
-            .set("FileDescription", "CP Player")
+            .set("ProductName", "Luma")
+            .set("FileDescription", "Luma")
             .compile()
             .expect("Windows SDK resource compiler failed");
     }

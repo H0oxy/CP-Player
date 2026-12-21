@@ -3,7 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CP Плеер · Гайд по плееру, OBS и Bridge</title>
+<title>Luma · Гайд по плееру, OBS и Bridge</title>
+<script>
+const requestedLang = new URLSearchParams(location.search).get("lang");
+document.documentElement.lang = requestedLang === "ru" || requestedLang === "en"
+  ? requestedLang : /^ru(?:-|$)/i.test(navigator.language || "ru") ? "ru" : "en";
+</script>
 <style>
 :root {
   color-scheme: dark;
@@ -11,6 +16,8 @@
   --muted: #bebbd2; --stream: #c9afff; --self: #8edbe1; --warn: #ffd297;
 }
 * { box-sizing: border-box }
+html[lang="ru"] [lang="en"]:not(button),
+html[lang="en"] [lang="ru"]:not(button) { display: none }
 body {
   margin: 0; color: var(--muted); background: var(--night);
   font: 17px/1.58 "Segoe UI Variable Text","Segoe UI",sans-serif;
@@ -22,7 +29,7 @@ body {
   padding: 48px 32px 80px;
 }
 aside { align-self: start; position: sticky; top: 32px; max-height: calc(100vh - 48px); overflow: auto }
-.brand { display: flex; gap: 12px; align-items: center; margin-bottom: 30px }
+.brand { display: flex; gap: 12px; align-items: center; margin-bottom: 18px }
 .brand img { width: 52px; height: 52px }
 .brand b { display: block; font-size: 21px; line-height: 1.3 }
 .brand small { color: var(--muted) }
@@ -65,9 +72,15 @@ figure { margin: 26px 0 12px; padding: 6px 20px; border-radius: 16px; background
 .address a { color: var(--self); font: 16px/1.4 Consolas,monospace; margin-right: auto }
 button { font: 600 14px/1.3 "Segoe UI",sans-serif; color: var(--night); background: var(--stream); border: 0; border-radius: 6px; padding: 8px 12px; cursor: pointer }
 button:hover { background: var(--ink) }
+.languages:not([hidden]) {
+  display: flex; width: fit-content; margin-bottom: 18px; padding: 3px; gap: 3px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 9px;
+}
+.languages button[aria-pressed="false"] { background: transparent; color: var(--muted) }
+.languages button:hover { color: var(--night); background: var(--ink) }
 label { display: flex; align-items: baseline; gap: 12px; margin: 14px 0; cursor: pointer }
 input { flex: 0 0 auto; margin: 0; height: 17px; width: 17px; accent-color: var(--self); transform: translateY(3px) }
-input:checked + span { color: var(--self) }
+input:checked ~ span { color: var(--self) }
 table { width: 100%; margin: 18px 0; border-collapse: collapse; font-size: 16px }
 th,td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line) }
 td:not(:first-child) { color: var(--self) }
@@ -107,7 +120,7 @@ footer { margin-top: 32px; font-size: 15px }
   body { font-size: 11pt }
   .wrap { display: block; padding: 0 }
   aside { position: static; max-height: none; overflow: visible }
-  nav,button,footer { display: none }
+  nav,button,footer,.languages:not([hidden]) { display: none }
   h1,h2,h3,summary { break-after: avoid }
   section { margin-top: 1.5em; padding-top: 1em }
   figure,table,li,label,details,.note { break-inside: avoid }
@@ -120,237 +133,381 @@ footer { margin-top: 32px; font-size: 15px }
 <aside>
   <div class="brand">
     <img alt="" width="52" height="52" src="data:image/png;base64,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">
-    <div><b>CP Плеер</b><small>Гайд для Windows</small></div>
+    <div><b>Luma</b><small lang="ru">Гайд для Windows</small><small lang="en">Windows guide</small></div>
+  </div>
+  <div class="languages" role="group" aria-label="Язык" hidden>
+    <button lang="ru" type="button">Русский</button>
+    <button lang="en" type="button">English</button>
   </div>
   <nav aria-label="Разделы гайда">
-    <a data-n="01" href="#start">Первый запуск</a>
-    <a data-n="02" href="#outputs">Выбор выходов</a>
-    <a data-n="03" href="#obs">Звук в OBS</a>
-    <a data-n="04" href="#widget">Панель и виджет</a>
-    <a data-n="05" href="#check">Проверка записи</a>
-    <a data-n="06" href="#tracks">Дорожки и VOD</a>
-    <a data-n="07" href="#twitch">Заказы Twitch</a>
-    <a data-n="08" href="#donations">Заказы за донаты</a>
-    <a data-n="09" href="#help">Если что-то не так</a>
+    <a data-n="01" href="#start"><span lang="ru">Первый запуск</span><span lang="en">Getting started</span></a>
+    <a data-n="02" href="#outputs"><span lang="ru">Выбор выходов</span><span lang="en">Audio outputs</span></a>
+    <a data-n="03" href="#obs"><span lang="ru">Звук в OBS</span><span lang="en">Audio in OBS</span></a>
+    <a data-n="04" href="#widget"><span lang="ru">Панель и виджет</span><span lang="en">Dock and widget</span></a>
+    <a data-n="05" href="#check"><span lang="ru">Проверка записи</span><span lang="en">Test recording</span></a>
+    <a data-n="06" href="#tracks"><span lang="ru">Дорожки и VOD</span><span lang="en">Tracks and VODs</span></a>
+    <a data-n="07" href="#twitch"><span lang="ru">Заказы Twitch</span><span lang="en">Twitch requests</span></a>
+    <a data-n="08" href="#donations"><span lang="ru">Заказы за донаты</span><span lang="en">Donation requests</span></a>
+    <a data-n="09" href="#help"><span lang="ru">Если что-то не так</span><span lang="en">Troubleshooting</span></a>
   </nav>
 </aside>
 <main>
 <header>
-  <h1>Как вывести музыку в OBS</h1>
-  <p>Вы слушаете трек в наушниках. CP Player Bridge передаёт музыку прямо в микшер OBS. Громкость можно менять отдельно для себя и для эфира.</p>
-  <figure aria-label="Два пути звука из CP Плеера">
+  <h1><span lang="ru">Как вывести музыку в OBS</span><span lang="en">How to play music in OBS</span></h1>
+  <p lang="ru">Вы слушаете трек в наушниках. Luma Bridge передаёт музыку прямо в микшер OBS. Громкость можно менять отдельно для себя и для эфира.</p>
+  <p lang="en">Listen on your headphones while Luma Bridge sends music directly to the OBS mixer. You can adjust the volume separately for yourself and your viewers.</p>
+  <figure lang="ru" aria-label="Два пути звука из Luma">
     <div class="route">
       <span><small>В плеере</small>Себе</span><i aria-hidden="true"></i>
       <span class="end"><small>Ваш выход</small>Наушники</span>
     </div>
     <div class="route">
       <span><small>В плеере</small>На стрим</span><i aria-hidden="true"></i>
-      <span><small>Плагин</small>CP Player Bridge</span><i aria-hidden="true"></i>
+      <span><small>Плагин</small>Luma Bridge</span><i aria-hidden="true"></i>
       <span><small>В OBS</small>Микшер</span>
     </div>
   </figure>
-  <p>Эта схема рассчитана на один компьютер. Для обычного прослушивания достаточно <a href="#start">запустить плеер</a>. Twitch понадобится только для заказов за баллы канала.</p>
+  <figure lang="en" aria-label="Two audio paths from Luma">
+    <div class="route">
+      <span><small>In Luma</small>Monitor</span><i aria-hidden="true"></i>
+      <span class="end"><small>Your output</small>Headphones</span>
+    </div>
+    <div class="route">
+      <span><small>In Luma</small>Stream</span><i aria-hidden="true"></i>
+      <span><small>Plugin</small>Luma Bridge</span><i aria-hidden="true"></i>
+      <span><small>In OBS</small>Mixer</span>
+    </div>
+  </figure>
+  <p lang="ru">Эта схема рассчитана на один компьютер. Для обычного прослушивания достаточно <a href="#start">запустить плеер</a>. Twitch понадобится только для заказов за баллы канала.</p>
+  <p lang="en">This setup uses one computer. To listen on your own, just <a href="#start">start the player</a>. You only need Twitch for Channel Points requests.</p>
 </header>
 
 <section id="start">
-  <h2>Первый запуск и плейлисты</h2>
+  <h2><span lang="ru">Первый запуск и плейлисты</span><span lang="en">Get started with playlists</span></h2>
   <ol>
-    <li>Распакуйте <b>весь ZIP</b> в папку, где можно сохранять файлы, например в «Документы». Оставьте папку <code>tools</code> рядом с <code>CP_Player.exe</code>.</li>
-    <li>Запустите <b>CP_Player.exe</b>. Для проверки звука перейдите в <b>«Плейлисты»</b>. Если открыто окно Twitch, нажмите «Назад». Если окно закрыто, нажмите на значок с луной в трее рядом с часами.</li>
-    <li>Откройте плейлист или нажмите <b>«Создать»</b>. В пустом плейлисте поле ввода уже открыто. В заполненном нажмите <b>+</b> рядом с «Слушать». Введите название песни или вставьте ссылку и нажмите <b>Enter</b>. В результатах поиска нажмите <b>+</b> у нужного трека.</li>
-    <li>Нажмите <b>«Слушать»</b>, чтобы начать с первой песни, или нажмите на обложку нужного трека. Просмотр плейлиста сам по себе музыку не переключает. Чтобы сменить фоновый плейлист и дать текущей песне доиграть, нажмите <b>«Выбрать для фона»</b>. Откройте <b>«Сейчас»</b>, убавьте «Себе» до комфортного уровня и убедитесь, что слышите музыку.</li>
+    <li lang="ru">Распакуйте <b>весь ZIP</b> в папку, где можно сохранять файлы, например в «Документы». Оставьте папку <code>tools</code> рядом с <code>CP_Player.exe</code>.</li>
+    <li lang="en">Extract the <b>entire ZIP file</b> to a folder where you can save files, such as Documents. Keep the <code>tools</code> folder next to <code>CP_Player.exe</code>.</li>
+    <li lang="ru">Запустите <b>CP_Player.exe</b>. Для проверки звука перейдите в <b>«Плейлисты»</b>. Если открыто окно Twitch, нажмите «Назад». Если окно закрыто, нажмите на значок с луной в трее рядом с часами.</li>
+    <li lang="en">Run <b>CP_Player.exe</b>. Open <b>Playlists</b> to test the sound. If the Twitch window is open, click Back. If you closed the player window, click the moon icon next to the clock in the Windows system tray.</li>
+    <li lang="ru">Откройте плейлист или нажмите <b>«Создать»</b>. В пустом плейлисте поле ввода уже открыто. В заполненном нажмите <b>+</b> рядом с «Слушать». Введите название песни или вставьте ссылку и нажмите <b>Enter</b>. В результатах поиска нажмите <b>+</b> у нужного трека.</li>
+    <li lang="en">Open a playlist or click <b>Create</b>. In an empty playlist, the search field is already open. Otherwise, click <b>+</b> next to Play. Enter a song title or paste a link, then press <b>Enter</b>. Click <b>+</b> next to the track you want in the results.</li>
+    <li lang="ru">Нажмите <b>«Слушать»</b>, чтобы начать с первой песни, или нажмите на обложку нужного трека. Просмотр плейлиста сам по себе музыку не переключает. Чтобы сменить фоновый плейлист и дать текущей песне доиграть, нажмите <b>«Выбрать для фона»</b>. Откройте <b>«Сейчас»</b>, убавьте «Себе» до комфортного уровня и убедитесь, что слышите музыку.</li>
+    <li lang="en">Click <b>Play</b> to start from the first song, or click a track’s artwork to play it. You can browse playlists without interrupting playback. To switch the background playlist after the current song ends, click <b>Use as background playlist</b>. Open <b>Now</b>, turn Monitor down to a comfortable level and check that you can hear the music.</li>
   </ol>
-  <p>На вкладке «Сейчас» можно поставить трек на паузу, перемотать или переключить. Кнопка <b>♥</b> сохраняет песню в ваш плейлист. При переходе на другую вкладку внизу останется мини-плеер с кнопками «Назад», «Пауза» и «Далее». После трёх секунд воспроизведения «Назад» возвращает к началу трека. Нажмите ещё раз, чтобы вернуться к предыдущему. Чтобы пропустить трек и добавить его в стоп-лист, дважды нажмите значок запрета справа на вкладке «Сейчас».</p>
-  <p>Чтобы добавить песню в очередь без заказа за баллы, нажмите <b>«Добавить»</b> на вкладке «Сейчас». Подойдёт название или ссылка на один трек. Из плейлиста можно отправить трек через <b>«… → В конец очереди»</b>. Рядом с ним появится пометка «Вручную».</p>
-  <p>Перетащите трек за две черты справа или выберите в меню <b>«…»</b> перемещение на одну позицию. С клавиатуры работают <b>Alt + ↑</b> и <b>Alt + ↓</b>. В разделе <b>«Далее»</b> видны до четырёх следующих треков. Перестановка меняет порядок в самом плейлисте. Сразу после переноса можно нажать <b>«Отменить»</b>.</p>
-  <p>Плеер заранее готовит начало следующих 3–5 треков. Если после нажатия <b>«Далее»</b> источник ещё не ответил, текущая песня продолжит звучать. Рядом с полосками появится «Включаю…» с названием следующей песни, а на её обложке в списке — индикатор. Повторным нажатием можно выбрать следующую позицию. Пока ждёте, непрослушанный заказ останется в очереди.</p>
-  <p>Закрытие вкладки оставляет плеер работать. Чтобы полностью его закрыть, нажмите правой кнопкой на значок в трее и выберите <b>«Выход»</b>.</p>
+  <p lang="ru">Чтобы сменить язык панели, виджета и меню в трее, откройте <b>«Настройки → Язык»</b>. По умолчанию Luma выбирает русский язык, если он установлен для интерфейса Windows. В остальных случаях включается английский. Пункт «Руководство» в трее открывает гайд на языке плеера.</p>
+  <p lang="en">To change the language of the dock, widget and tray menu, open <b>Settings → Language</b>. By default, Luma uses Russian if the Windows display language is Russian and English otherwise. Choose User guide in the tray menu to open this guide in the player’s language.</p>
+  <p lang="ru">На вкладке «Сейчас» можно поставить трек на паузу, перемотать или переключить. Кнопка <b>♥</b> сохраняет песню в ваш плейлист. При переходе на другую вкладку внизу останется мини-плеер с кнопками «Назад», «Пауза» и «Далее». После трёх секунд воспроизведения «Назад» возвращает к началу трека. Нажмите ещё раз, чтобы вернуться к предыдущему. Чтобы пропустить трек и добавить его в стоп-лист, дважды нажмите значок запрета справа на вкладке «Сейчас».</p>
+  <p lang="en">Use the <b>Now</b> tab to pause, seek or skip. Click <b>♥</b> to save a song to your playlist. When you switch tabs, a mini player at the bottom keeps Previous, Pause and Next within reach. After three seconds of playback, Previous restarts the track. Press it again to go back one song. To skip and block a song, click the block icon on the right of the Now tab twice.</p>
+  <p lang="ru">Чтобы добавить песню в очередь без заказа за баллы, нажмите <b>«Добавить»</b> на вкладке «Сейчас». Подойдёт название или ссылка на один трек. Из плейлиста можно отправить трек через <b>«… → В конец очереди»</b>. Рядом с ним появится пометка «Вручную».</p>
+  <p lang="en">To queue a track yourself, click <b>Add</b> on the Now tab and enter a title or a link to a single track. You can also use <b>… → Add to end of queue</b> in a playlist. The track is marked “Manual”.</p>
+  <p lang="ru">Перетащите трек за две черты справа или выберите в меню <b>«…»</b> перемещение на одну позицию. С клавиатуры работают <b>Alt + ↑</b> и <b>Alt + ↓</b>. В разделе <b>«Далее»</b> видны до четырёх следующих треков. Перестановка меняет порядок в самом плейлисте. Сразу после переноса можно нажать <b>«Отменить»</b>.</p>
+  <p lang="en">To reorder a track, drag the two lines on the right or use the <b>…</b> menu to move it one position. You can also press <b>Alt + ↑</b> or <b>Alt + ↓</b>. <b>Up next</b> shows up to four upcoming tracks. Moving one changes the order in the playlist itself. Click <b>Undo</b> immediately after a move to reverse it.</p>
+  <p lang="ru">Плеер заранее готовит начало следующих 3–5 треков. Если после нажатия <b>«Далее»</b> источник ещё не ответил, текущая песня продолжит звучать. Рядом с полосками появится «Включаю…» с названием следующей песни, а на её обложке в списке — индикатор. Повторным нажатием можно выбрать следующую позицию. Пока ждёте, непрослушанный заказ останется в очереди.</p>
+  <p lang="en">Luma prepares the start of the next 3–5 tracks in advance. If you press <b>Next</b> before a track is ready, the current song keeps playing. The next title appears beside the bars and an indicator appears on its artwork in the list. Press Next again to select the following track. A request that hasn’t started stays in the queue while you wait.</p>
+  <p lang="ru">Закрытие вкладки оставляет плеер работать. Чтобы полностью его закрыть, нажмите правой кнопкой на значок в трее и выберите <b>«Выход»</b>.</p>
+  <p lang="en">Closing the browser tab leaves Luma running. To close Luma, right-click the tray icon and choose <b>Quit</b>.</p>
 </section>
 
 <section id="outputs">
-  <h2>Как разделить звук для себя и зрителей</h2>
+  <h2><span lang="ru">Как разделить звук для себя и зрителей</span><span lang="en">Separate your audio from the stream mix</span></h2>
   <ol>
-    <li>Откройте <b>«Настройки → Звук»</b>. В строке <b>«Себе»</b> выберите наушники или колонки.</li>
-    <li>Для отдельного микса в OBS нажмите <b>«Настроить»</b> в подсказке «Автонастройка звука». Если плеер предложит установить CP Player Bridge для OBS Studio 33 на Windows x64, подтвердите установку.</li>
-    <li><b>После установки полностью закройте и заново откройте OBS.</b> Если идёт эфир или запись, сначала завершите их. Плеер не закроет OBS за вас.</li>
-    <li>Откройте нужную сцену. В плеере нажмите <b>«Настроить»</b> и подтвердите добавление источника <b>«CP Player · Музыка»</b>. В поле «На стрим» плеер выберет CP Player Bridge.</li>
-    <li>Запустите следующий трек, чтобы применить выходы. Настройки сохраняются автоматически.</li>
+    <li lang="ru">Откройте <b>«Настройки → Звук»</b>. В строке <b>«Себе»</b> выберите наушники или колонки.</li>
+    <li lang="en">Go to <b>Settings → Audio</b>. Under <b>Monitor</b>, choose your headphones or speakers.</li>
+    <li lang="ru">Для отдельного микса в OBS нажмите <b>«Настроить»</b> в подсказке «Автонастройка звука». Если плеер предложит установить Luma Bridge для OBS Studio 33 на Windows x64, подтвердите установку.</li>
+    <li lang="en">For a separate OBS mix, click <b>Set up</b> under “Set up audio automatically”. If prompted, confirm installation of Luma Bridge for OBS Studio 33 on Windows x64.</li>
+    <li lang="ru"><b>После установки полностью закройте и заново откройте OBS.</b> Если идёт эфир или запись, сначала завершите их. Плеер не закроет OBS за вас.</li>
+    <li lang="en"><b>After installation, quit OBS completely and reopen it.</b> End any active stream or recording first. Luma leaves OBS running until you close it.</li>
+    <li lang="ru">Откройте нужную сцену. В плеере нажмите <b>«Настроить»</b> и подтвердите добавление источника <b>«Luma · Музыка»</b>. В поле «На стрим» плеер выберет Luma Bridge.</li>
+    <li lang="en">Open the scene you want to use. In Luma, click <b>Set up</b> and confirm that you want to add the <b>Luma · Music</b> source. Luma selects Luma Bridge as the Stream output.</li>
+    <li lang="ru">Запустите следующий трек, чтобы применить выходы. Настройки сохраняются автоматически.</li>
+    <li lang="en">Start the next track to use the new outputs. Luma saves your settings automatically.</li>
   </ol>
-  <p>В поле <b>«На стрим»</b> можно вручную выбрать другое устройство Windows. Если отдельный выход не нужен, выберите «Один выход».</p>
-  <p>Для удаления плагина откройте <b>«Настройки → Виджет OBS → Удалить CP Player Bridge»</b> и подтвердите удаление. Если Bridge запущен, после эфира закройте OBS, оставив плеер открытым. До закрытия OBS удаление можно отменить в том же разделе. Сцены и источники сохранятся.</p>
-  <p>Откройте «Сейчас». Поставьте оба ползунка выше нуля. <b>«Себе»</b> меняет громкость в наушниках, <b>«Зрителям»</b> меняет уровень сигнала на входе OBS.</p>
-  <h3>Настройки → Воспроизведение</h3>
-  <p>Чтобы сгладить скачки между песнями, включите <b>«Одинаковая громкость треков»</b>. Изменение действует со следующего трека. Если плеер ещё не успел измерить песню целиком, он подстраивает громкость во время первого прослушивания.</p>
-  <p>В поле <b>«Подготовить заранее»</b> выберите от 3 до 5 треков. Плеер загружает их параллельно. Заказ, который должен прервать плейлист, получает приоритет. Если интернет медленный, попробуйте 3. Для записи с несколькими подходящими аудиопотоками плеер сам выбирает тот, который первым отдал звук. Если соединение прервётся, плеер попробует продолжить с нужного места из кэша или дозагрузить запись.</p>
+  <p lang="ru">В поле <b>«На стрим»</b> можно вручную выбрать другое устройство Windows. Если отдельный выход не нужен, выберите «Один выход».</p>
+  <p lang="en">You can also select another Windows audio device under <b>Stream</b>. Choose “Single output” if you only need one output.</p>
+  <p lang="ru">Для удаления плагина откройте <b>«Настройки → Виджет OBS → Удалить Luma Bridge»</b> и подтвердите удаление. Если Bridge запущен, после эфира закройте OBS, оставив плеер открытым. До закрытия OBS удаление можно отменить в том же разделе. Сцены и источники сохранятся.</p>
+  <p lang="en">To remove the plugin, go to <b>Settings → OBS widget → Remove Luma Bridge</b> and confirm. If Bridge is running, close OBS after your stream and leave Luma open. You can cancel removal in the same section any time before you close OBS. Your scenes and sources stay in place.</p>
+  <p lang="ru">Откройте «Сейчас». Поставьте оба ползунка выше нуля. <b>«Себе»</b> меняет громкость в наушниках, <b>«Зрителям»</b> меняет уровень сигнала на входе OBS.</p>
+  <p lang="en">Open <b>Now</b> and move both sliders above zero. <b>Monitor</b> controls the volume in your headphones. <b>Stream</b> controls the signal level sent to OBS.</p>
+  <h3><span lang="ru">Настройки → Воспроизведение</span><span lang="en">Settings → Playback</span></h3>
+  <p lang="ru">Чтобы сгладить скачки между песнями, включите <b>«Одинаковая громкость треков»</b>. Изменение действует со следующего трека. Если плеер ещё не успел измерить песню целиком, он подстраивает громкость во время первого прослушивания.</p>
+  <p lang="en">Turn on <b>Normalize volume</b> to reduce jumps in loudness between songs. The change takes effect on the next track. If Luma hasn’t measured the whole song yet, it adjusts the volume as you listen for the first time.</p>
+  <p lang="ru">В поле <b>«Подготовить заранее»</b> выберите от 3 до 5 треков. Плеер загружает их параллельно. Заказ, который должен прервать плейлист, получает приоритет. Если интернет медленный, попробуйте 3. Для записи с несколькими подходящими аудиопотоками плеер сам выбирает тот, который первым отдал звук. Если соединение прервётся, плеер попробует продолжить с нужного места из кэша или дозагрузить запись.</p>
+  <p lang="en">Use <b>Preload</b> to choose 3 to 5 upcoming tracks. Luma loads them in parallel, giving priority to a request that should interrupt the playlist. Try 3 on a slow connection. If a recording offers several suitable audio streams, Luma uses the first one to deliver sound. After a connection drops, it tries to resume from the cache or download the rest of the recording.</p>
 </section>
 
 <section id="obs">
-  <h2>Отдельный источник музыки в OBS</h2>
+  <h2><span lang="ru">Отдельный источник музыки в OBS</span><span lang="en">Use a dedicated music source in OBS</span></h2>
   <ol>
-    <li>Убедитесь, что в активной сцене есть источник <b>«CP Player · Музыка»</b>. Если его нет, откройте <a href="#outputs">настройки звука в плеере</a> и нажмите «Настроить» или «Проверить».</li>
-    <li>Запустите трек. В микшере OBS должна двигаться шкала «CP Player · Музыка». Откройте <b>«Расширенные свойства аудио»</b> из меню микшера. В строке «CP Player · Музыка» оставьте <b>мониторинг выключенным</b> (Monitor Off). Вы уже слышите плеер напрямую.</li>
-    <li>Чтобы музыка звучала в другой сцене, добавьте там такой же тип источника и выберите <b>«Добавить существующий» → «CP Player · Музыка»</b>.</li>
+    <li lang="ru">Убедитесь, что в активной сцене есть источник <b>«Luma · Музыка»</b>. Если его нет, откройте <a href="#outputs">настройки звука в плеере</a> и нажмите «Настроить» или «Проверить».</li>
+    <li lang="en">Check that the active scene contains <b>Luma · Music</b>. If the source is missing, open <a href="#outputs">audio settings in Luma</a> and click Set up or Check.</li>
+    <li lang="ru">Запустите трек. В микшере OBS должна двигаться шкала «Luma · Музыка». Откройте <b>«Расширенные свойства аудио»</b> из меню микшера. В строке «Luma · Музыка» оставьте <b>мониторинг выключенным</b> (Monitor Off). Вы уже слышите плеер напрямую.</li>
+    <li lang="en">Play a track. The Luma · Music meter should move in the OBS mixer. Open <b>Advanced Audio Properties</b> from the mixer menu. Set Luma · Music to <b>Monitor Off</b>. You can already hear the player directly.</li>
+    <li lang="ru">Чтобы музыка звучала в другой сцене, добавьте там такой же тип источника и выберите <b>«Добавить существующий» → «Luma · Музыка»</b>.</li>
+    <li lang="en">To use the music in another scene, add the same type of source there and choose <b>Add Existing → Luma · Music</b>.</li>
   </ol>
-  <div class="note"><b>Проверьте, откуда OBS ещё получает звук.</b> Если «Звук рабочего стола» захватывает ваши наушники, в эфир попадёт вторая копия музыки. Ползунок «Себе» тогда тоже будет влиять на эфир.</div>
-  <h3>Как убрать дублирование и сохранить звук игры</h3>
+  <div lang="ru" class="note"><b>Проверьте, откуда OBS ещё получает звук.</b> Если «Звук рабочего стола» захватывает ваши наушники, в эфир попадёт вторая копия музыки. Ползунок «Себе» тогда тоже будет влиять на эфир.</div>
+  <div lang="en" class="note"><b>Check which other sources carry your music.</b> If Desktop Audio captures your headphones, the stream gets a second copy of the music. The Monitor slider will also affect the stream.</div>
+  <h3><span lang="ru">Как убрать дублирование и сохранить звук игры</span><span lang="en">Remove duplicate music and keep game audio</span></h3>
   <ol>
-    <li>Если игра и голосовой чат сейчас слышны только через рабочий стол, сначала добавьте их по отдельности. В «Источники → +» выберите <b>«Захват аудио приложения»</b> (Application Audio Capture) и укажите нужное окно. Если источник игры уже передаёт звук, оставьте его как есть.</li>
-    <li>Проверьте шкалы игры, чата и микрофона. В <b>«Настройки → Аудио»</b> отключите «Звук рабочего стола» для наушников, куда играет плеер. Проверьте и отдельные источники захвата этого выхода в сценах. Сохраните микрофон включённым.</li>
-    <li>Проверьте все сцены. Музыка плеера должна поступать в микшер один раз.</li>
+    <li lang="ru">Если игра и голосовой чат сейчас слышны только через рабочий стол, сначала добавьте их по отдельности. В «Источники → +» выберите <b>«Захват аудио приложения»</b> (Application Audio Capture) и укажите нужное окно. Если источник игры уже передаёт звук, оставьте его как есть.</li>
+    <li lang="en">If your game and voice chat currently reach OBS only through Desktop Audio, add them separately first. Select <b>Sources → + → Application Audio Capture</b> and choose the appropriate window for each one. If your game source already includes audio, leave it as it is.</li>
+    <li lang="ru">Проверьте шкалы игры, чата и микрофона. В <b>«Настройки → Аудио»</b> отключите «Звук рабочего стола» для наушников, куда играет плеер. Проверьте и отдельные источники захвата этого выхода в сценах. Сохраните микрофон включённым.</li>
+    <li lang="en">Check the game, chat and microphone meters. Under <b>Settings → Audio</b>, disable Desktop Audio for the headphones Luma uses. Check your scenes for other sources capturing the same output. Keep your microphone enabled.</li>
+    <li lang="ru">Проверьте все сцены. Музыка плеера должна поступать в микшер один раз.</li>
+    <li lang="en">Check every scene. Music from Luma should reach the mixer just once.</li>
   </ol>
-  <p>У OBS есть отдельные инструкции про <a href="https://obsproject.com/kb/audio-sources" target="_blank" rel="noopener noreferrer">звуковые устройства</a> и <a href="https://obsproject.com/kb/application-audio-capture-guide" target="_blank" rel="noopener noreferrer">захват звука приложений</a>.</p>
+  <p lang="ru">У OBS есть отдельные инструкции про <a href="https://obsproject.com/kb/audio-sources" target="_blank" rel="noopener noreferrer">звуковые устройства</a> и <a href="https://obsproject.com/kb/application-audio-capture-guide" target="_blank" rel="noopener noreferrer">захват звука приложений</a>.</p>
+  <p lang="en">For more details, see the OBS guides to <a href="https://obsproject.com/kb/audio-sources" target="_blank" rel="noopener noreferrer">audio sources</a> and <a href="https://obsproject.com/kb/application-audio-capture-guide" target="_blank" rel="noopener noreferrer">application audio capture</a>.</p>
 </section>
 
 <section id="widget">
-  <h2>Панель для вас и виджет для зрителей</h2>
-  <p>Оставьте CP Плеер запущенным. Адреса ниже работают при стандартном порте на этом компьютере. Если порт другой, скопируйте актуальные ссылки в <b>«Настройки → Виджет OBS → Ссылки для OBS»</b> в плеере.</p>
-  <h3>Управление внутри OBS</h3>
+  <h2><span lang="ru">Панель для вас и виджет для зрителей</span><span lang="en">A dock for you and a widget for viewers</span></h2>
+  <p lang="ru">Оставьте плеер Luma запущенным. Адреса ниже работают при стандартном порте на этом компьютере. Если порт другой, скопируйте актуальные ссылки в <b>«Настройки → Виджет OBS → Ссылки для OBS»</b> в плеере.</p>
+  <p lang="en">Keep Luma running. The addresses below use the default port on this computer. If you use another port, copy the current addresses from <b>Settings → OBS widget → OBS links</b> in Luma.</p>
+  <h3><span lang="ru">Управление внутри OBS</span><span lang="en">Control playback in OBS</span></h3>
   <div class="address">
     <a href="http://127.0.0.1:8735/panel" target="_blank" rel="noopener noreferrer">http://127.0.0.1:8735/panel</a>
     <button type="button" aria-live="polite" hidden>Скопировать</button>
   </div>
-  <p>В OBS откройте <b>«Док-панели → Пользовательские док-панели браузера»</b>. Введите имя «CP Плеер», вставьте адрес панели в поле URL и нажмите «Применить». Закрепите панель в удобном месте. Если показываете весь экран, убедитесь, что зрителям не видны настройки и коды входа.</p>
-  <h3>Анимированный виджет на сцене</h3>
+  <p lang="ru">В OBS откройте <b>«Док-панели → Пользовательские док-панели браузера»</b>. Введите имя «Luma», вставьте адрес панели в поле URL и нажмите «Применить». Закрепите панель в удобном месте. Если показываете весь экран, убедитесь, что зрителям не видны настройки и коды входа.</p>
+  <p lang="en">In OBS, open <b>Docks → Custom Browser Docks</b>. Enter “Luma” as the name, paste the dock address in the URL field and click Apply. Position the dock where you want it. If you share your entire screen, make sure viewers can’t see settings or sign-in codes.</p>
+  <h3><span lang="ru">Анимированный виджет на сцене</span><span lang="en">Add the animated widget to a scene</span></h3>
   <div class="address">
     <a href="http://127.0.0.1:8735/widget" target="_blank" rel="noopener noreferrer">http://127.0.0.1:8735/widget</a>
     <button type="button" aria-live="polite" hidden>Скопировать</button>
   </div>
   <ol>
-    <li>В выбранной сцене нажмите <b>«Источники → + → Браузер»</b>. Создайте источник «Текущий трек». Снимите флажок «Локальный файл» и вставьте URL виджета.</li>
-    <li>Задайте <b>500 × 440</b>, чтобы уместить клип и высокие обложки. Для компактного режима и обычного островка с обложкой достаточно <b>500 × 170</b>. Нажмите «ОК» и расположите виджет поверх изображения игры.</li>
-    <li>На вкладке <b>«Сейчас»</b> нажмите кнопку с четырьмя квадратами рядом с заголовком <b>«Виджет OBS»</b>. Наведите мышь на плитку, чтобы рассмотреть оформление. Нажмите на неё, чтобы применить дизайн. Крестик или Esc закроет галерею без изменений. Выбор сохраняется автоматически, адрес источника остаётся прежним.</li>
-    <li>Та же галерея доступна в <b>«Настройки → Виджет OBS»</b>. В списке «Оформление» можно выбрать дизайн по названию. Для прозрачной капсулы с подсветкой выберите «Дымку». Она работает без плагина. Для преломления фона в «Жидком стекле» понадобится Bridge.</li>
-    <li>«Панорама» показывает обложку во всю высоту и звуковую волну под названием. «Windows XP» оформляет трек как небольшое окно с зелёной шкалой. В обоих стилях во время заказа клип остаётся на экране.</li>
-    <li>В разделе <b>«Сейчас → Виджет OBS»</b> наведите курсор на режим, чтобы увидеть подсказку. «Обложка» оставляет большую карточку на весь трек, «Мини» показывает компактную. «Клип» включает любое доступное видео, даже со статичной картинкой. При отсутствии видео останется обложка. «Скрыт» убирает виджет и уведомления.</li>
-    <li><b>«Авто»</b> начинает с обложки и показывает видео, как только в нём обнаружено движение. Если клипа нет, обложка сворачивается через время, заданное ползунком «До Мини». При нуле секунд сразу видна компактная карточка. После восьми секунд неподвижного изображения плеер закрывает видеопоток. Если в начале клипа долгая заставка, выберите «Клип» вручную.</li>
+    <li lang="ru">В выбранной сцене нажмите <b>«Источники → + → Браузер»</b>. Создайте источник «Текущий трек». Снимите флажок «Локальный файл» и вставьте URL виджета.</li>
+    <li lang="en">In the scene, select <b>Sources → + → Browser</b>. Create a source called “Now playing”. Clear the Local file checkbox and paste the widget URL.</li>
+    <li lang="ru">Задайте <b>500 × 440</b>, чтобы уместить клип и высокие обложки. Для компактного режима и обычного островка с обложкой достаточно <b>500 × 170</b>. Нажмите «ОК» и расположите виджет поверх изображения игры.</li>
+    <li lang="en">Set the size to <b>500 × 440</b> to fit video and tall covers. For Mini or the standard Island with cover art, <b>500 × 170</b> is enough. Click OK and position the widget over the game.</li>
+    <li lang="ru">На вкладке <b>«Сейчас»</b> нажмите кнопку с четырьмя квадратами рядом с заголовком <b>«Виджет OBS»</b>. Наведите мышь на плитку, чтобы рассмотреть оформление. Нажмите на неё, чтобы применить дизайн. Крестик или Esc закроет галерею без изменений. Выбор сохраняется автоматически, адрес источника остаётся прежним.</li>
+    <li lang="en">On the <b>Now</b> tab, click the four squares next to <b>OBS widget</b>. Hover over a tile to see the design up close. Click to apply it or press Esc or the close button to leave without changes. Luma saves the design automatically. The source URL stays the same.</li>
+    <li lang="ru">Та же галерея доступна в <b>«Настройки → Виджет OBS»</b>. В списке «Оформление» можно выбрать дизайн по названию. Для прозрачной капсулы с подсветкой выберите «Дымку». Она работает без плагина. Для преломления фона в «Жидком стекле» понадобится Bridge.</li>
+    <li lang="en">The same gallery appears under <b>Settings → OBS widget</b>. You can also choose a theme by name under Design. For a translucent capsule with a soft glow, choose Mist. It works without a plugin. Liquid Glass requires Bridge to refract the background.</li>
+    <li lang="ru">«Панорама» показывает обложку во всю высоту и звуковую волну под названием. «Windows XP» оформляет трек как небольшое окно с зелёной шкалой. В обоих стилях во время заказа клип остаётся на экране.</li>
+    <li lang="en">Panorama shows full-height artwork with a waveform below the title. Windows XP displays a small window with a green progress bar. Both keep video visible during request notifications.</li>
+    <li lang="ru">В разделе <b>«Сейчас → Виджет OBS»</b> наведите курсор на режим, чтобы увидеть подсказку. «Обложка» оставляет большую карточку на весь трек, «Мини» показывает компактную. «Клип» включает любое доступное видео, даже со статичной картинкой. При отсутствии видео останется обложка. «Скрыт» убирает виджет и уведомления.</li>
+    <li lang="en">Under <b>Now → OBS widget</b>, hover over a mode for a hint. Cover keeps the large card visible for the entire track. Mini uses the compact card. Clip plays any available video, even a still image, and falls back to artwork when there is no video. Off hides the widget and its notifications.</li>
+    <li lang="ru"><b>«Авто»</b> начинает с обложки и показывает видео, как только в нём обнаружено движение. Если клипа нет, обложка сворачивается через время, заданное ползунком «До Мини». При нуле секунд сразу видна компактная карточка. После восьми секунд неподвижного изображения плеер закрывает видеопоток. Если в начале клипа долгая заставка, выберите «Клип» вручную.</li>
+    <li lang="en"><b>Auto</b> starts with artwork and switches to video as soon as it detects motion. If there is no clip, the artwork collapses after the delay set by the “Mini after” slider. Set the delay to zero for an immediate compact card. After eight seconds without motion, Luma closes the video stream. Choose Clip manually for a video with a long static intro.</li>
   </ol>
-  <p><a href="https://obsproject.com/kb/browser-source" target="_blank" rel="noopener noreferrer">Источник «Браузер»</a> здесь показывает графику. Клип воспроизводится без звука. Громкость музыки регулируйте через «Зрителям» и источник «CP Player · Музыка».</p>
-  <p>Для крупного виджета скопируйте адрес из раздела «Настройки → Виджет OBS → Ссылки для OBS → Крупный виджет · 2×» и задайте источнику размер <b>1000 × 880</b> или <b>1000 × 340</b> для узкого варианта. Уменьшите его до нужного размера в сцене. Чёткость самой обложки зависит от исходного изображения.</p>
-  <p>В <b>«Настройки → Виджет OBS»</b> можно отдельно включить или выключить анимации переходов, включая плавную смену цветов, и свечение в такт музыке. По умолчанию свечение выключено. Если его включить, левая и правая стороны будут плавно реагировать каждая на свой канал. Полоски в доке и на островке реагируют на разные частоты. Во время удара они становятся выше и ярче даже при выключенном свечении.</p>
+  <p lang="ru"><a href="https://obsproject.com/kb/browser-source" target="_blank" rel="noopener noreferrer">Источник «Браузер»</a> здесь показывает графику. Клип воспроизводится без звука. Громкость музыки регулируйте через «Зрителям» и источник «Luma · Музыка».</p>
+  <p lang="en">The <a href="https://obsproject.com/kb/browser-source" target="_blank" rel="noopener noreferrer">Browser source</a> displays the graphics. Video plays silently. Adjust the music with the Stream slider and the Luma · Music source.</p>
+  <p lang="ru">Для крупного виджета скопируйте адрес из раздела «Настройки → Виджет OBS → Ссылки для OBS → Крупный виджет · 2×» и задайте источнику размер <b>1000 × 880</b> или <b>1000 × 340</b> для узкого варианта. Уменьшите его до нужного размера в сцене. Чёткость самой обложки зависит от исходного изображения.</p>
+  <p lang="en">For a larger widget, copy the <b>Large widget · 2×</b> URL under Settings → OBS widget → OBS links. Set the source size to <b>1000 × 880</b> or <b>1000 × 340</b> for the narrow version. Scale it down to fit your scene. Artwork quality depends on the original image.</p>
+  <p lang="ru">В <b>«Настройки → Виджет OBS»</b> можно отдельно включить или выключить анимации переходов, включая плавную смену цветов, и свечение в такт музыке. По умолчанию свечение выключено. Если его включить, левая и правая стороны будут плавно реагировать каждая на свой канал. Полоски в доке и на островке реагируют на разные частоты. Во время удара они становятся выше и ярче даже при выключенном свечении.</p>
+  <p lang="en">Under <b>Settings → OBS widget</b>, use “Animate covers and transitions” to control animations, including color fades. “Pulse with the music” turns on a glow that follows the left and right audio channels separately. It’s off by default. The bars in the dock and on the Island respond to different frequencies. They get taller and brighter on beats even with glow off.</p>
 </section>
 
 <section id="check">
-  <h2>Проверка перед эфиром</h2>
-  <p>Проверьте звук без запуска трансляции. Перед тестом запомните свои уровни громкости. Отмечайте каждый пункт по мере проверки.</p>
-  <label><input type="checkbox"><span>Включите песню. Убавьте <b>«Себе» до 0</b>. В наушниках музыка исчезнет, а шкала «CP Player · Музыка» в OBS продолжит двигаться. Верните громкость.</span></label>
-  <label><input type="checkbox"><span>Убавьте <b>«Зрителям» до 0</b>. Шкала «CP Player · Музыка» должна замереть, а вы по-прежнему услышите трек. Верните громкость.</span></label>
-  <label><input type="checkbox"><span>Убедитесь, что для тестовой записи выбрана та же дорожка, что для эфира. Нажмите <b>«Начать запись»</b>. Поговорите в микрофон, включите звуки игры. На середине записи выключите звук <b>только у «CP Player · Музыка»</b> в микшере OBS, затем включите обратно. Через 20 секунд остановите запись.</span></label>
-  <label><input type="checkbox"><span>Поставьте плеер на паузу. В OBS выберите <b>«Файл → Показать записи»</b> и прослушайте файл. В середине должны остаться игра и голос без музыки. Если песня слышна весь ролик, <a href="#obs">проверьте захват рабочего стола</a>.</span></label>
-  <label><input type="checkbox"><span>Верните настройки записи, если меняли их для проверки. Убедитесь, что «CP Player · Музыка» включена, запустите трек и проверьте виджет в предпросмотре.</span></label>
+  <h2><span lang="ru">Проверка перед эфиром</span><span lang="en">Check your sound before going live</span></h2>
+  <p lang="ru">Проверьте звук без запуска трансляции. Перед тестом запомните свои уровни громкости. Отмечайте каждый пункт по мере проверки.</p>
+  <p lang="en">You can test audio without starting a stream. Note your current volume levels first. Check off each step as you go.</p>
+  <label><input type="checkbox"><span lang="ru">Включите песню. Убавьте <b>«Себе» до 0</b>. В наушниках музыка исчезнет, а шкала «Luma · Музыка» в OBS продолжит двигаться. Верните громкость.</span><span lang="en">Play a song. Turn <b>Monitor down to 0</b>. The music should disappear from your headphones while the Luma · Music meter in OBS keeps moving. Restore the volume.</span></label>
+  <label><input type="checkbox"><span lang="ru">Убавьте <b>«Зрителям» до 0</b>. Шкала «Luma · Музыка» должна замереть, а вы по-прежнему услышите трек. Верните громкость.</span><span lang="en">Turn <b>Stream down to 0</b>. The Luma · Music meter should stop while you can still hear the track. Restore the volume.</span></label>
+  <label><input type="checkbox"><span lang="ru">Убедитесь, что для тестовой записи выбрана та же дорожка, что для эфира. Нажмите <b>«Начать запись»</b>. Поговорите в микрофон, включите звуки игры. На середине записи выключите звук <b>только у «Luma · Музыка»</b> в микшере OBS, затем включите обратно. Через 20 секунд остановите запись.</span><span lang="en">Use the same audio track for the test recording as for your live stream. Click <b>Start Recording</b>. Speak into the microphone and play some game sounds. Halfway through, mute <b>only Luma · Music</b> in the OBS mixer, then unmute it. Stop recording after 20 seconds.</span></label>
+  <label><input type="checkbox"><span lang="ru">Поставьте плеер на паузу. В OBS выберите <b>«Файл → Показать записи»</b> и прослушайте файл. В середине должны остаться игра и голос без музыки. Если песня слышна весь ролик, <a href="#obs">проверьте захват рабочего стола</a>.</span><span lang="en">Pause Luma. In OBS, choose <b>File → Show Recordings</b> and listen to the file. In the middle, you should hear your voice and the game without music. If the song plays throughout, <a href="#obs">check Desktop Audio capture</a>.</span></label>
+  <label><input type="checkbox"><span lang="ru">Верните настройки записи, если меняли их для проверки. Убедитесь, что «Luma · Музыка» включена, запустите трек и проверьте виджет в предпросмотре.</span><span lang="en">Restore any recording settings you changed. Check that Luma · Music is on, play a song and look for the widget in the preview.</span></label>
 </section>
 
 <section id="tracks">
-  <h2>Как оставить музыку только в эфире</h2>
-  <p>Этот шаг нужен, если вы хотите сохранить запись или архив Twitch (VOD) без музыки. Сначала убедитесь, что музыка идёт в OBS только через отдельный источник плеера. В <b>«Расширенных свойствах аудио»</b> микшера расставьте флажки по примеру.</p>
-  <table aria-label="Пример распределения источников по звуковым дорожкам">
+  <h2><span lang="ru">Как оставить музыку только в эфире</span><span lang="en">Keep music on the live stream only</span></h2>
+  <p lang="ru">Этот шаг нужен, если вы хотите сохранить запись или архив Twitch (VOD) без музыки. Сначала убедитесь, что музыка идёт в OBS только через отдельный источник плеера. В <b>«Расширенных свойствах аудио»</b> микшера расставьте флажки по примеру.</p>
+  <p lang="en">Use this setup to save a recording or a Twitch archive (VOD) without music. First check that music reaches OBS only through the dedicated Luma source. In the mixer, open <b>Advanced Audio Properties</b> and set the track checkboxes as shown below.</p>
+  <table lang="ru" aria-label="Пример распределения источников по звуковым дорожкам">
     <thead><tr><th scope="col">Источник</th><th scope="col">1 · Эфир</th><th scope="col">2 · Без музыки</th></tr></thead>
     <tbody>
       <tr><th scope="row">Микрофон</th><td>Включить</td><td>Включить</td></tr>
       <tr><th scope="row">Игра и чат</th><td>Включить</td><td>Включить</td></tr>
-      <tr><th scope="row">CP Player · Музыка</th><td>Включить</td><td class="off">Снять флажок</td></tr>
+      <tr><th scope="row">Luma · Музыка</th><td>Включить</td><td class="off">Снять флажок</td></tr>
     </tbody>
   </table>
-  <p>В OBS откройте <b>«Настройки → Вывод»</b> и выберите расширенный режим вывода. Если эти номера уже заняты, подставьте свои в таблице и в настройках.</p>
+  <table lang="en" aria-label="Sample audio track assignments">
+    <thead><tr><th scope="col">Source</th><th scope="col">1 · Live</th><th scope="col">2 · No music</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Microphone</th><td>On</td><td>On</td></tr>
+      <tr><th scope="row">Game and chat</th><td>On</td><td>On</td></tr>
+      <tr><th scope="row">Luma · Music</th><td>On</td><td class="off">Off</td></tr>
+    </tbody>
+  </table>
+  <p lang="ru">В OBS откройте <b>«Настройки → Вывод»</b> и выберите расширенный режим вывода. Если эти номера уже заняты, подставьте свои в таблице и в настройках.</p>
+  <p lang="en">In OBS, open <b>Settings → Output</b> and select Advanced output mode. If these track numbers are already in use, substitute your own numbers in both the mixer and output settings.</p>
   <ul>
-    <li><b>Для Twitch.</b> На вкладке «Трансляция» выберите звуковую дорожку <b>1</b>. Включите <a href="https://obsproject.com/kb/twitch-vod-track-guide" target="_blank" rel="noopener noreferrer">Twitch VOD Track</a> и укажите <b>2</b>. Эта опция относится к архиву на Twitch.</li>
-    <li><b>Для файла на компьютере.</b> На вкладке «Запись» оставьте только дорожку <b>2</b>, если нужен один вариант без музыки. Для монтажа можно <a href="https://obsproject.com/kb/multiple-audio-track-recording-guide" target="_blank" rel="noopener noreferrer">записать обе дорожки</a> в MKV. При просмотре такого файла переключайте звуковую дорожку вручную.</li>
+    <li lang="ru"><b>Для Twitch.</b> На вкладке «Трансляция» выберите звуковую дорожку <b>1</b>. Включите <a href="https://obsproject.com/kb/twitch-vod-track-guide" target="_blank" rel="noopener noreferrer">Twitch VOD Track</a> и укажите <b>2</b>. Эта опция относится к архиву на Twitch.</li>
+    <li lang="en"><b>For Twitch.</b> On the Streaming tab, select audio track <b>1</b>. Enable <a href="https://obsproject.com/kb/twitch-vod-track-guide" target="_blank" rel="noopener noreferrer">Twitch VOD Track</a> and select <b>2</b>. This setting controls the Twitch archive.</li>
+    <li lang="ru"><b>Для файла на компьютере.</b> На вкладке «Запись» оставьте только дорожку <b>2</b>, если нужен один вариант без музыки. Для монтажа можно <a href="https://obsproject.com/kb/multiple-audio-track-recording-guide" target="_blank" rel="noopener noreferrer">записать обе дорожки</a> в MKV. При просмотре такого файла переключайте звуковую дорожку вручную.</li>
+    <li lang="en"><b>For a local recording.</b> On the Recording tab, select only track <b>2</b> for a single mix without music. For editing, you can <a href="https://obsproject.com/kb/multiple-audio-track-recording-guide" target="_blank" rel="noopener noreferrer">record both tracks</a> in an MKV file. Switch audio tracks manually when you play it back.</li>
   </ul>
-  <p>Сделайте ещё одну пробную запись с выбранными настройками. На второй дорожке должны остаться голос и игра.</p>
+  <p lang="ru">Сделайте ещё одну пробную запись с выбранными настройками. На второй дорожке должны остаться голос и игра.</p>
+  <p lang="en">Make another test recording with these settings. The second track should contain your voice and the game.</p>
 </section>
 
 <section id="twitch">
-  <h2>Заказы за баллы Twitch</h2>
-  <p>Если после входа Twitch сообщает, что баллы канала недоступны, плеер приостанавливает подключение к наградам. В разделе <b>«Тестовый заказ»</b> введите название или ссылку и нажмите <b>«Заказать»</b>. Это настоящий запуск трека с проверкой правил, очередью и уведомлением в OBS. Зрители увидят его в эфире. Баллы, чат и история наград Twitch не затрагиваются. Когда баллы появятся, нажмите <b>«Проверить снова»</b>.</p>
-  <p>Подключайте Twitch, если на вашем канале доступны награды за баллы. Настраивайте вход вне эфира.</p>
+  <h2><span lang="ru">Заказы за баллы Twitch</span><span lang="en">Twitch Channel Points requests</span></h2>
+  <p lang="ru">Если после входа Twitch сообщает, что баллы канала недоступны, плеер приостанавливает подключение к наградам. В разделе <b>«Тестовый заказ»</b> введите название или ссылку и нажмите <b>«Заказать»</b>. Это настоящий запуск трека с проверкой правил, очередью и уведомлением в OBS. Зрители увидят его в эфире. Баллы, чат и история наград Twitch не затрагиваются. Когда баллы появятся, нажмите <b>«Проверить снова»</b>.</p>
+  <p lang="en">If Twitch reports that Channel Points are unavailable after sign-in, Luma pauses the rewards connection. Under <b>Test request</b>, enter a title or link and click <b>Request</b>. The track goes through the usual checks, enters the queue, plays on stream and triggers an OBS notification visible to viewers. This leaves Twitch points, chat and reward history untouched. When points become available, click <b>Check again</b>.</p>
+  <p lang="ru">Подключайте Twitch, если на вашем канале доступны награды за баллы. Настраивайте вход вне эфира.</p>
+  <p lang="en">Connect Twitch if Channel Points rewards are available on your channel. Sign in while you’re off air.</p>
   <ol>
-    <li>Включите двухфакторную аутентификацию для аккаунта Twitch. В <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener noreferrer">консоли разработчика</a> нажмите <b>Register Your Application</b>.</li>
-    <li>Задайте уникальное имя. В OAuth Redirect URL добавьте <code>http://localhost</code>. Выберите категорию <b>Other</b> и тип клиента <b>Public</b>. После <a href="https://dev.twitch.tv/docs/authentication/register-app/" target="_blank" rel="noopener noreferrer">регистрации</a> нажмите <b>Manage</b> и скопируйте <b>Client ID</b>. Секретный ключ не требуется.</li>
-    <li>В плеере откройте <b>«Настройки → Заказы зрителей → Награды Twitch»</b>. В разделе «Аккаунт Twitch» вставьте Client ID. Плеер скрывает его и запоминает при выходе из поля. Нажмите <b>«Войти через Twitch»</b> и подтвердите вход на странице Twitch от имени владельца канала. Используйте только код, который показал ваш плеер.</li>
-    <li>В разделе <b>«Новая награда»</b> задайте название, цену в баллах, перезарядку и подсказку «Вставьте ссылку или напишите название песни». Нажмите «Создать». Изменения уже созданной награды отправляются автоматически после короткой паузы ввода. Плеер управляет наградами, которые вы создали через это приложение Twitch.</li>
+    <li lang="ru">Включите двухфакторную аутентификацию для аккаунта Twitch. В <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener noreferrer">консоли разработчика</a> нажмите <b>Register Your Application</b>.</li>
+    <li lang="en">Enable two-factor authentication on your Twitch account. In the <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener noreferrer">developer console</a>, click <b>Register Your Application</b>.</li>
+    <li lang="ru">Задайте уникальное имя. В OAuth Redirect URL добавьте <code>http://localhost</code>. Выберите категорию <b>Other</b> и тип клиента <b>Public</b>. После <a href="https://dev.twitch.tv/docs/authentication/register-app/" target="_blank" rel="noopener noreferrer">регистрации</a> нажмите <b>Manage</b> и скопируйте <b>Client ID</b>. Секретный ключ не требуется.</li>
+    <li lang="en">Choose a unique name. Add <code>http://localhost</code> as an OAuth Redirect URL. Select <b>Other</b> for the category and <b>Public</b> for the client type. After <a href="https://dev.twitch.tv/docs/authentication/register-app/" target="_blank" rel="noopener noreferrer">registration</a>, click <b>Manage</b> and copy the <b>Client ID</b>. You don’t need a client secret.</li>
+    <li lang="ru">В плеере откройте <b>«Настройки → Заказы зрителей → Награды Twitch»</b>. В разделе «Аккаунт Twitch» вставьте Client ID. Плеер скрывает его и запоминает при выходе из поля. Нажмите <b>«Войти через Twitch»</b> и подтвердите вход на странице Twitch от имени владельца канала. Используйте только код, который показал ваш плеер.</li>
+    <li lang="en">In Luma, open <b>Settings → Viewer requests → Twitch rewards</b>. Paste the Client ID under Twitch account. Luma masks and saves it when you leave the field. Click <b>Sign in with Twitch</b> and approve access on Twitch as the channel owner. Use only the code shown in your player.</li>
+    <li lang="ru">В разделе <b>«Новая награда»</b> задайте название, цену в баллах, перезарядку и подсказку «Вставьте ссылку или напишите название песни». Нажмите «Создать». Изменения уже созданной награды отправляются автоматически после короткой паузы ввода. Плеер управляет наградами, которые вы создали через это приложение Twitch.</li>
+    <li lang="en">Under <b>New reward</b>, enter a name, point cost, cooldown and a prompt such as “Paste a link or type a song title”. Click Create. Luma saves changes to existing rewards automatically after a short pause in typing. It manages rewards created through this Twitch application.</li>
   </ol>
-  <h3>Очередь и фильтры</h3>
-  <p>Заказы поступают на вкладку <b>«Сейчас»</b> в раздел «Заказы зрителей». Если вы добавили треки вручную, раздел называется «Очередь». В разделе «Настройки → Заказы зрителей» по умолчанию включено <b>«Заказ играет сразу»</b>. Если вы уже выключили эту настройку, обновление сохранит ваш выбор. Плеер отдаст приоритет загрузке первого заказа и прервёт плейлист, когда будет готов звук. Первый заказ может обойти добавленные вручную треки, пока играет плейлист. Ручной трек, который уже звучит, доиграет до конца.</p>
-  <p>Там же можно ограничить длительность, число просмотров и лайков. Значение 0 отключает соответствующую проверку. В разделе «Источники музыки» можно включить YouTube и SoundCloud для добавления треков и заказов. Поиск по названию работает через YouTube. Если включён только SoundCloud, нужна ссылка на трек.</p>
-  <p>Откройте «Настройки → Заказы зрителей → Стоп-лист». В окне стоп-листа и наград кнопка «Назад» вернёт вас к той же строке настроек. В <b>«Стоп-лист»</b> добавляйте ссылки, целые слова или начало слова со звёздочкой, например <code>ремикс*</code>. У добавленных по ссылке треков отображается название. Наведите на него курсор, чтобы увидеть исходную ссылку. Блокировка по ссылке действует только на этот трек. Слова проверяются в названии и имени исполнителя.</p>
-  <p>Плеер проверяет заказы в порядке поступления. Он принимает до 128 незавершённых заказов одновременно. За следующий заказ при полной очереди плеер запросит возврат баллов.</p>
-  <p>Плеер запрашивает возврат за отклонённый или удалённый из очереди заказ. При ручном пропуске возврат действует, пока прозвучало меньше 30 секунд. Перемотка вперёд не увеличивает это время.</p>
-  <p>Во вкладке <b>«История»</b> видны последние 200 заказов. Если написано «Ожидает подтверждения Twitch», плеер ещё сверяет результат. При сбое сети он повторит запрос автоматически. Перед удалением награды дождитесь завершения всех её заказов.</p>
+  <h3><span lang="ru">Очередь и фильтры</span><span lang="en">Queue and filters</span></h3>
+  <p lang="ru">Заказы поступают на вкладку <b>«Сейчас»</b> в раздел «Заказы зрителей». Если вы добавили треки вручную, раздел называется «Очередь». В разделе «Настройки → Заказы зрителей» по умолчанию включено <b>«Заказ играет сразу»</b>. Если вы уже выключили эту настройку, обновление сохранит ваш выбор. Плеер отдаст приоритет загрузке первого заказа и прервёт плейлист, когда будет готов звук. Первый заказ может обойти добавленные вручную треки, пока играет плейлист. Ручной трек, который уже звучит, доиграет до конца.</p>
+  <p lang="en">Look for requests under <b>Now → Viewer requests</b>. If you add tracks manually, the section is called Queue. <b>Play requests immediately</b> is on by default under Settings → Viewer requests. Updates keep your existing choice. Luma loads the first request with priority and interrupts the playlist once the audio is ready. A request can move ahead of manually added tracks while a playlist is playing. A manual track that has already started plays to the end.</p>
+  <p lang="ru">Там же можно ограничить длительность, число просмотров и лайков. Значение 0 отключает соответствующую проверку. В разделе «Источники музыки» можно включить YouTube и SoundCloud для добавления треков и заказов. Поиск по названию работает через YouTube. Если включён только SoundCloud, нужна ссылка на трек.</p>
+  <p lang="en">In the same section you can limit duration, views and likes. A value of 0 disables the corresponding check. Under Music sources, enable YouTube and SoundCloud for adding tracks and taking requests. Title search uses YouTube. When only SoundCloud is enabled, use a direct track link.</p>
+  <p lang="ru">Откройте «Настройки → Заказы зрителей → Стоп-лист». В окне стоп-листа и наград кнопка «Назад» вернёт вас к той же строке настроек. В <b>«Стоп-лист»</b> добавляйте ссылки, целые слова или начало слова со звёздочкой, например <code>ремикс*</code>. У добавленных по ссылке треков отображается название. Наведите на него курсор, чтобы увидеть исходную ссылку. Блокировка по ссылке действует только на этот трек. Слова проверяются в названии и имени исполнителя.</p>
+  <p lang="en">Open <b>Settings → Viewer requests → Blocklist</b>. In the blocklist and rewards windows, Back returns to the same settings row. Add links, whole words or word prefixes followed by an asterisk, such as <code>remix*</code>. Tracks blocked by link show their title. Hover over the title to see the original link. A link blocks only that track. Word filters check both the title and artist name.</p>
+  <p lang="ru">Плеер проверяет заказы в порядке поступления. Он принимает до 128 незавершённых заказов одновременно. За следующий заказ при полной очереди плеер запросит возврат баллов.</p>
+  <p lang="en">Luma checks requests in the order they arrive and allows up to 128 outstanding requests. When the queue is full, it asks Twitch to refund the next request.</p>
+  <p lang="ru">Плеер запрашивает возврат за отклонённый или удалённый из очереди заказ. При ручном пропуске возврат действует, пока прозвучало меньше 30 секунд. Перемотка вперёд не увеличивает это время.</p>
+  <p lang="en">Luma asks Twitch to refund requests that it rejects or that you remove from the queue. If you skip manually, the refund applies while less than 30 seconds have played. Seeking forward doesn’t count toward that time.</p>
+  <p lang="ru">Во вкладке <b>«История»</b> видны последние 200 заказов. Если написано «Ожидает подтверждения Twitch», плеер ещё сверяет результат. При сбое сети он повторит запрос автоматически. Перед удалением награды дождитесь завершения всех её заказов.</p>
+  <p lang="en">The <b>History</b> tab shows the last 200 requests. “Awaiting Twitch confirmation” means Luma is still checking the outcome. It retries automatically after network errors. Wait for all requests for a reward to finish before deleting it.</p>
 </section>
 
 <section id="donations">
-  <h2>Заказы за донаты</h2>
-  <p>Откройте <b>«Настройки → Заказы зрителей → Заказы за донаты»</b>. По умолчанию приём выключен. Для музыки за деньги баллы Twitch не нужны.</p>
+  <h2><span lang="ru">Заказы за донаты</span><span lang="en">Donation requests</span></h2>
+  <p lang="ru">Откройте <b>«Настройки → Заказы зрителей → Заказы за донаты»</b>. По умолчанию приём выключен. Для музыки за деньги баллы Twitch не нужны.</p>
+  <p lang="en">Open <b>Settings → Viewer requests → Donation requests</b>. These requests are off by default. You can accept them without Twitch Channel Points.</p>
   <ol>
-    <li>На вкладке «Правила» выберите, как распознавать заказ. В обычном режиме зритель пишет <code>!трек Кино — Кукушка</code> или начинает сообщение со ссылки на YouTube или SoundCloud. Команду можно изменить.</li>
-    <li>Если в режиме «Ссылка или команда» убрать команду, достаточно названия песни. Сумма без текста и ссылки не выберет песню. Чтобы случайное поздравление не стало заказом, оставьте команду или принимайте только ссылки.</li>
-    <li>Задайте диапазон отдельно для каждой валюты. Например, от 100 до 300 RUB и от 2 до 5 USD. Обе границы входят в диапазон. Пустое поле «До» убирает верхнюю границу. Можно ввести свой трёхбуквенный код. Плеер не пересчитывает валюты.</li>
-    <li>На вкладке «Проверка» введите пример сообщения и сумму. Для этой проверки не нужен платёж. Плеер не запускает музыку и не выводит уведомление в OBS.</li>
-    <li>Откройте «Сервисы», подключите нужные площадки, затем включите «Принимать заказы за донаты». Дождитесь статуса «Подключено». Плеер принимает только новые события во время подключения. События за время отключения могут быть пропущены.</li>
+    <li lang="ru">На вкладке «Правила» выберите, как распознавать заказ. В русской установке по умолчанию зритель пишет <code>!трек Кино — Кукушка</code> или начинает сообщение со ссылки на YouTube или SoundCloud. Проверьте команду в настройках. При смене языка она сохраняется.</li>
+    <li lang="en">On the Rules tab, choose how Luma recognizes a request. On a new English installation, viewers can type <code>!song Daft Punk — One More Time</code> or start a message with a YouTube or SoundCloud link. Use the command shown in your settings. Changing the language keeps your existing command.</li>
+    <li lang="ru">Если в режиме «Ссылка или команда» убрать команду, достаточно названия песни. Сумма без текста и ссылки не выберет песню. Чтобы случайное поздравление не стало заказом, оставьте команду или принимайте только ссылки.</li>
+    <li lang="en">If you clear the command in “Link or command” mode, a song title alone works. A donation without text or a link won’t select a song. To keep greetings from becoming requests, leave the command in place or accept links only.</li>
+    <li lang="ru">Задайте диапазон отдельно для каждой валюты. Например, от 100 до 300 RUB и от 2 до 5 USD. Обе границы входят в диапазон. Пустое поле «До» убирает верхнюю границу. Можно ввести свой трёхбуквенный код. Плеер не пересчитывает валюты.</li>
+    <li lang="en">Set a separate range for each currency, for example 100–300 RUB and 2–5 USD. Both limits are inclusive. Leave Max blank for no upper limit. You can enter a custom three-letter currency code. Luma uses the original currency without conversion.</li>
+    <li lang="ru">На вкладке «Проверка» введите пример сообщения и сумму. Для этой проверки не нужен платёж. Плеер не запускает музыку и не выводит уведомление в OBS.</li>
+    <li lang="en">On the Test tab, enter a sample message and amount and click <b>Test rules</b>. This check works without a payment. It won’t start playback or show a notification in OBS.</li>
+    <li lang="ru">Откройте «Сервисы», подключите нужные площадки, затем включите «Принимать заказы за донаты». Дождитесь статуса «Подключено». Плеер принимает только новые события во время подключения. События за время отключения могут быть пропущены.</li>
+    <li lang="en">Open Services, connect your providers and turn on “Accept song requests with donations”. Wait for the Connected status. Luma receives new events while connected. It may miss donations sent while disconnected.</li>
   </ol>
-  <p><b>Проверка через DonateX.</b> В «Сервисы → DonateX» включите «Принимать тестовые донаты» и отправьте новый тест из кабинета DonateX. Укажите подходящую сумму, валюту и сообщение по своим правилам. Например, при стандартных настройках подойдёт 100 RUB и <code>!трек Кино — Кукушка</code>. Трек попадёт в очередь, заиграет в эфире, а зрители увидят уведомление в OBS. В очереди и истории будет пометка «Тест DonateX». Повтор старого доната не сработает. По умолчанию тестовые донаты выключены.</p>
-  <p>Если выбран приоритет, текущий заказ за баллы доиграет. Далее идут проверенные донаты по порядку, затем оставшиеся заказы за баллы. Прерывание фонового плейлиста зависит от переключателя «Заказ играет сразу». Автоматического возврата денег за отклонённую или пропущенную песню нет.</p>
-  <h3>Подключение сервисов</h3>
+  <p lang="ru"><b>Проверка через DonateX.</b> В «Сервисы → DonateX» включите «Принимать тестовые донаты» и отправьте новый тест из кабинета DonateX. Укажите подходящую сумму, валюту и сообщение по своим правилам. Например, при стандартных настройках подойдёт 100 RUB и <code>!трек Кино — Кукушка</code>. Трек попадёт в очередь, заиграет в эфире, а зрители увидят уведомление в OBS. В очереди и истории будет пометка «Тест DonateX». Повтор старого доната не сработает. По умолчанию тестовые донаты выключены.</p>
+  <p lang="en"><b>Test with DonateX.</b> Under Services → DonateX, enable “Accept test donations” and send a new test from the DonateX dashboard. Use an amount, currency and message that fit your rules. For example, if the command is <code>!song</code>, try 100 RUB and <code>!song Daft Punk — One More Time</code>. The track enters the queue, plays on stream and triggers an OBS notification visible to viewers. The queue and history mark it as a DonateX test. Replaying a past donation won’t work. Test donations are off by default.</p>
+  <p lang="ru">Если выбран приоритет, текущий заказ за баллы доиграет. Далее идут проверенные донаты по порядку, затем оставшиеся заказы за баллы. Прерывание фонового плейлиста зависит от переключателя «Заказ играет сразу». Автоматического возврата денег за отклонённую или пропущенную песню нет.</p>
+  <p lang="en">With donation priority on, the current Channel Points request finishes first. Approved donations play in arrival order, followed by the remaining Channel Points requests. “Play requests immediately” controls whether a request interrupts the background playlist. Luma cannot automatically refund a payment for a rejected or skipped song.</p>
+  <h3><span lang="ru">Подключение сервисов</span><span lang="en">Connect a service</span></h3>
   <ul>
-    <li><b>DonationAlerts.</b> В разделе <a href="https://www.donationalerts.com/application/clients" target="_blank" rel="noopener noreferrer">приложений</a> зарегистрируйте адрес возврата именно из окна плеера. Введите Client ID и разрешите доступ к профилю и уведомлениям о донатах в браузере. Секрет приложения не требуется.</li>
-    <li><b>DonateX.</b> В карточке сервиса скопируйте адрес возврата. В <a href="https://donatex.gg/streamer/settings#oauth-apps" target="_blank" rel="noopener noreferrer">кабинете DonateX</a> создайте OAuth-приложение. Вставьте этот адрес в Redirect URI, выберите <b>«Публичное (PKCE)»</b> и оставьте только <b>«Оповещения и вебхуки»</b>. Нажмите «Создать». Вставьте Client ID в плеер, нажмите «Войти в DonateX» и подтвердите доступ в браузере. При ошибке ID2051 проверьте, что в настройках именно этого приложения включены «Оповещения и вебхуки». При ID2052 заново скопируйте Client ID действующего приложения. После исправления повторите вход из плеера. Если изменили порт плеера, обновите адрес в DonateX. Уже настроенный External token продолжит работать. Он даёт полный доступ к аккаунту.</li>
-    <li><b>Donatty.</b> Выпустите <a href="https://developers.donatty.com/tokens/secret-key/" target="_blank" rel="noopener noreferrer">секретный ключ</a> с правами на донаты и поток событий. Плеер учитывает модерацию. Для сообщений из DonationAlerts подключите сам DonationAlerts.</li>
+    <li lang="ru"><b>DonationAlerts.</b> В разделе <a href="https://www.donationalerts.com/application/clients" target="_blank" rel="noopener noreferrer">приложений</a> зарегистрируйте адрес возврата именно из окна плеера. Введите Client ID и разрешите доступ к профилю и уведомлениям о донатах в браузере. Секрет приложения не требуется.</li>
+    <li lang="en"><b>DonationAlerts.</b> On the <a href="https://www.donationalerts.com/application/clients" target="_blank" rel="noopener noreferrer">applications page</a>, register the exact redirect URI shown in Luma. Enter the Client ID and allow access to your profile and donation notifications in the browser. You don’t need an application secret.</li>
+    <li lang="ru"><b>DonateX.</b> В карточке сервиса скопируйте адрес возврата. В <a href="https://donatex.gg/streamer/settings#oauth-apps" target="_blank" rel="noopener noreferrer">кабинете DonateX</a> создайте OAuth-приложение. Вставьте этот адрес в Redirect URI, выберите <b>«Публичное (PKCE)»</b> и оставьте только <b>«Оповещения и вебхуки»</b>. Нажмите «Создать». Вставьте Client ID в плеер, нажмите «Войти в DonateX» и подтвердите доступ в браузере. При ошибке ID2051 проверьте, что в настройках именно этого приложения включены «Оповещения и вебхуки». При ID2052 заново скопируйте Client ID действующего приложения. После исправления повторите вход из плеера. Если изменили порт плеера, обновите адрес в DonateX. Уже настроенный External token продолжит работать. Он даёт полный доступ к аккаунту.</li>
+    <li lang="en"><b>DonateX.</b> Copy the redirect URI from the service card. Create an OAuth application in your <a href="https://donatex.gg/streamer/settings#oauth-apps" target="_blank" rel="noopener noreferrer">DonateX dashboard</a>. Paste the address into Redirect URI, select <b>Public (PKCE)</b> and keep only <b>Notifications and webhooks</b> enabled. Click Create. Paste the Client ID into Luma, click “Sign in to DonateX” and approve access in the browser. For error ID2051, check that Notifications and webhooks is enabled for this application. For ID2052, copy the Client ID of an active application again. Retry sign-in from Luma after fixing it. If you change the player port, update the URI in DonateX. An existing external token keeps working and grants full account access.</li>
+    <li lang="ru"><b>Donatty.</b> Выпустите <a href="https://developers.donatty.com/tokens/secret-key/" target="_blank" rel="noopener noreferrer">секретный ключ</a> с правами на донаты и поток событий. Плеер учитывает модерацию. Для сообщений из DonationAlerts подключите сам DonationAlerts.</li>
+    <li lang="en"><b>Donatty.</b> Create a <a href="https://developers.donatty.com/tokens/secret-key/" target="_blank" rel="noopener noreferrer">secret key</a> with donation and event stream permissions. Luma respects moderation. Connect DonationAlerts directly for messages from that service.</li>
   </ul>
-  <p>Ключи хранятся в диспетчере учётных данных Windows для текущей папки установки. При переносе плеера может потребоваться повторное подключение. «Отключить и удалить ключ» стирает локальную копию. Отозвать доступ можно на площадке.</p>
+  <p lang="ru">Ключи хранятся в диспетчере учётных данных Windows для текущей папки установки. При переносе плеера может потребоваться повторное подключение. «Отключить и удалить ключ» стирает локальную копию. Отозвать доступ можно на площадке.</p>
+  <p lang="en">Luma stores keys in Windows Credential Manager for the current installation folder. Moving Luma may require reconnecting. “Disconnect and delete key” removes the local copy. You can revoke access on the provider’s website.</p>
   <details>
-    <summary>Другой сервис через локального бота</summary>
-    <p>Бот должен самостоятельно проверить подлинность оплаты у своего сервиса. В плеере и боте укажите общий случайный ключ от 32 символов. Отправляйте с этого компьютера POST на адрес из карточки «Другой сервис». Не публикуйте локальный порт.</p>
-    <p>Заголовки запроса — <code>Content-Type: application/json</code>, <code>X-CP-Player: 1</code> и <code>Authorization: Bearer ВАШ_КЛЮЧ</code>.</p>
-    <p>Пример тела запроса</p>
-    <p><code>{"id":"service-472","username":"Лена","message":"!трек Кино — Кукушка","amount":"150.00","currency":"RUB"}</code></p>
-    <p>Передавайте один и тот же уникальный номер оплаты при повторной доставке. Ответ <code>accepted: true</code> означает, что запрос поступил на проверку трека. Поле <code>duplicate: true</code> означает повтор.</p>
+    <summary><span lang="ru">Другой сервис через локального бота</span><span lang="en">Connect another service through a local bot</span></summary>
+    <p lang="ru">Бот должен самостоятельно проверить подлинность оплаты у своего сервиса. В плеере и боте укажите общий случайный ключ от 32 символов. Отправляйте с этого компьютера POST на адрес из карточки «Другой сервис». Не публикуйте локальный порт.</p>
+    <p lang="en">The bot must verify the payment directly with the provider. Configure the same random key of at least 32 characters in Luma and the bot. Send a POST request from this computer to the URL on the Other service card. Keep the local port private.</p>
+    <p lang="ru">Заголовки запроса — <code>Content-Type: application/json</code>, <code>X-CP-Player: 1</code> и <code>Authorization: Bearer ВАШ_КЛЮЧ</code>.</p>
+    <p lang="en">Include the headers <code>Content-Type: application/json</code>, <code>X-CP-Player: 1</code> and <code>Authorization: Bearer YOUR_KEY</code>.</p>
+    <p lang="ru">Пример тела запроса</p>
+    <p lang="en">Example request body</p>
+    <p lang="ru"><code>{"id":"service-472","username":"Лена","message":"!трек Кино — Кукушка","amount":"150.00","currency":"RUB"}</code></p>
+    <p lang="en"><code>{"id":"service-472","username":"Alice","message":"!song Daft Punk — One More Time","amount":"150.00","currency":"RUB"}</code></p>
+    <p lang="ru">Передавайте один и тот же уникальный номер оплаты при повторной доставке. Ответ <code>accepted: true</code> означает, что запрос поступил на проверку трека. Поле <code>duplicate: true</code> означает повтор.</p>
+    <p lang="en">Reuse the same unique payment ID on each delivery attempt. A response with <code>accepted: true</code> means the track has entered validation. The field <code>duplicate: true</code> identifies a repeat delivery.</p>
   </details>
 </section>
 
 <section id="help">
-  <h2>Если что-то не так</h2>
+  <h2><span lang="ru">Если что-то не так</span><span lang="en">Troubleshooting</span></h2>
   <details open>
-    <summary>Слышу музыку, но шкала OBS не двигается</summary>
-    <p>Проверьте выход «На стрим» и видимость источника «CP Player · Музыка» в текущей сцене. Запустите следующий трек и поднимите «Зрителям» выше нуля. Если плагин только что установлен, перезапустите OBS.</p>
+    <summary><span lang="ru">Слышу музыку, но шкала OBS не двигается</span><span lang="en">I hear music but the OBS meter stays still</span></summary>
+    <p lang="ru">Проверьте выход «На стрим» и видимость источника «Luma · Музыка» в текущей сцене. Запустите следующий трек и поднимите «Зрителям» выше нуля. Если плагин только что установлен, перезапустите OBS.</p>
+    <p lang="en">Check the Stream output and make sure Luma · Music is visible in the current scene. Start the next track and move Stream above zero. Restart OBS if you just installed the plugin.</p>
   </details>
   <details>
-    <summary>Шкала двигается, а зрители музыку не слышат</summary>
-    <p>Выберите нужную сцену и включите в ней источник. Уберите заглушение в микшере, проверьте флажок дорожки трансляции и выключите мониторинг. Режим «Только мониторинг» исключает источник из эфира.</p>
+    <summary><span lang="ru">Шкала двигается, а зрители музыку не слышат</span><span lang="en">The meter moves but viewers can’t hear the music</span></summary>
+    <p lang="ru">Выберите нужную сцену и включите в ней источник. Уберите заглушение в микшере, проверьте флажок дорожки трансляции и выключите мониторинг. Режим «Только мониторинг» исключает источник из эфира.</p>
+    <p lang="en">Choose the correct scene and enable the source there. Unmute it in the mixer, check the box for the streaming track and turn monitoring off. Monitor Only excludes the source from the stream.</p>
   </details>
   <details>
-    <summary>Музыка двоится или слышна с задержкой</summary>
-    <p>Если дубль слышен в наушниках, выключите мониторинг музыки в OBS. Если дубль есть в записи, проверьте <a href="#obs">второй захват в OBS</a>.</p>
+    <summary><span lang="ru">Музыка двоится или слышна с задержкой</span><span lang="en">I hear music twice or with a delay</span></summary>
+    <p lang="ru">Если дубль слышен в наушниках, выключите мониторинг музыки в OBS. Если дубль есть в записи, проверьте <a href="#obs">второй захват в OBS</a>.</p>
+    <p lang="en">If you hear an echo in your headphones, turn off music monitoring in OBS. If it’s in the recording, <a href="#obs">check for a second audio capture in OBS</a>.</p>
   </details>
   <details>
-    <summary>Пропал звук игры, чата или микрофона</summary>
-    <p>Проверьте устройства по умолчанию в Windows. В OBS добавьте недостающее приложение отдельным источником. Для микрофона укажите реальное устройство и проверьте его дорожки. При необходимости временно верните прежний захват рабочего стола и заглушите «CP Player · Музыка» до конца настройки.</p>
+    <summary><span lang="ru">Пропал звук игры, чата или микрофона</span><span lang="en">Game, chat or microphone audio is missing</span></summary>
+    <p lang="ru">Проверьте устройства по умолчанию в Windows. В OBS добавьте недостающее приложение отдельным источником. Для микрофона укажите реальное устройство и проверьте его дорожки. При необходимости временно верните прежний захват рабочего стола и заглушите «Luma · Музыка» до конца настройки.</p>
+    <p lang="en">Check the default devices in Windows. Add the missing application as a separate source in OBS. Select the actual microphone device and check its audio tracks. If needed, temporarily restore your previous Desktop Audio capture and mute Luma · Music until setup is complete.</p>
   </details>
   <details>
-    <summary>Виджет пустой или панель не открывается</summary>
-    <p>Проверьте значок плеера в трее. Скопируйте адреса заново из «Настройки → Виджет OBS → Ссылки для OBS». Запустите песню, снимите паузу и выберите «Обложка» вместо «Скрыт». В OBS проверьте видимость источника и обновите страницу в свойствах «Браузера».</p>
+    <summary><span lang="ru">Виджет пустой или панель не открывается</span><span lang="en">The widget is blank or the dock won’t open</span></summary>
+    <p lang="ru">Проверьте значок плеера в трее. Скопируйте адреса заново из «Настройки → Виджет OBS → Ссылки для OBS». Запустите песню, снимите паузу и выберите «Обложка» вместо «Скрыт». В OBS проверьте видимость источника и обновите страницу в свойствах «Браузера».</p>
+    <p lang="en">Check for the Luma icon in the system tray. Copy the addresses again from Settings → OBS widget → OBS links. Play a song, resume playback if paused and select Cover instead of Off. In OBS, check that the source is visible and refresh the page in the Browser source properties.</p>
   </details>
   <details>
-    <summary>Заказ на паузе из-за устройства «На стрим»</summary>
-    <p>Проверьте, что выбранный выход «На стрим» доступен. Для Bridge откройте OBS и включите в текущей сцене источник музыки. Если меняли устройство, переключите трек. Нажмите ▶, затем проверьте шкалу «CP Player · Музыка» в OBS. Плеер может проверить передачу звука на устройство. Громкость и выбор дорожки в OBS проверяйте по <a href="#check">тестовой записи</a>.</p>
+    <summary><span lang="ru">Заказ на паузе из-за устройства «На стрим»</span><span lang="en">A request paused because of the Stream device</span></summary>
+    <p lang="ru">Проверьте, что выбранный выход «На стрим» доступен. Для Bridge откройте OBS и включите в текущей сцене источник музыки. Если меняли устройство, переключите трек. Нажмите ▶, затем проверьте шкалу «Luma · Музыка» в OBS. Плеер может проверить передачу звука на устройство. Громкость и выбор дорожки в OBS проверяйте по <a href="#check">тестовой записи</a>.</p>
+    <p lang="en">Check that the selected Stream output is available. If you use Bridge, open OBS and enable the music source in the current scene. If you switched devices, change tracks. Press ▶ and check the Luma · Music meter in OBS. Luma can check whether audio reaches the device. Use a <a href="#check">test recording</a> to verify the OBS volume and track selection.</p>
   </details>
   <details>
-    <summary>Плейлист не сохранился</summary>
-    <p>Оставьте плеер открытым. Проверьте свободное место и доступ к папке с программой. Если появилась кнопка «Повторить», нажмите её один раз после устранения причины. Добавлять песни заново не нужно. Если исходный файл недоступен при запуске, плеер защищает его от перезаписи. Восстановите доступ и перезапустите программу.</p>
+    <summary><span lang="ru">Плейлист не сохранился</span><span lang="en">My playlist didn’t save</span></summary>
+    <p lang="ru">Оставьте плеер открытым. Проверьте свободное место и доступ к папке с программой. Если появилась кнопка «Повторить», нажмите её один раз после устранения причины. Добавлять песни заново не нужно. Если исходный файл недоступен при запуске, плеер защищает его от перезаписи. Восстановите доступ и перезапустите программу.</p>
+    <p lang="en">Leave Luma open. Check free disk space and access to the application folder. If you see Retry, click it once after fixing the problem. Your songs are still there. If Luma can’t access a file at startup, it protects the file from being overwritten. Restore access and restart Luma.</p>
   </details>
   <details>
-    <summary>Песня оборвалась</summary>
-    <p>Пока видно «Восстанавливаю связь…», плеер сам пытается продолжить с места обрыва. Ручная пауза останавливает повторные попытки. Если плеер встал на паузу из-за другой ошибки, прочитайте уведомление и нажмите ▶ для повтора. Кнопка «Следующий» пропустит трек.</p>
+    <summary><span lang="ru">Песня оборвалась</span><span lang="en">A song stopped unexpectedly</span></summary>
+    <p lang="ru">Пока видно «Восстанавливаю связь…», плеер сам пытается продолжить с места обрыва. Ручная пауза останавливает повторные попытки. Если плеер встал на паузу из-за другой ошибки, прочитайте уведомление и нажмите ▶ для повтора. Кнопка «Следующий» пропустит трек.</p>
+    <p lang="en">While “Reconnecting…” is visible, Luma is trying to resume where the song stopped. Pausing manually stops retries. If another error paused playback, read the notification and press ▶ to try again. Click Next to skip the track.</p>
   </details>
   <details>
-    <summary>Как обновить Portable и сохранить плейлисты?</summary>
-    <p>Закройте приложение через «Выход» в трее. Сохраните резервную копию папки. Распакуйте новую версию, заменив программу, гайд и папку <code>tools</code> в старой папке. Оставьте рядом с EXE файлы <code>player.json</code>, <code>playlists.json</code>, <code>history.json</code>, <code>loudness.json</code> и <code>player_token.json</code>, если они есть.</p>
-    <p>Файл <b>player_token.json</b> содержит данные входа Twitch. Если хотите поделиться программой, отправляйте исходный ZIP.</p>
+    <summary><span lang="ru">Как обновить Portable и сохранить плейлисты?</span><span lang="en">How do I update the portable version and keep my playlists?</span></summary>
+    <p lang="ru">Закройте приложение через «Выход» в трее. Сохраните резервную копию папки. Распакуйте новую версию, заменив программу, гайд и папку <code>tools</code> в старой папке. Оставьте рядом с EXE файлы <code>player.json</code>, <code>playlists.json</code>, <code>history.json</code>, <code>loudness.json</code> и <code>player_token.json</code>, если они есть.</p>
+    <p lang="en">Choose Quit in the tray menu and back up the folder. Extract the new version into the existing folder, replacing the executable, guide and <code>tools</code> folder. Keep any existing <code>player.json</code>, <code>playlists.json</code>, <code>history.json</code>, <code>loudness.json</code> and <code>player_token.json</code> files next to the executable.</p>
+    <p lang="ru">Файл <b>player_token.json</b> содержит данные входа Twitch. Если хотите поделиться программой, отправляйте исходный ZIP.</p>
+    <p lang="en">The <b>player_token.json</b> file can contain Twitch credentials. To share the program, send the original ZIP file.</p>
   </details>
 </section>
-<footer><a href="#top">Вернуться к схеме звука</a></footer>
+<footer><a href="#top"><span lang="ru">Вернуться к схеме звука</span><span lang="en">Back to the audio diagram</span></a></footer>
 </main>
 </div>
 <script>
-for (const button of document.querySelectorAll(".address button")) {
+const languages = document.querySelector(".languages");
+const copyButtons = document.querySelectorAll(".address button");
+const links = [...document.querySelectorAll("nav a")];
+const sections = links.map(a => document.querySelector(a.hash));
+const currentSection = () => sections.filter(s => s.getBoundingClientRect().top <= 90).pop();
+const text = (ru, en) => document.documentElement.lang === "en" ? en : ru;
+function copyLabel(button) {
+  button.textContent = button.dataset.result === "copied" ? text("Скопировано", "Copied")
+    : button.dataset.result === "manual" ? text("Нажмите Ctrl + C", "Press Ctrl + C")
+    : text("Скопировать", "Copy");
+}
+function setLanguage(lang) {
+  document.documentElement.lang = lang;
+  document.title = text("Luma · Гайд по плееру, OBS и Bridge", "Luma · Player, OBS and Bridge guide");
+  document.querySelector("nav").setAttribute("aria-label", text("Разделы гайда", "Guide sections"));
+  languages.setAttribute("aria-label", text("Язык", "Language"));
+  for (const button of languages.children) button.setAttribute("aria-pressed", String(button.lang === lang));
+  copyButtons.forEach(copyLabel);
+}
+setLanguage(document.documentElement.lang);
+languages.hidden = false;
+for (const button of languages.children) {
+  button.onclick = () => {
+    const section = currentSection(), top = section?.getBoundingClientRect().top;
+    setLanguage(button.lang);
+    if (section) window.scrollBy(0, section.getBoundingClientRect().top - top);
+    markSection();
+    // Local file URLs cannot be rewritten in every browser.
+    const url = new URL(location.href);
+    url.searchParams.set("lang", button.lang);
+    try { history.replaceState(null, "", url); } catch {}
+  };
+}
+for (const button of copyButtons) {
   const link = button.previousElementSibling;
   button.hidden = false;
   let reset;
@@ -358,19 +515,18 @@ for (const button of document.querySelectorAll(".address button")) {
     clearTimeout(reset);
     try {
       await navigator.clipboard.writeText(link.textContent);
-      button.textContent = "Скопировано";
+      button.dataset.result = "copied";
     } catch {
       const selection = window.getSelection();
       selection.selectAllChildren(link);
-      button.textContent = "Нажмите Ctrl + C";
+      button.dataset.result = "manual";
     }
-    reset = setTimeout(() => { button.textContent = "Скопировать"; }, 3000);
+    copyLabel(button);
+    reset = setTimeout(() => { delete button.dataset.result; copyLabel(button); }, 3000);
   };
 }
-const links = [...document.querySelectorAll("nav a")];
-const sections = links.map(a => document.querySelector(a.hash));
 function markSection() {
-  const current = sections.filter(s => s.getBoundingClientRect().top <= 90).pop();
+  const current = currentSection();
   for (const link of links) {
     if (current && link.hash === "#" + current.id) link.setAttribute("aria-current", "location");
     else link.removeAttribute("aria-current");

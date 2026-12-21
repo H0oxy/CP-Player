@@ -69,6 +69,7 @@ async function page(name, data, globals = {}) {
     ...globals
   });
   vm.runInContext(readFileSync(join(__dirname,"../web/music-meter.js"),"utf8"),context);
+  if (name === "panel") vm.runInContext(readFileSync(join(__dirname,"../web/panel-i18n.js"),"utf8"),context);
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
   await new Promise(resolve => setImmediate(resolve));
   return {get, timers, posts, tick: context.tick, run: expr => vm.runInContext(expr, context)};
@@ -1540,19 +1541,21 @@ test("dedicated login callback clears the URL and sends only the correct provide
     ["/donations/donatex",{provider:"donatex",action:"callback",state:"a",code:"one-time-code"}],
     ["/donations/auth",{provider:"donationalerts",action:"callback",state:"b",token:"access"}]
   ]){
-    const sequence=[],status=element();
-    await vm.runInNewContext(script,{
-      document:{querySelector:()=>status},URLSearchParams,
-      location:{pathname,search:"?state=a&code=one-time-code",hash:"#access_token=access&state=b"},
-      history:{replaceState:(state,title,path)=>sequence.push(path)},
-      fetch:async(path,opts)=>{
-        assert.equal(path,"/api/donations");
-        sequence.push(JSON.parse(opts.body));
-        return {json:async()=>({ok:true})};
-      }
-    });
-    assert.deepEqual(sequence,[pathname,expected]);
-    assert.match(status.textContent,/Доступ получен/);
+    for (const lang of ["en","ru"]) {
+      const sequence=[],status=element();
+      await vm.runInNewContext(script,{
+        document:{documentElement:{lang},querySelector:()=>status},URLSearchParams,
+        location:{pathname,search:"?state=a&code=one-time-code",hash:"#access_token=access&state=b"},
+        history:{replaceState:(state,title,path)=>sequence.push(path)},
+        fetch:async(path,opts)=>{
+          assert.equal(path,"/api/donations");
+          sequence.push(JSON.parse(opts.body));
+          return {json:async()=>({ok:true})};
+        }
+      });
+      assert.deepEqual(sequence,[pathname,expected]);
+      assert.match(status.textContent,lang==="en" ? /Access granted/ : /Доступ получен/);
+    }
   }
 });
 
@@ -2060,4 +2063,53 @@ test("a late stop-list lookup cannot restore a removed rule or change a new row"
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(get("bl-list").firstChild.children[1].firstChild.textContent,"слово");
   assert.equal(run("lib.blacklist_titles"),undefined);
+});
+
+test("switching languages keeps a live widget request, deadline and the viewer's text",async()=>{
+  const title="Заказ получен", user="Плейлисты", artist="Сейчас";
+  const state={instance:1,lang:"en",widget:"cover",now:{eid:3,session:11,kind:"order",artist,user,
+    playing:true,elapsed:0,title}};
+  const {get,run,tick}=await page("widget",{"/api/state":state});
+  const credit=id=>get(id).firstChild.children.map(x=>x.textContent);
+  assert.deepEqual(credit("sub"),[artist,"requested by",user]);
+  run("notice")({id:42,status:"accepted",title,artist,user});
+  assert.equal(get("n-label").textContent,"Track added");
+  assert.deepEqual(credit("n-sub"),[artist,"requested by",user]);
+  const deadline=run("noticeUntil");
+  for (const lang of ["ru","en"]) {
+    state.lang=lang;
+    await tick();
+    assert.equal(run("document.documentElement.lang"),lang);
+    assert.equal(run("shownNotice.id"),42);
+    assert.equal(run("noticeUntil"),deadline);
+    assert.equal(get("n-title").textContent,title);
+    assert.equal(get("n-label").textContent,lang==="en" ? "Track added" : "Добавлен трек");
+    assert.deepEqual(credit("sub"),[artist,lang==="en" ? "requested by" : "заказал",user]);
+  }
+});
+
+test("dock saves language alone and updates on another dock's change without discarding input",async()=>{
+  const state={instance:4,widget:"mini",queue:[],notices:[],language:"auto",lang:"en",
+    now:{eid:12,session:6,title:"Сейчас",artist:"Настройки",duration:20,playing:true,elapsed:1}};
+  const prefs={ok:true,instance:4,devices:[],music_sites:[],language:"auto",lang:"en"};
+  const {get,run,posts}=await page("panel",{"/api/state":state,"/api/settings":prefs});
+  await run("loadSettings()");
+  const selector=get("s-language");
+  assert.equal(selector.value,"auto");
+  assert.equal(get("np-title").textContent,"Сейчас");
+  assert.equal(get("s-status").textContent,"Autosave");
+  get("s-proxy").value="http://draft";
+  selector.value="ru";
+  await selector.onchange();
+  assert.deepEqual(posts,[{instance:4,language:"ru"}]);
+  for (const [language,lang] of [["ru","ru"],["auto","ru"],["en","en"]]) {
+    Object.assign(state,{language,lang});
+    run("applyState")(state);
+    assert.equal(run("document.documentElement.lang"),lang);
+    assert.equal(selector.value,language);
+    assert.equal(get("s-status").textContent,lang==="en" ? "Autosave" : "Автосохранение");
+    assert.equal(get("np-title").textContent,"Сейчас");
+    assert.equal(get("s-proxy").value,"http://draft");
+  }
+  assert.equal(posts.length,1);
 });

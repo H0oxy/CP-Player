@@ -140,8 +140,9 @@ impl Engine {
             if !matches!(choice.item.origin, Origin::Order(_) | Origin::Donation(_))
                 || choice.mode == Mode::Restart
             {
-                self.notice(format!(
+                self.notice(crate::tr!(
                     "Не играет «{}»: {reason}",
+                    "Cannot play “{}”: {reason}",
                     string(&choice.item.meta, "title")
                 ));
             }

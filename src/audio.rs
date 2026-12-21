@@ -49,13 +49,19 @@ pub fn devices() -> Vec<String> {
 fn device(name: &str) -> Result<Device> {
     let host = cpal::default_host();
     if name.is_empty() {
-        return host
-            .default_output_device()
-            .context("Нет устройства вывода");
+        return host.default_output_device().context(crate::i18n::text(
+            "Нет устройства вывода",
+            "No audio output device is available",
+        ));
     }
     host.output_devices()?
         .find(|d| d.description().is_ok_and(|desc| desc.name() == name))
-        .with_context(|| format!("Устройство «{name}» не найдено"))
+        .with_context(|| {
+            crate::tr!(
+                "Устройство «{name}» не найдено",
+                "Audio device “{name}” was not found"
+            )
+        })
 }
 
 pub fn pcm_time(bytes: usize) -> (f64, bool) {
@@ -333,8 +339,11 @@ impl Playback {
                 b.bridge = None;
                 b.reconnect_bridge = !b.stream_required;
                 b.warning = Some(
-                    "Нет звука в OBS. Проверьте источник «CP Player · Музыка» в активной сцене"
-                        .into(),
+                    crate::i18n::text(
+                        "Нет звука в OBS. Проверьте источник музыки в активной сцене",
+                        "No audio in OBS. Check the music source in the active scene",
+                    )
+                    .into(),
                 );
             }
         }
@@ -404,12 +413,19 @@ impl Output {
                 }
                 if buf.frames - buf.stream_position > 2 * RATE as u64 {
                     bail!(StreamUnavailable(
-                        "Устройство на стрим перестало принимать звук".into()
+                        crate::i18n::text(
+                            "Устройство на стрим перестало принимать звук",
+                            "The stream output stopped accepting audio"
+                        )
+                        .into()
                     ));
                 }
             }
             if let Some(e) = &buf.failure {
-                bail!("Устройство вывода: {e}");
+                bail!(crate::tr!(
+                    "Устройство вывода: {e}",
+                    "Audio output error: {e}"
+                ));
             }
             buf.warning.take()
         };
@@ -422,7 +438,10 @@ impl Output {
     async fn wait(&mut self) -> Result<()> {
         time::timeout(Duration::from_secs(25), self.playback.consumed.notified())
             .await
-            .context("Устройство вывода не забирает звук")?;
+            .context(crate::i18n::text(
+                "Устройство вывода не забирает звук",
+                "The output device is not accepting audio",
+            ))?;
         self.check()
     }
 
@@ -454,7 +473,10 @@ impl Output {
             self.check()?;
             {
                 let buf = self.playback.buffers.lock();
-                ensure!(buf.pcm.is_empty(), "Неполный кадр PCM");
+                ensure!(
+                    buf.pcm.is_empty(),
+                    crate::i18n::text("Неполный кадр PCM", "Incomplete PCM frame")
+                );
                 let mirror_done = if buf.bridge.is_some() {
                     buf.stream_position == buf.frames
                 } else {
@@ -470,9 +492,16 @@ impl Output {
                 if time::Instant::now() >= deadline {
                     ensure!(
                         buf.pending[0].is_none(),
-                        "Устройство вывода не приняло конец трека"
+                        crate::i18n::text(
+                            "Устройство вывода не приняло конец трека",
+                            "The output device did not receive the end of the track"
+                        )
                     );
-                    let message = "Устройство на стрим не приняло конец трека".to_owned();
+                    let message = crate::i18n::text(
+                        "Устройство на стрим не приняло конец трека",
+                        "The stream output did not receive the end of the track",
+                    )
+                    .to_owned();
                     if buf.stream_required {
                         bail!(StreamUnavailable(message));
                     }

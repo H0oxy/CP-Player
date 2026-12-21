@@ -1,4 +1,5 @@
 //! Скрытое окно для меню и уведомлений Windows. Цикл живёт в отдельном потоке.
+use crate::i18n::text;
 use anyhow::{Result, ensure};
 use std::{
     io,
@@ -21,6 +22,7 @@ const OPEN: usize = 1;
 const COPY_PANEL: usize = 2;
 const COPY_WIDGET: usize = 3;
 const EXIT: usize = 4;
+const GUIDE: usize = 5;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -160,7 +162,7 @@ impl Tray {
             let hwnd = CreateWindowExW(
                 0,
                 CLASS,
-                w!("CP Плеер"),
+                w!("Luma"),
                 0,
                 0,
                 0,
@@ -181,31 +183,62 @@ impl Tray {
                     uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
                     uCallbackMessage: ICON_EVENT,
                     hIcon: icon(instance, GetSystemMetrics(SM_CXSMICON)),
-                    szTip: field("CP Плеер"),
+                    szTip: field("Luma"),
                     ..Default::default()
                 },
             };
             ensure!(
                 !hwnd.is_null() && !tray.menu.is_null() && !tray.data.hIcon.is_null(),
-                "Не удалось создать значок CP Плеера"
+                text(
+                    "Не удалось создать значок Luma",
+                    "Could not create the Luma tray icon"
+                )
             );
             let restore = RegisterWindowMessageW(w!("TaskbarCreated"));
             SetWindowLongW(hwnd, GWL_USERDATA, restore as i32);
-            for (id, label) in [
-                (OPEN, "Открыть панель"),
-                (COPY_PANEL, "Скопировать ссылку панели"),
-                (COPY_WIDGET, "Скопировать ссылку виджета"),
-                (0, ""),
-                (EXIT, "Выход"),
-            ] {
-                let flags = if id == 0 { MF_SEPARATOR } else { MF_STRING };
-                ensure!(
-                    AppendMenuW(tray.menu, flags, id, wide(label).as_ptr()) != 0,
-                    io::Error::last_os_error()
-                );
-            }
+            tray.update_menu()?;
             Ok(tray)
         }
+    }
+
+    // Windows keeps menu strings until explicitly changed. Refresh on open
+    // so the dock can switch languages while the player keeps running.
+    fn update_menu(&self) -> Result<()> {
+        let labels = [
+            (OPEN, text("Открыть панель", "Open dock")),
+            (
+                COPY_PANEL,
+                text("Скопировать ссылку панели", "Copy dock URL"),
+            ),
+            (
+                COPY_WIDGET,
+                text("Скопировать ссылку виджета", "Copy widget URL"),
+            ),
+            (GUIDE, text("Руководство", "User guide")),
+            (0, ""),
+            (EXIT, text("Выход", "Quit")),
+        ];
+        unsafe {
+            let new = GetMenuItemCount(self.menu) == 0;
+            for (id, label) in labels {
+                let flags = if id == 0 { MF_SEPARATOR } else { MF_STRING };
+                let ok = if new {
+                    AppendMenuW(self.menu, flags, id, wide(label).as_ptr())
+                } else if id != 0 {
+                    ModifyMenuW(
+                        self.menu,
+                        id as u32,
+                        flags | MF_BYCOMMAND,
+                        id,
+                        wide(label).as_ptr(),
+                    )
+                } else {
+                    continue;
+                };
+                ensure!(ok != 0, io::Error::last_os_error());
+            }
+        }
+        Ok(())
     }
 
     fn show(&self, panel: Option<&str>) -> Result<()> {
@@ -216,8 +249,11 @@ impl Tray {
             }
             ensure!(
                 attempt < 3,
-                "Не удалось показать значок CP Плеера: {}",
-                io::Error::last_os_error()
+                crate::tr!(
+                    "Не удалось показать значок Luma: {}",
+                    "Could not show the Luma tray icon: {}",
+                    io::Error::last_os_error()
+                )
             );
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
@@ -225,8 +261,8 @@ impl Tray {
             let mut data = self.data;
             data.uFlags = NIF_INFO;
             data.dwInfoFlags = NIIF_INFO;
-            data.szInfoTitle = field("CP Плеер работает");
-            data.szInfo = field(&format!("Панель для OBS: {panel}"));
+            data.szInfoTitle = field(text("Luma работает", "Luma is running"));
+            data.szInfo = field(&crate::tr!("Панель для OBS: {panel}", "OBS dock: {panel}"));
             data.Anonymous.uTimeout = 6000;
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
         }
@@ -252,6 +288,7 @@ impl Tray {
                 }
                 ACTION if msg.hwnd == hwnd => {
                     let id = if msg.wParam == 0 {
+                        self.update_menu()?;
                         popup(hwnd, self.menu)
                     } else {
                         msg.wParam
@@ -260,6 +297,10 @@ impl Tray {
                         OPEN => open_url(panel),
                         COPY_PANEL => copy(hwnd, panel),
                         COPY_WIDGET => copy(hwnd, widget),
+                        GUIDE => {
+                            let base = panel.trim_end_matches("/panel");
+                            open_url(&format!("{base}/guide?lang={}", text("ru", "en")));
+                        }
                         EXIT => return Ok(()),
                         _ => {}
                     }
@@ -330,8 +371,15 @@ mod tests {
         let _lock = WINDOW_CLASS.lock().unwrap();
         let tray = Tray::new().unwrap();
         unsafe {
-            assert_eq!(GetMenuItemCount(tray.menu), 5);
-            assert_eq!(GetMenuItemID(tray.menu, 4), EXIT as u32);
+            assert_eq!(GetMenuItemCount(tray.menu), 6);
+            crate::i18n::activate(&serde_json::json!({"language":"en"}));
+            tray.update_menu().unwrap();
+            let mut title = [0; 64];
+            let n = GetMenuStringW(tray.menu, OPEN as u32, title.as_mut_ptr(), 64, MF_BYCOMMAND);
+            assert_eq!(String::from_utf16_lossy(&title[..n as usize]), "Open dock");
+            assert_eq!(GetMenuItemID(tray.menu, 3), GUIDE as u32);
+            assert_eq!(GetMenuItemCount(tray.menu), 6);
+            assert_eq!(GetMenuItemID(tray.menu, 5), EXIT as u32);
             assert_ne!(PostMessageW(tray.data.hWnd, ACTION, EXIT, 0), 0);
         }
         tray.pump("", "").unwrap();

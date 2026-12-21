@@ -112,7 +112,10 @@ impl Engine {
             {
                 if !item.fulfilled {
                     item.fulfilled = true;
-                    self.notice("Twitch уже отметил заказ выполненным. Вернуть баллы нельзя");
+                    self.notice(crate::i18n::text(
+                        "Twitch уже отметил заказ выполненным. Вернуть баллы нельзя",
+                        "Twitch has already marked the request as fulfilled. Points cannot be refunded",
+                    ));
                 }
                 return;
             }
@@ -129,7 +132,11 @@ impl Engine {
             };
             if let Some(item) = removed {
                 self.event(&item, "rejected");
-                self.record("refund", &item, "Заказ отменён в Twitch");
+                self.record(
+                    "refund",
+                    &item,
+                    crate::i18n::text("Заказ отменён в Twitch", "Request canceled on Twitch"),
+                );
                 self.wake();
             }
         }
@@ -147,7 +154,11 @@ impl Engine {
             let _ = self.reply.send((oid.into(), false));
         }
         timing(item.trace(), "rejected");
-        self.notice(format!("Заказ от {} не принят: {reason}", item.user));
+        self.notice(crate::tr!(
+            "Заказ от {} не принят: {reason}",
+            "Request from {} rejected: {reason}",
+            item.user
+        ));
     }
 
     pub fn commit_order(&mut self, oid: String, text: String, result: Validation) {
@@ -374,7 +385,13 @@ pub async fn queue_video(inner: &Shared, source: &str) -> Option<Value> {
 // A local rehearsal uses the same checks, widget events and queue priority,
 // but never owns a redemption ID, a history decision or a Twitch reply.
 pub async fn test_order(inner: Shared, text: String) -> Result<()> {
-    local_request(inner, text, "Тест".into(), Origin::Test).await
+    local_request(
+        inner,
+        text,
+        crate::i18n::text("Тест", "Test").into(),
+        Origin::Test,
+    )
+    .await
 }
 
 pub async fn donation(
@@ -396,11 +413,17 @@ pub async fn donation(
 fn check_donation(settings: &Value, donation: &Donation) -> Result<()> {
     anyhow::ensure!(
         settings["donation_rules"]["enabled"] == true,
-        "Заказы за донаты отключены"
+        crate::i18n::text(
+            "Заказы за донаты отключены",
+            "Donation requests are disabled"
+        )
     );
     anyhow::ensure!(
         !donation.test || settings["donation_rules"]["donatex_tests"] == true,
-        "Приём тестовых донатов DonateX выключен"
+        crate::i18n::text(
+            "Приём тестовых донатов DonateX выключен",
+            "DonateX test donations are disabled"
+        )
     );
     Ok(())
 }
@@ -410,9 +433,18 @@ async fn local_request(inner: Shared, text: String, user: String, origin: Origin
         let mut e = inner.lock();
         if let Origin::Donation(donation) = &origin {
             check_donation(&e.s, donation)?;
-            anyhow::ensure!(e.history_available(), "История заказов недоступна");
+            anyhow::ensure!(
+                e.history_available(),
+                crate::i18n::text(
+                    "История заказов недоступна",
+                    "Request history is unavailable"
+                )
+            );
         } else {
-            anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
+            anyhow::ensure!(
+                !e.manual_full(),
+                crate::i18n::text("Очередь заполнена", "The queue is full")
+            );
         }
         let item = e.entry(origin, json!({"title":text}), user);
         e.event(&item, "received");
@@ -422,7 +454,10 @@ async fn local_request(inner: Shared, text: String, user: String, origin: Origin
     let mut e = inner.lock();
     let result = result.and_then(|(meta, track)| {
         if matches!(item.origin, Origin::Test) {
-            anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
+            anyhow::ensure!(
+                !e.manual_full(),
+                crate::i18n::text("Очередь заполнена", "The queue is full")
+            );
         } else if let Origin::Donation(donation) = &item.origin {
             check_donation(&e.s, donation)?;
         }
@@ -451,7 +486,11 @@ async fn check_request(inner: Shared, oid: Option<&str>, text: &str) -> Validati
     let (check, trace) = {
         let mut e = inner.lock();
         let trace = match oid {
-            Some(id) => e.checking.get(id).context("Заказ отменён")?.trace(),
+            Some(id) => e
+                .checking
+                .get(id)
+                .context(crate::i18n::text("Заказ отменён", "Request canceled"))?
+                .trace(),
             None => None,
         };
         timing(trace, "validation_start");
@@ -469,7 +508,10 @@ async fn check_request(inner: Shared, oid: Option<&str>, text: &str) -> Validati
     let lookup = music::URGENT.scope(trace, check.lookup(text));
     let result = tokio::time::timeout(VALIDATION_BUDGET, lookup).await;
     timing(trace, "validation_end");
-    result.context("Время проверки заказа истекло (25 с)")?
+    result.context(crate::i18n::text(
+        "Время проверки заказа истекло (25 с)",
+        "Request verification timed out (25 s)",
+    ))?
 }
 
 #[cfg(test)]

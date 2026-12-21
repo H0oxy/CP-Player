@@ -234,7 +234,10 @@ pub(super) async fn prepare_head(
                 transient = music::connection_lost(&err);
                 if transient || (number < RETRIES && !err.is::<music::Unavailable>()) {
                     if number == RETRIES {
-                        e.notice("Нет связи с площадкой. Следующий трек остаётся в очереди");
+                        e.notice(crate::i18n::text(
+                            "Нет связи с площадкой. Следующий трек остаётся в очереди",
+                            "Lost connection to the source. The next track is still in the queue",
+                        ));
                     }
                     number = number.saturating_add(1);
                     continue;
@@ -249,7 +252,10 @@ pub(super) async fn prepare_head(
         }
         let rejected = e.remove_queued(id).unwrap();
         if matches!(rejected.origin, Origin::Test) {
-            e.notice(format!("Не удалось воспроизвести тестовый заказ: {reason}"));
+            e.notice(crate::tr!(
+                "Не удалось воспроизвести тестовый заказ: {reason}",
+                "Could not play the test request: {reason}"
+            ));
         } else {
             e.answer(&rejected, false, &reason);
         }
@@ -315,7 +321,10 @@ async fn attempt(
         }
         let alternate = policy(&item, &track, expected, &e.s)?;
         if alternate && item.alternative.is_none() {
-            e.notice("YouTube недоступен. Нашёл этот трек на SoundCloud");
+            e.notice(crate::i18n::text(
+                "YouTube недоступен. Нашёл этот трек на SoundCloud",
+                "YouTube is unavailable. Found this track on SoundCloud",
+            ));
         }
         let same_route = track.proxy == e.proxy;
         let current = e.current.as_mut().unwrap();
@@ -382,7 +391,10 @@ async fn attempt(
             }
             if e.reconnecting {
                 e.reconnecting = false;
-                e.notice("Воспроизведение восстановлено");
+                e.notice(crate::i18n::text(
+                    "Воспроизведение восстановлено",
+                    "Playback restored",
+                ));
             }
             e.wake();
         }
@@ -447,9 +459,10 @@ async fn attempt(
         }
         let duration = backup.duration();
         if duration <= 0. {
-            return Err(Failure::Stream(anyhow::anyhow!(
-                "Площадка не подтвердила длительность трека"
-            )));
+            return Err(Failure::Stream(anyhow::anyhow!(crate::i18n::text(
+                "Площадка не подтвердила длительность трека",
+                "The source did not confirm the track duration"
+            ))));
         }
         let end = seek + playback.played();
         crate::media::check_duration(end, duration).map_err(Failure::Stream)?;
@@ -560,8 +573,9 @@ pub(super) async fn play_current(inner: &Shared, generation: u64) -> Option<(u64
                     let pos = e.position + e.playback.resume_position();
                     e.paused = true;
                     e.interrupt(pos);
-                    e.notice(format!(
-                        "{error}. Заказ на паузе. Проверьте выход «На стрим» и нажмите ▶"
+                    e.notice(crate::tr!(
+                        "{error}. Заказ на паузе. Проверьте выход «На стрим» и нажмите ▶",
+                        "{error}. Request paused. Check the stream output and press ▶"
                     ));
                 }
                 Err(Failure::Stream(error)) => {

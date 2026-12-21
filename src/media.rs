@@ -114,10 +114,13 @@ fn validate(success: bool, errors: &str, start: f64, seconds: f64, duration: f64
                 && duration > 0.
                 && (start + seconds - duration).abs() <= 1.
                 && errors.lines().all(transfer_warning),
-            "ошибка FFmpeg: {errors}"
+            crate::tr!("ошибка FFmpeg: {errors}", "FFmpeg error: {errors}")
         );
     }
-    ensure!(seconds > 0., "площадка не отдала звук");
+    ensure!(
+        seconds > 0.,
+        crate::i18n::text("площадка не отдала звук", "the source returned no audio")
+    );
     check_duration(start + seconds, duration)
 }
 
@@ -129,7 +132,12 @@ struct ShortRecording {
 
 impl std::fmt::Display for ShortRecording {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "обрыв на {:.2} из {:.2} с", self.end, self.duration)
+        f.write_str(&crate::tr!(
+            "обрыв на {:.2} из {:.2} с",
+            "audio cut out at {:.2} of {:.2} s",
+            self.end,
+            self.duration
+        ))
     }
 }
 
@@ -140,7 +148,10 @@ pub fn check_duration(end: f64, duration: f64) -> Result<()> {
     // trust such short audio if the catalogue actually described a short track.
     ensure!(
         duration > 0. || end >= 3.,
-        "вместо трека получено {end:.2} с звука без подтверждённой длительности"
+        crate::tr!(
+            "вместо трека получено {end:.2} с звука без подтверждённой длительности",
+            "received only {end:.2} s of audio with no confirmed track duration"
+        )
     );
     let tolerance = (duration * 0.02).clamp(0.35, 2.);
     ensure!(
@@ -234,7 +245,10 @@ impl Source {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .context("не удалось запустить FFmpeg")
+            .context(crate::i18n::text(
+                "не удалось запустить FFmpeg",
+                "could not start FFmpeg",
+            ))
     }
 
     pub async fn prepare(&self, seek: f64) -> Result<Prepared> {
@@ -264,7 +278,10 @@ impl Source {
             while bytes.len() < 4 {
                 if timeout(Duration::from_secs(22), stdout.read_buf(&mut bytes))
                     .await
-                    .context("нет данных от FFmpeg")??
+                    .context(crate::i18n::text(
+                        "нет данных от FFmpeg",
+                        "no data from FFmpeg",
+                    ))??
                     == 0
                 {
                     break;
@@ -295,11 +312,20 @@ impl Source {
             }
             if self.local.is_none() && stream.url.contains("googlevideo.com") {
                 return Err(anyhow::anyhow!("{error}")).context(
-                    "YouTube не отдаёт звук. Проверьте, что googlevideo.com и youtube.com идут через один маршрут или VPN"
+                    crate::i18n::text(
+                        "YouTube не отдаёт звук. Проверьте, что googlevideo.com и youtube.com идут через один маршрут или VPN",
+                        "YouTube returned no audio. Make sure googlevideo.com and youtube.com use the same network route or VPN",
+                    )
                 );
             }
-            ensure!(error.is_empty(), "ошибка FFmpeg: {error}");
-            bail!("площадка не отдала звук");
+            ensure!(
+                error.is_empty(),
+                crate::tr!("ошибка FFmpeg: {error}", "FFmpeg error: {error}")
+            );
+            bail!(crate::i18n::text(
+                "площадка не отдала звук",
+                "the source returned no audio"
+            ));
         }
     }
 }
@@ -337,7 +363,13 @@ impl Backup<'_> {
             self.cache.invalidate(self.key);
             return Err(err);
         }
-        ensure!(copy.seconds > position, "в кэше нет продолжения");
+        ensure!(
+            copy.seconds > position,
+            crate::i18n::text(
+                "в кэше нет продолжения",
+                "the rest of the track is not cached"
+            )
+        );
         Source {
             track: copy.track,
             local: Some(copy.path),
@@ -397,7 +429,10 @@ impl Prepared {
         let stdout = self.child.stdout.as_mut().unwrap();
         if timeout(Duration::from_secs(22), stdout.read_buf(&mut self.bytes))
             .await
-            .context("нет данных от FFmpeg")??
+            .context(crate::i18n::text(
+                "нет данных от FFmpeg",
+                "no data from FFmpeg",
+            ))??
             > 0
         {
             return Ok(true);
@@ -478,7 +513,10 @@ impl Prepared {
                         let Ok(Ok(next)) = timeout(Duration::from_secs_f64(remaining), backup.resume(end, expected)).await else {
                             break Err(error);
                         };
-                        crate::log(format!("Продолжаю из кэша с {end:.3} с: {error}"));
+                        crate::log(crate::tr!(
+                            "Продолжаю из кэша с {end:.3} с: {error}",
+                            "Resuming from cache at {end:.3} s: {error}"
+                        ));
                         next
                     }
                     Err(error) => break Err(error),
@@ -490,7 +528,10 @@ impl Prepared {
                     tokio::time::sleep(Duration::from_secs_f64(delay)).await;
                     backup.resume(end, expected).await
                 }, if remote => {
-                    crate::log(format!("Поток задержался, продолжаю из кэша с {end:.3} с"));
+                    crate::log(crate::tr!(
+                        "Поток задержался, продолжаю из кэша с {end:.3} с",
+                        "Stream stalled. Resuming from cache at {end:.3} s"
+                    ));
                     next
                 }
             };
@@ -799,7 +840,10 @@ impl Cache {
                 .ready
                 .iter()
                 .position(|c| Arc::strong_count(&c.path) == 1)
-                .context("кэш занят активными треками")?;
+                .context(crate::i18n::text(
+                    "кэш занят активными треками",
+                    "the cache is full of tracks currently in use",
+                ))?;
             data.ready.remove(index);
         }
     }
@@ -884,7 +928,10 @@ impl Cache {
             } else {
                 match timeout(Duration::from_secs(600), cache.copy(&key, track, expected))
                     .await
-                    .context("время загрузки истекло")
+                    .context(crate::i18n::text(
+                        "время загрузки истекло",
+                        "download timed out",
+                    ))
                     .and_then(|result| result)
                 {
                     Ok(copy) => {
@@ -901,7 +948,7 @@ impl Cache {
                         Some(path)
                     }
                     Err(e) => {
-                        crate::log(format!("Кэш: {e}"));
+                        crate::log(crate::tr!("Кэш: {e}", "Cache: {e}"));
                         None
                     }
                 }
@@ -993,7 +1040,10 @@ async fn download_stream(
             }
             ensure!(
                 entry.bytes.num_permits() + n <= FILE_BYTES,
-                "файл превышает лимит кэша"
+                crate::i18n::text(
+                    "файл превышает лимит кэша",
+                    "file exceeds the cache size limit"
+                )
             );
             entry.bytes.merge(cache.reserve(n)?);
             file.write_all(&chunk[..n]).await?;
@@ -1024,7 +1074,11 @@ async fn download_duration(stderr: impl AsyncRead + Unpin) -> Result<(f64, Strin
             _ if transfer_warning(&line) => warning = music::sanitize(&line),
             _ => {
                 let fatal = music::sanitize(&line);
-                bail!("ошибка FFmpeg: {}", format!("{warning}\n{fatal}").trim())
+                bail!(crate::tr!(
+                    "ошибка FFmpeg: {}",
+                    "FFmpeg error: {}",
+                    format!("{warning}\n{fatal}").trim()
+                ))
             }
         }
     }

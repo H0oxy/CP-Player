@@ -4,6 +4,7 @@ mod audio;
 mod bridge;
 mod donations;
 mod engine;
+mod i18n;
 mod media;
 mod music;
 mod obs;
@@ -43,6 +44,7 @@ impl App {
 
     fn try_new(dir: &Path) -> Result<(Self, Replies)> {
         let settings = store::try_settings(dir)?;
+        i18n::activate(&settings);
         let (tx, rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Mutex::new(engine::Engine::new(dir, tx, settings)));
         let twitch = twitch::Twitch::new(inner.clone());
@@ -92,6 +94,7 @@ async fn running_player(base: &str) -> Result<bool> {
         .get(format!("{base}/api/identity"))
         .send()
         .await?;
+    // The local identity is shared with older installations.
     Ok(response.status().is_success()
         && response.content_length() == Some(9)
         && response.bytes().await?.as_ref() == b"CP Player")
@@ -127,7 +130,10 @@ async fn start(dir: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             anyhow::ensure!(
                 running_player(&base).await.unwrap_or(false),
-                "Порт {port} занят другой программой. Освободите его или измените port в player.json"
+                crate::tr!(
+                    "Порт {port} занят другой программой. Освободите его или измените port в player.json",
+                    "Port {port} is in use. Free the port or change port in player.json."
+                )
             );
             open_url(&format!("{base}/panel"));
             return Ok(());
@@ -191,6 +197,7 @@ async fn main() -> Result<()> {
     };
     let _ = LOG.set(dir.join("player.log"));
     std::panic::set_hook(Box::new(|p| log(p.to_string())));
+    i18n::activate(&serde_json::Value::Null);
     let result = start(&dir).await;
     if let Err(e) = &result {
         log(format!("{e:#}"));
@@ -202,12 +209,7 @@ async fn main() -> Result<()> {
             };
             let msg: Vec<u16> = format!("{e:#}\0").encode_utf16().collect();
             unsafe {
-                MessageBoxW(
-                    std::ptr::null_mut(),
-                    msg.as_ptr(),
-                    w!("CP Player"),
-                    MB_ICONERROR,
-                );
+                MessageBoxW(std::ptr::null_mut(), msg.as_ptr(), w!("Luma"), MB_ICONERROR);
             }
         }
     }

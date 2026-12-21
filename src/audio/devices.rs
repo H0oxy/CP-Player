@@ -52,7 +52,10 @@ impl Route {
             if mirror {
                 buf.mirror = None;
                 buf.pending[1] = None;
-                buf.warning = Some(format!("Устройство на стрим отключилось: {error}"));
+                buf.warning = Some(crate::tr!(
+                    "Устройство на стрим отключилось: {error}",
+                    "Stream output disconnected: {error}"
+                ));
             } else {
                 buf.failure = Some(error.to_string());
             }
@@ -96,7 +99,10 @@ impl Devices {
             // hardware mirror or count frames still waiting for the OBS mixer.
             let tx = crate::bridge::Sender::open();
             if tx.is_none() {
-                let msg = "Нет связи с источником «CP Player · Музыка» в OBS";
+                let msg = crate::i18n::text(
+                    "Нет связи с источником музыки в OBS",
+                    "Cannot connect to the music source in OBS",
+                );
                 if playback.buffers.lock().stream_required {
                     bail!(StreamUnavailable(msg.into()))
                 }
@@ -118,7 +124,10 @@ impl Devices {
             Ok(d) => d,
             Err(e) if !own.is_empty() => {
                 route.lock().reusable = false;
-                notice(format!("{e}, использую системное"));
+                notice(crate::tr!(
+                    "{e}, использую системное",
+                    "{e}. Using the system default"
+                ));
                 device("")?
             }
             Err(e) => return Err(e),
@@ -132,9 +141,15 @@ impl Devices {
                     route.lock().reusable = false;
                     playback.buffers.lock().mirror = None;
                     if playback.buffers.lock().stream_required {
-                        bail!(StreamUnavailable(format!("Нет звука на стрим: {e}")));
+                        bail!(StreamUnavailable(crate::tr!(
+                            "Нет звука на стрим: {e}",
+                            "No stream audio: {e}"
+                        )));
                     }
-                    notice(format!("Нет звука на стрим: {e}"));
+                    notice(crate::tr!(
+                        "Нет звука на стрим: {e}",
+                        "No stream audio: {e}"
+                    ));
                 }
             }
         }

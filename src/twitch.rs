@@ -60,11 +60,17 @@ fn reward_body(d: &Value) -> Result<Value> {
         .chars()
         .take(45)
         .collect();
-    ensure!(!title.is_empty(), "Нужно название");
+    ensure!(
+        !title.is_empty(),
+        crate::i18n::text("Нужно название", "Enter a title")
+    );
     let prompt: String = d["prompt"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .unwrap_or("Ссылка на YouTube или SoundCloud либо название песни")
+        .unwrap_or(crate::i18n::text(
+            "Ссылка на YouTube или SoundCloud либо название песни",
+            "A YouTube or SoundCloud link, or a song title",
+        ))
         .chars()
         .take(200)
         .collect();
@@ -185,7 +191,10 @@ impl Twitch {
                     if let Err(e) = credentials::clear(&this.path()) {
                         this.notice(e);
                     }
-                    this.notice("Доступ к каналу отозван. Войдите в Twitch заново");
+                    this.notice(crate::i18n::text(
+                        "Доступ к каналу отозван. Войдите в Twitch заново",
+                        "Channel access revoked. Sign in to Twitch again",
+                    ));
                 }
                 Ok(None) => (),
                 Err(e) => this.notice(e),
@@ -214,15 +223,19 @@ impl Twitch {
             match result {
                 Err(e) if !interactive => {
                     if delay == 1 {
-                        self.notice(format!(
-                            "Не удалось проверить вход, повторю автоматически: {e}"
+                        self.notice(crate::tr!(
+                            "Не удалось проверить вход, повторю автоматически: {e}",
+                            "Could not verify sign-in. Retrying automatically: {e}"
                         ));
                     }
                     sleep(Duration::from_secs(delay)).await;
                     delay = (delay * 2).min(60);
                 }
                 Ok(false) if !interactive && api.has_token() => {
-                    self.notice("Сохранённый вход недействителен. Войдите в Twitch заново");
+                    self.notice(crate::i18n::text(
+                        "Сохранённый вход недействителен. Войдите в Twitch заново",
+                        "Your saved sign-in is no longer valid. Sign in to Twitch again",
+                    ));
                     return Ok(false);
                 }
                 other => return other,
@@ -236,12 +249,18 @@ impl Twitch {
             if !api.save_pending().await {
                 continue;
             }
-            self.notice("Не удалось сохранить вход в диспетчере учётных данных Windows. Повторю автоматически");
+            self.notice(crate::i18n::text(
+                "Не удалось сохранить вход в диспетчере учётных данных Windows. Повторю автоматически",
+                "Could not save your Twitch credentials in Windows. Retrying automatically",
+            ));
             let mut delay = 1;
             loop {
                 sleep(Duration::from_secs(delay)).await;
                 if api.flush().await.is_ok() {
-                    self.notice("Вход в Twitch сохранён");
+                    self.notice(crate::i18n::text(
+                        "Вход в Twitch сохранён",
+                        "Twitch sign-in saved",
+                    ));
                     break;
                 }
                 delay = (delay * 2).min(60);
@@ -259,7 +278,10 @@ impl Twitch {
                 Ok(false) => return,
                 Err(e) => {
                     if delay == hour {
-                        self.notice(format!("Не удалось проверить доступ к каналу: {e}"));
+                        self.notice(crate::tr!(
+                            "Не удалось проверить доступ к каналу: {e}",
+                            "Could not verify channel access: {e}"
+                        ));
                     }
                     delay = Duration::from_secs(60);
                 }
@@ -292,7 +314,10 @@ impl Twitch {
             e.try_save_settings()
         };
         self.state.lock().unsaved = result.is_err();
-        result.context("Награды уже изменены, но их ID не сохранены. Повторите сохранение, не создавая награду заново")
+        result.context(crate::i18n::text(
+            "Награды уже изменены, но их ID не сохранены. Повторите сохранение, не создавая награду заново",
+            "The rewards changed, but their IDs were not saved. Retry saving without creating the reward again",
+        ))
     }
 
     async fn refresh(&self, api: &Api) -> Result<()> {
@@ -307,7 +332,10 @@ impl Twitch {
                 Value::Null,
             )
             .await?;
-        let rows = d["data"].as_array().context("Нет списка наград Twitch")?;
+        let rows = d["data"].as_array().context(crate::i18n::text(
+            "Нет списка наград Twitch",
+            "Missing Twitch rewards list",
+        ))?;
         // Keep IDs for other accounts on disk. A temporary switch must not
         // discard the ability to settle their outstanding redemptions.
         let ids = self.known_ids();
@@ -323,12 +351,10 @@ impl Twitch {
     }
 
     async fn reward_command(&self, cmd: &str, d: &Value) -> Result<()> {
-        let api = self
-            .state
-            .lock()
-            .api
-            .clone()
-            .context("Сначала войдите в Twitch")?;
+        let api = self.state.lock().api.clone().context(crate::i18n::text(
+            "Сначала войдите в Twitch",
+            "Sign in to Twitch first",
+        ))?;
         if cmd == "tw_refresh" {
             return self.refresh(&api).await;
         }
@@ -341,11 +367,14 @@ impl Twitch {
         if cmd == "tw_link" {
             {
                 let mut s = self.state.lock();
-                let index = s
-                    .unlinked
-                    .iter()
-                    .position(|r| r["id"] == rid)
-                    .context("Награда не найдена. Обновите список")?;
+                let index =
+                    s.unlinked
+                        .iter()
+                        .position(|r| r["id"] == rid)
+                        .context(crate::i18n::text(
+                            "Награда не найдена. Обновите список",
+                            "Reward not found. Refresh the list",
+                        ))?;
                 let row = s.unlinked.remove(index);
                 s.rewards.push(row);
             }
@@ -356,19 +385,28 @@ impl Twitch {
         let (method, body) = if cmd == "tw_create" {
             ensure!(
                 !self.state.lock().unsaved,
-                "Сначала повторите сохранение ID наград"
+                crate::i18n::text(
+                    "Сначала повторите сохранение ID наград",
+                    "Retry saving the reward IDs first"
+                )
             );
             let mut body = reward_body(d)?;
             body["is_enabled"] = json!(true);
             (Method::POST, body)
         } else {
-            ensure!(self.ids().iter().any(|id| id == rid), "Награда не найдена");
+            ensure!(
+                self.ids().iter().any(|id| id == rid),
+                crate::i18n::text("Награда не найдена", "Reward not found")
+            );
             query.push(("id", rid));
             match cmd {
                 "tw_delete" => (Method::DELETE, Value::Null),
                 "tw_update" => (Method::PATCH, reward_body(d)?),
                 "tw_toggle" => (Method::PATCH, json!({"is_enabled":d["enabled"]==true})),
-                _ => bail!("Неизвестная команда Twitch"),
+                _ => bail!(crate::i18n::text(
+                    "Неизвестная команда Twitch",
+                    "Unknown Twitch command"
+                )),
             }
         };
         let response = if cmd == "tw_delete" {
@@ -384,7 +422,10 @@ impl Twitch {
                 ids.retain(|id| id != rid);
             } else {
                 let row = &response["data"][0];
-                let id = row["id"].as_str().context("Twitch не вернул награду")?;
+                let id = row["id"].as_str().context(crate::i18n::text(
+                    "Twitch не вернул награду",
+                    "Twitch did not return the reward",
+                ))?;
                 if cmd == "tw_create" {
                     ids.push(id.to_string());
                 }
@@ -410,7 +451,10 @@ impl Twitch {
                 }
                 ensure!(
                     !self.client_id().is_empty(),
-                    "Укажите Client ID приложения Twitch"
+                    crate::i18n::text(
+                        "Укажите Client ID приложения Twitch",
+                        "Enter your Twitch app Client ID"
+                    )
                 );
                 self.begin(true);
             }
@@ -477,10 +521,16 @@ impl Twitch {
                 .await
                 .is_err()
             {
-                self.notice("Заказы без подтверждения будут проверены при следующем входе в канал");
+                self.notice(crate::i18n::text(
+                    "Заказы без подтверждения будут проверены при следующем входе в канал",
+                    "Unconfirmed requests will be checked the next time you sign in to this channel",
+                ));
             }
             if let Err(e) = api.flush().await {
-                self.notice(format!("Не удалось сохранить вход в Twitch: {e}"));
+                self.notice(crate::tr!(
+                    "Не удалось сохранить вход в Twitch: {e}",
+                    "Could not save your Twitch sign-in: {e}"
+                ));
             }
         }
         *self.state.lock() = State::default();

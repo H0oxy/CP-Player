@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><title>CP Плеер — виджет</title>
+<html lang="ru"><head><meta charset="utf-8"><title>Luma — виджет</title>
 <!-- Играющий трек для OBS Browser Source (500×170, с клипом 500×440) в стиле «островка» iOS.
      Новый трек — островок раскрывается вместе с первым звуком, через заданное на панели время сворачивается
      в компактную капсулу; тишина или долгая пауза — сжимается и исчезает. Заказы приходят по /api/orders.
@@ -282,6 +282,7 @@
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
+const text = (ru, en) => document.documentElement.lang === "en" ? en : ru;
 const I = $("island"), V = $("video");
 const density = location.search && new URLSearchParams(location.search).get("scale") === "2" ? 2 : 1;
 if (density===2) document.body.classList.add("hidpi");
@@ -318,8 +319,8 @@ function renderTheme() {
     id: a.group || a.id, status: a.group ? "group" : a.status,
     title: $("n-title").textContent,
     heading: $("n-label").textContent,
-    credit: a.group ? $("n-sub").textContent : a.user ? "заказал " + a.user : "",
-    label: a.group ? $("n-sub").textContent : $("n-label").textContent + " · " + a.user,
+    credit: a.group ? $("n-sub").textContent : a.user ? text("заказал ", "requested by ") + a.user : "",
+    label: a.group ? $("n-sub").textContent : [$("n-label").textContent, a.user].filter(Boolean).join(" · "),
     image: $("n-cover").getAttribute("src")
   };
   themes.render(state, trackText, moving, data, I.classList.contains("cover-motion"), posterCards);
@@ -549,19 +550,22 @@ function orderCredit(sub, artist, user) {
   if (!user) return;
   const label = document.createElement("span"), nick = document.createElement("b");
   label.className = "by";
-  label.textContent = "заказал";
+  label.textContent = text("заказал", "requested by");
   nick.textContent = user;
   credit.append(label, nick);
 }
 
 let trackText;
+function trackLabels(n) {
+  document.querySelectorAll(".t").forEach(t => t.textContent = n.title || text("Без названия", "Untitled"));
+  const sub = $("sub");
+  if (n.kind === "order") orderCredit(sub, n.artist, n.user);
+  else sub.textContent = [n.artist, n.playlist && text("«" + n.playlist + "»", "“" + n.playlist + "”")].filter(Boolean).join(" · ");
+}
 function fill(n) {
   trackText = {...n};
   for (const mask of document.querySelectorAll(".mq.run")) mask.classList.remove("run");
-  document.querySelectorAll(".t").forEach(t => t.textContent = n.title);
-  const sub = $("sub");
-  if (n.kind === "order") orderCredit(sub, n.artist, n.user);
-  else sub.textContent = [n.artist, n.playlist && "«" + n.playlist + "»"].filter(Boolean).join(" · ");
+  trackLabels(n);
   I.classList.remove("order-only");
   $("glow").style.backgroundImage = "";
   if ((n.thumbnail || "") !== requestedArt || !n.thumbnail || (!artwork && !pendingArt)) loadArtwork(n.thumbnail);
@@ -636,10 +640,11 @@ function showGroup(group) {
   const n = group.size, digit = n % 10;
   const word = n % 100 >= 11 && n % 100 <= 14 ? "заказов" : digit === 1 ? "заказ" : digit >= 2 && digit <= 4 ? "заказа" : "заказов";
   $("n-icon").setAttribute("d","M3 5h18M3 12h18M3 19h12");
-  $("n-label").textContent = "Заказы зрителей";
-  $("n-title").textContent = `Ещё ${n} ${word}`;
-  $("n-sub").textContent = [accepted && "Принято " + accepted, checking && "Проверяем " + checking,
-    rejected && "Отказано " + rejected].filter(Boolean).join(" · ");
+  $("n-label").textContent = text("Заказы зрителей", "Viewer requests");
+  $("n-title").textContent = text(`Ещё ${n} ${word}`, `${n} more ${n === 1 ? "request" : "requests"}`);
+  $("n-sub").textContent = [accepted && text("Принято " + accepted, accepted + " accepted"),
+    checking && text("Проверяем " + checking, checking + " pending"),
+    rejected && text("Отказано " + rejected, rejected + " declined")].filter(Boolean).join(" · ");
   noticeArt(image, true);
 }
 
@@ -660,18 +665,24 @@ function scheduleNotice(ms) {
   }, ms);
 }
 
-function notice(a) {
-  if (!themed && shownNotice && shownNotice.id !== a.id && state === "notice") rollNotice();
-  shownNotice = a;
+function noticeContent(a) {
   if (a.group) showGroup(a.group);
   else {
     const accepted = a.status === "accepted", checking = a.status === "received";
     $("n-icon").setAttribute("d", accepted ? "M12 5v14M5 12h14" : checking ? "M5 12h1m5 0h1m5 0h1" : "M6 6l12 12M6 18L18 6");
-    $("n-label").textContent = accepted ? "Добавлен трек" : checking ? "Заказ получен" : "Заказ не принят";
-    $("n-title").textContent = accepted ? a.title : checking ? "Проверяем…" : "Трек не добавлен";
+    $("n-label").textContent = accepted ? text("Добавлен трек", "Track added")
+      : checking ? text("Заказ получен", "Request received") : text("Заказ не принят", "Request declined");
+    $("n-title").textContent = accepted ? a.title || text("Без названия", "Untitled")
+      : checking ? text("Проверяем…", "Checking…") : text("Трек не добавлен", "Track not added");
     orderCredit($("n-sub"), accepted && a.artist, a.user);
     noticeArt(accepted && a.thumbnail, false);
   }
+}
+
+function notice(a) {
+  if (!themed && shownNotice && shownNotice.id !== a.id && state === "notice") rollNotice();
+  shownNotice = a;
+  noticeContent(a);
   if (!themed && !a.group && a.status==="accepted") islandEffect("arrival");
   else I.classList.remove("arrival");
   scheduleNotice(notices.length ? NEXT_NOTICE_MS : NOTICE_MS);
@@ -893,6 +904,15 @@ function applyState(s, pushed) {
   if (s.instance !== instance) {
     resetPlayer(); instance = s.instance; failedClip = null;
     connectOrders(s.orders_seq || 0);
+  }
+  const lang = s.lang === "en" ? "en" : "ru";
+  if (document.documentElement.lang !== lang) {
+    document.documentElement.lang = lang;
+    document.title = text("Luma — виджет", "Luma — Widget");
+    // Keep the current track, notice deadline and visibility acknowledgement.
+    if (eid != null) trackLabels(trackText);
+    if (shownNotice) noticeContent(shownNotice);
+    requestAnimationFrame(marquees);
   }
   I.classList.toggle("cover-motion", s.cover_transition !== false);
   if (s.widget_theme && !["island","glass","mist"].includes(s.widget_theme) && typeof WidgetThemes !== "undefined") {
