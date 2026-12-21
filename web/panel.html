@@ -395,9 +395,17 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 #paid .pbtn{width:100%;margin-top:14px}
 #paid .pbtn svg,#currency-add svg{width:16px;height:16px}
 #paid-command,#sample-code{width:42%}
-#paid-error:not(:empty),#sample-result:not(:empty){margin:12px 4px;font-size:14px;overflow-wrap:anywhere}
+#paid-error:not(:empty){margin:12px 4px;font-size:14px;overflow-wrap:anywhere}
 #paid-error,#sample-result.error{color:var(--bad)}
 #sample-result,#feed-list small.online{color:#7ee0b6}
+#sample-result:empty{margin:0}
+#sample-result:not(:empty){margin:12px 0 0;padding:11px 13px;background:color-mix(in srgb,currentColor 10%,transparent);border-radius:12px;font-size:14px;line-height:1.4;overflow-wrap:anywhere}
+#sample-result.pending{color:var(--lilac)}
+.sample-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,166px),1fr));gap:8px;margin-top:12px}
+#paid .sample-actions button{margin:0;justify-content:center;min-height:38px;line-height:1.2;white-space:normal}
+#try-paid{background:#ffffff12;color:var(--text)}
+#try-paid:hover{background:#ffffff20}
+#try-paid:disabled{opacity:.55}
 #sample-text{min-height:64px;resize:vertical}
 .money-grid{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,1.05fr)) 26px;gap:6px;align-items:center}
 .money-grid+.money-grid{margin-top:7px}
@@ -866,9 +874,12 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       <div><label class="lbl" for="sample-text">Сообщение зрителя</label>
         <textarea id="sample-text" rows="2" maxlength="500"></textarea></div>
     </div>
-    <button class="pbtn" id="try-paid">Проверить правила</button>
-    <p id="sample-result" role="status"></p>
-    <p class="pref-hint">Без оплаты и добавления в очередь. Проверяем сумму, валюту, формат сообщения и источник. Доступность записи и её ограничения проверяются при настоящем заказе.</p>
+    <p id="sample-result" role="status" aria-atomic="true"></p>
+    <div class="sample-actions">
+      <button type="button" class="gbtn" id="try-paid">Проверить правила</button>
+      <button type="button" class="pbtn" id="queue-paid" aria-describedby="sample-hint">Тестовый заказ</button>
+    </div>
+    <p class="pref-hint" id="sample-hint">Проверка правил не запускает музыку. Тестовый заказ добавит трек в очередь без оплаты. Зрители увидят уведомление в OBS и могут услышать трек.</p>
   </div>
 </section>
 <!-- ============ Стоп-лист ============ -->
@@ -1208,7 +1219,7 @@ for (const dialog of [menu, sheet]) dialog.addEventListener("click", e => {
 $("sheet-back").onclick = $("sheet-close").onclick = () => sheet.close();
 sheet.addEventListener("close", () => {
   if (sheet.open) return;
-  if (sheet.dataset.view==="paid") clearProviderFields();
+  if (sheet.dataset.view==="paid") { ++sampleRequest; clearProviderFields(); }
   if (location.hash === "#" + sheet.dataset.view) history.replaceState(null,"",location.pathname + location.search);
   flushEdits();
   document.body.append($("toasts"));
@@ -2937,6 +2948,7 @@ const dxTests=h("input",{type:"checkbox",id:"donatex-tests","aria-describedby":"
 dxTests.onchange=()=>savePaid(0);
 $("open-donations").onclick=()=>openSheet("paid");
 function openPaidTab(page){
+  ++sampleRequest;
   for(const name of ["rule","feed","test"]){
     $(name+"-page").classList.toggle("hidden",page!==name);
     $(name+"-tab").setAttribute("aria-pressed",String(page===name));
@@ -2945,7 +2957,6 @@ function openPaidTab(page){
   if (page==="feed") refreshFeeds();
   else clearProviderFields();
   if (page==="test"){
-    ++sampleRequest;
     const codes=$("sample-code"), last=codes.value;
     codes.replaceChildren(...ranges.map(r=>h("option",{value:r.currency,text:r.currency})));
     codes.value=ranges.some(r=>r.currency===last)?last:ranges[0].currency;
@@ -2956,14 +2967,38 @@ function openPaidTab(page){
 }
 for(const name of ["rule","feed","test"]) $(name+"-tab").onclick=()=>openPaidTab(name);
 $("choose-feed").onclick=()=>openPaidTab("feed");
-$("try-paid").onclick=async()=>{
+function sampleStatus(kind,format){
+  const result=$("sample-result");
+  result.classList.toggle("error",kind==="error");
+  result.classList.toggle("pending",kind==="pending");
+  statusText(result,format);
+  result.scrollIntoView?.({block:"nearest"});
+}
+async function checkSample(queue){
+  const check=$("try-paid"),send=$("queue-paid"),instance=settingsInstance;
+  if(check.disabled || send.disabled || instance==null || instance!==S?.instance)return;
   const version=++sampleRequest;
+  const current=()=>version===sampleRequest && instance===S?.instance && sheet.open && sheet.dataset.view==="paid";
   const sample={id:"preview",amount:$("sample-value").value.trim().replace(",","."),currency:$("sample-code").value,message:$("sample-text").value};
-  const r=await post("/api/donations",{instance:settingsInstance,action:"preview",rules:paidRules(),sample});
-  if (version!==sampleRequest) return;
-  $("sample-result").classList.toggle("error",!r.ok);
-  statusText($("sample-result"),() => r.ok?tr("Подходит для заказа · ")+r.query:tr("Не пройдёт · ")+r.error);
-};
+  check.disabled=send.disabled=true;
+  try {
+    sampleStatus("pending",()=>tr("Проверяю правила…"));
+    const r=await post("/api/donations",{instance,action:"preview",rules:paidRules(),sample});
+    if(!current())return;
+    if(!r.ok)return sampleStatus("error",()=>tr("Не пройдёт · ")+r.error);
+    if(!queue)return sampleStatus("ok",()=>tr("Правила пройдены. Трек не добавлен в очередь · ")+r.query);
+    sampleStatus("pending",()=>tr("Проверяю трек…"));
+    const order=await cmd("test_order",{instance,text:r.query});
+    if(instance!==S?.instance)return;
+    const message=()=>order.ok?tr("Тестовый заказ добавлен в очередь · ")+r.query:tr("Не пройдёт · ")+order.error;
+    if(current())sampleStatus(order.ok?"ok":"error",message);
+    else toast(message());
+  } finally {
+    check.disabled=send.disabled=false;
+  }
+}
+$("try-paid").onclick=()=>checkSample(false);
+$("queue-paid").onclick=()=>checkSample(true);
 for(const id of ["sample-code","sample-value","sample-text"]) $(id).oninput=()=>{++sampleRequest;statusText($("sample-result"),() => "");};
 
 const providers=[

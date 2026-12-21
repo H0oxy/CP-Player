@@ -1477,6 +1477,47 @@ test("donation settings autosave valid currency rows and allow a blank prefix wi
   assert.ok(!JSON.stringify(posts).includes("fake-key"));
 });
 
+test("donation checks explain the result and only an explicit test queues a validated track", async()=>{
+  const state={instance:8,rev:0,queue:[],notices:[]};
+  const data={"/api/state":state,"/api/settings":{instance:8,devices:[],music_sites:["youtube.com"],donation_rules:{
+    enabled:false,priority:true,mode:"link_or_command",command:"!трек",ranges:[{currency:"RUB",min:"21",max:""}]}},
+    "/api/donations":{ok:true,query:"Кино — Кукушка"},"/api/cmd":{ok:true}};
+  const {get,run,posts}=await page("panel",data);
+  await run("loadSettings()");
+  get("open-donations").onclick();
+  get("test-tab").onclick();
+  const result=get("sample-result"), send=get("queue-paid");
+  await get("try-paid").onclick();
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].action,"preview");
+  assert.match(result.textContent,/Кино — Кукушка/);
+  assert.match(result.textContent,/не добавлен/);
+  data["/api/donations"]={ok:false,error:"Сумма вне диапазона"};
+  await send.onclick();
+  assert.equal(posts.length,2);
+  assert.match(result.textContent,/Сумма вне диапазона/);
+  assert.ok(result.classList.contains("error"));
+  data["/api/donations"]={ok:true,query:"Кино — Кукушка"};
+  const request=send.onclick();
+  assert.ok(send.disabled && get("try-paid").disabled);
+  assert.ok(result.textContent.includes("Проверяю"));
+  await send.onclick();
+  await request;
+  assert.deepEqual(posts.map(p=>p.action || p.cmd),["preview","preview","preview","test_order"]);
+  assert.deepEqual(posts.at(-1),{cmd:"test_order",instance:8,text:"Кино — Кукушка"});
+  assert.match(result.textContent,/очеред/);
+  assert.ok(!result.classList.contains("error") && !send.disabled);
+  data["/api/cmd"]={ok:false,error:"Слишком длинный трек"};
+  await send.onclick();
+  assert.match(result.textContent,/Слишком длинный трек/);
+  assert.ok(result.classList.contains("error"));
+  const stale=send.onclick();
+  get("sample-text").oninput();
+  await stale;
+  assert.equal(posts.at(-1).action,"preview");
+  assert.equal(result.textContent,"");
+});
+
 test("healthy OBS connections use header badges and recover their setup prompts when offline", async()=>{
   const {get,run}=await page("panel",{"/api/state":{instance:5,rev:0,queue:[],notices:[]}});
   const hidden=id=>get(id).classList.contains("hidden");

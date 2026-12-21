@@ -115,6 +115,24 @@ No donation is part of Twitch redemption accounting. The dock history shows
 the service, amount and currency. The public widget receives ordinary song
 and requester information.
 
+## Checking a sample in the dock
+
+The original rules preview only checked the sample payment. Its response
+could be below the visible area and it never sent a widget event.
+**Test rules** now displays progress and a visible result without adding a
+track. **Test request** first checks the same sample and then submits the
+extracted query through the local rehearsal flow. The track still has to
+pass the playback restrictions. This can interrupt a playlist and notify
+the OBS widget. It creates no provider receipt or Twitch redemption.
+
+The dock tests check rejected samples, duplicate clicks, a changed input,
+successful queueing and track validation failures. The engine regression
+test checks the queue, widget, history and absence of Twitch replies.
+In an isolated muted portable build with a RUB 21 minimum, a RUB 20
+sample was rejected and a RUB 21 YouTube mix URL passed without playback.
+Submitting the extracted URL as a test started the selected video. The
+widget event feed returned one `received` and one `accepted` event.
+
 ## DonationAlerts connects but a YouTube request never appears
 
 - **Symptom** The dock shows a connected subscription, yet a new payment

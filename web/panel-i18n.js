@@ -105,7 +105,7 @@ const PanelI18n = (() => {
     "Сумма": "Amount",
     "Сообщение зрителя": "Viewer message",
     "Проверить правила": "Test rules",
-    "Без оплаты и добавления в очередь. Проверяем сумму, валюту, формат сообщения и источник. Доступность записи и её ограничения проверяются при настоящем заказе.": "This checks the amount, currency, message format and source without charging you or queuing a track. The player checks track availability and restrictions when a real request arrives.",
+    "Проверка правил не запускает музыку. Тестовый заказ добавит трек в очередь без оплаты. Зрители увидят уведомление в OBS и могут услышать трек.": "Testing rules won’t play music. A test request queues a track for free. Viewers will see the OBS notification and may hear the track.",
 
     // Blocklist
     "Слово, слово* или ссылка на трек": "Word, word* or track link",
@@ -370,7 +370,9 @@ const PanelI18n = (() => {
     "Валюта уже есть в списке": "This currency is already listed",
     "Принимать тестовые донаты": "Accept test donations",
     " Кино — Кукушка": " Muse — Starlight",
-    "Подходит для заказа · ": "Eligible request · ",
+    "Проверяю правила…": "Checking rules…",
+    "Правила пройдены. Трек не добавлен в очередь · ": "Rules passed. Track not queued · ",
+    "Тестовый заказ добавлен в очередь · ": "Test request queued · ",
     "Не пройдёт · ": "Rejected · ",
 
     // Donation services
