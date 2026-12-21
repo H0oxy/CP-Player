@@ -138,9 +138,11 @@ impl Hub {
         tokio::spawn(async move {
             while let Some(r) = rx.recv().await {
                 let name = SERVICES.iter().find(|(k, _)| *k == r.provider).unwrap().1;
-                let label = format!("{} · {} {}", name, r.payment.amount, r.payment.currency);
+                let test = r.payment.donatex_test;
+                let name = if test { "Тест DonateX" } else { name };
+                let label = format!("{name} · {} {}", r.payment.amount, r.payment.currency);
                 let result =
-                    engine::donation(hub.inner.clone(), r.query, r.payment.user, label).await;
+                    engine::donation(hub.inner.clone(), r.query, r.payment.user, label, test).await;
                 *hub.last.lock() = match result {
                     Ok(()) => format!("{name} · Трек в очереди"),
                     Err(e) => {
@@ -320,6 +322,11 @@ impl Hub {
             let e = self.inner.lock();
             let rules = Rules::parse(&e.s["donation_rules"])?;
             ensure!(rules.enabled, "Заказы за донаты отключены");
+            if payment.donatex_test && !rules.donatex_tests {
+                *self.last.lock() =
+                    "Тест DonateX пропущен. Приём тестовых донатов выключен.".into();
+                return Ok(json!({"accepted":false}));
+            }
             match rules.select(&payment, &e.s) {
                 Ok(query) => query,
                 Err(err) => {
@@ -328,7 +335,13 @@ impl Hub {
                 }
             }
         };
-        let id = format!("{provider}/{}", payment.id);
+        // Test receipts must never suppress a payment with the same provider ID.
+        let namespace = if payment.donatex_test {
+            "donatex-test"
+        } else {
+            provider
+        };
+        let id = format!("{namespace}/{}", payment.id);
         let mut receipts = self.receipts.lock();
         let seen = receipts
             .as_mut()

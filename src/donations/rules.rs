@@ -8,6 +8,8 @@ use serde_json::Value;
 pub struct Rules {
     pub enabled: bool,
     pub priority: bool,
+    #[serde(default)]
+    pub donatex_tests: bool,
     mode: Mode,
     command: String,
     ranges: Vec<Range>,
@@ -35,6 +37,7 @@ impl Default for Rules {
         Self {
             enabled: false,
             priority: true,
+            donatex_tests: false,
             mode: Mode::LinkOrCommand,
             command: "!трек".into(),
             ranges: vec![Range {
@@ -159,6 +162,7 @@ fn looks_like_link(link: &str) -> bool {
 }
 
 pub struct Payment {
+    pub donatex_test: bool,
     pub id: String,
     pub user: String,
     pub message: String,
@@ -177,18 +181,16 @@ fn scalar(v: &Value) -> Option<String> {
 
 impl Payment {
     pub fn read(provider: &str, data: &Value) -> Option<Self> {
-        if [
-            "isTest",
-            "test",
-            "is_test",
-            "isPotentiallyUnsafe",
-            "is_replay",
-        ]
-        .iter()
-        .any(|key| {
-            let v = &data[*key];
+        let donatex_test = provider == "donatex" && data["isTest"] == true;
+        let flagged = |key: &str| {
+            let v = &data[key];
             !v.is_null() && v != false && v != 0 && v != "0"
-        }) {
+        };
+        if (!donatex_test && flagged("isTest"))
+            || ["test", "is_test", "isPotentiallyUnsafe", "is_replay"]
+                .into_iter()
+                .any(flagged)
+        {
             return None;
         }
         let (user, money) = match provider {
@@ -205,7 +207,7 @@ impl Payment {
                 (&data["donorName"], &data["amount"])
             }
             "donationalerts" if data["name"] != "donation" => return None,
-            "donatex" if data["isTest"] != false => return None,
+            "donatex" if !data["isTest"].is_boolean() => return None,
             _ => (&data["username"], data),
         };
         let id = scalar(&data["id"])?;
@@ -214,6 +216,7 @@ impl Payment {
         }
         let name = user.as_str().unwrap_or("").trim();
         Some(Self {
+            donatex_test,
             id,
             user: if name.is_empty() {
                 "Аноним".into()

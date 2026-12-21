@@ -1501,6 +1501,17 @@ test("DonateX shows the player's own callback and keeps OAuth and personal keys 
   await run("refreshFeeds()");
   const dx=run("providerFields.get('donatex')");
   assert.equal(dx.address.textContent,url);
+  const tests=run("dxTests");
+  assert.equal(tests.checked,false);
+  tests.checked=true;
+  await tests.onchange();
+  assert.equal(posts.at(-1).donation_rules.donatex_tests,true);
+  assert.equal(posts.at(-1).donation_rules.enabled,false);
+  await run("refreshFeeds()");
+  assert.equal(tests.checked,true);
+  tests.checked=false;
+  await tests.onchange();
+  assert.equal(posts.at(-1).donation_rules.donatex_tests,false);
   assert.equal(dx.connect.textContent,"Войти в DonateX");
   dx.field.value="client-123";
   await dx.connect.onclick();

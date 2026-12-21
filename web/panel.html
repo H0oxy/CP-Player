@@ -422,6 +422,8 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 #feed-list .auth-alt{width:100%;margin-top:7px;min-height:32px;font-size:13px;color:var(--lilac)}
 #feed-list .hint b{font-weight:550;color:var(--text)}
 #feed-list .auth-instructions{margin-bottom:13px}
+#feed-list .dx-tests{margin-top:12px;padding:13px 0 3px;border-top:1px solid #ffffff15;gap:10px}
+#feed-list .dx-tests small{color:var(--mute);font-size:13px;line-height:1.35;text-align:left;margin:4px 0 0}
 #feed-tip{margin:0 4px 14px}
 .pref-open svg:last-child{width:16px;height:16px;color:var(--mute)}
 .pref-open small{margin-left:auto;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:36%;color:var(--mute)}
@@ -1820,7 +1822,7 @@ function newTrackRow(t, pid, instance, current=false) {
   const identity = q ? {eid:t.eid,instance} : {id:pid,url:t.url,instance};
   const key = q ? {"data-eid":t.eid} : {"data-pid":pid,"data-url":t.url};
   const play = () => cmd(q ? "play_now" : "pl_play",identity);
-  const user = t.kind === "test" ? "Тестовый заказ" : t.kind === "donation" ? "Донат · "+t.user : manual ? "Вручную" : t.user;
+  const user = t.kind === "test" ? "Тестовый заказ" : t.kind === "donation" ? (t.donation_test ? "Тест DonateX · " : "Донат · ")+t.user : manual ? "Вручную" : t.user;
   const paid = t.kind === "donation";
   const flag = q && !manual && !paid && t.refundable === false ? "Без возврата баллов" : "";
   const line = h("li",{class:"item song"+(q?" request":""),"data-lane":q?"queue":"list","data-instance":instance,...key});
@@ -2743,6 +2745,7 @@ let ranges=[], sampleRequest=0;
 function fillPaid(rules) {
   $("paid-enable").checked=rules.enabled;
   $("paid-priority").checked=rules.priority;
+  dxTests.checked=rules.donatex_tests===true;
   $("paid-command").value=rules.command;
   $("paid-mode").value=rules.mode;
   ranges=rules.ranges.map(r=>({...r}));
@@ -2779,7 +2782,7 @@ $("currency-add").onclick=()=>{
 };
 function paidRules(){
   return {enabled:$("paid-enable").checked,priority:$("paid-priority").checked,mode:$("paid-mode").value,
-    command:$("paid-command").value.trim(),ranges:ranges.map(r=>({...r}))};
+    donatex_tests:dxTests.checked,command:$("paid-command").value.trim(),ranges:ranges.map(r=>({...r}))};
 }
 function describePaid(){
   const rules=paidRules();
@@ -2810,6 +2813,8 @@ function savePaid(delay){
 }
 for (const id of ["paid-enable","paid-priority","paid-command","paid-mode"]) $(id).onchange=()=>savePaid(0);
 $("paid-command").oninput=()=>savePaid(500);
+const dxTests=h("input",{type:"checkbox",id:"donatex-tests","aria-describedby":"donatex-tests-hint","aria-label":"Принимать тестовые донаты"});
+dxTests.onchange=()=>savePaid(0);
 $("open-donations").onclick=()=>openSheet("paid");
 function openPaidTab(page){
   for(const name of ["rule","feed","test"]){
@@ -2891,7 +2896,10 @@ for (const [provider,name,color,help,url] of providers){
     result.textContent="";
     showMethod();
   };
-  const section=h("details",{},h("summary",{},name,status,icon("right")),form,disconnect,result);
+  const tests=dx?h("label",{class:"check dx-tests"},dxTests,
+    h("span",{},"Принимать тестовые донаты",h("small",{id:"donatex-tests-hint",
+      text:"Тест из DonateX пройдёт обычные проверки. Трек попадёт в очередь, а зрители увидят уведомление в OBS."}))):null;
+  const section=h("details",{},h("summary",{},name,status,icon("right")),form,tests,disconnect,result);
   section.style.setProperty("--service",color);
   $("feed-list").append(section);
   const controls={status,field,form,address,result,disconnect,connect,alternate,copy};

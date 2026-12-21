@@ -86,7 +86,25 @@ fn new_payments_only_and_native_moderation() {
         "https://youtu.be/abcdef12345"
     );
     dx["arguments"][0]["isTest"] = json!(true);
-    assert!(Payment::read("donatex", dx_event(&dx).unwrap()).is_none());
+    let test = dx_event(&dx).unwrap();
+    assert!(Payment::read("donatex", test).unwrap().donatex_test);
+    for provider in ["local", "donationalerts", "donatty"] {
+        let mut other = test.clone();
+        other["name"] = json!("donation");
+        other["source"] = json!("DONATTY");
+        other["moderation"] = json!({"status":"PASSED"});
+        assert!(Payment::read(provider, &other).is_none());
+    }
+    for flag in ["is_replay", "isPotentiallyUnsafe", "test", "is_test"] {
+        let mut invalid = test.clone();
+        invalid[flag] = json!(true);
+        assert!(Payment::read("donatex", &invalid).is_none());
+    }
+    for flag in [Value::Null, json!(1), json!("false")] {
+        let mut invalid = test.clone();
+        invalid["isTest"] = flag;
+        assert!(Payment::read("donatex", &invalid).is_none());
+    }
     dx["target"] = json!("DonationRerun");
     assert!(dx_event(&dx).is_none());
     let mut pending = Moderation::default();
@@ -110,32 +128,7 @@ fn new_payments_only_and_native_moderation() {
 async fn authenticated_donation_reuses_checked_track_without_exposing_money_to_widget() {
     let dir = tempfile::tempdir().unwrap();
     let (app, mut answers) = App::new(dir.path());
-    let url = "https://www.youtube.com/watch?v=abcdef12345";
-    let meta = json!({"title":"Song","url":url,"duration":30.0,"repeatable":true});
-    {
-        let mut e = app.inner.lock();
-        e.s["donation_rules"] = rules("link_or_command", "!трек");
-        e.save_settings();
-        let track = music::Track {
-            initial: None,
-            secondary: None,
-            checked: Instant::now(),
-            meta: meta.clone(),
-            site: "youtube.com".into(),
-            audio: music::Stream {
-                url: "https://cdn.test/audio".into(),
-                headers: String::new(),
-            },
-            video: None,
-            proxy: String::new(),
-        };
-        e.received("points", "Viewer", "Song");
-        e.commit_order(
-            "points".into(),
-            "Song".into(),
-            Ok((meta, Some(Arc::new(track)))),
-        );
-    }
+    seed_song(&app);
     let token = "local-test-key-outside-of-settings-012345";
     let auth = format!("Bearer {token}");
     let d = sample("100.01", "RUB", "!трек Song");
@@ -189,4 +182,149 @@ async fn authenticated_donation_reuses_checked_track_without_exposing_money_to_w
     hub.configure(&json!({"action":"disconnect","provider":"local"}))
         .unwrap();
     assert!(hub.local(&auth, &d).is_err());
+}
+
+fn seed_song(app: &App) {
+    let url = "https://www.youtube.com/watch?v=abcdef12345";
+    let meta = json!({"title":"Song","url":url,"duration":30.0,"repeatable":true});
+    {
+        let mut e = app.inner.lock();
+        e.s["donation_rules"] = rules("link_or_command", "!трек");
+        e.save_settings();
+        let track = music::Track {
+            initial: None,
+            secondary: None,
+            checked: Instant::now(),
+            meta: meta.clone(),
+            site: "youtube.com".into(),
+            audio: music::Stream {
+                url: "https://cdn.test/audio".into(),
+                headers: String::new(),
+            },
+            video: None,
+            proxy: String::new(),
+        };
+        e.received("points", "Viewer", "Song");
+        e.commit_order(
+            "points".into(),
+            "Song".into(),
+            Ok((meta, Some(Arc::new(track)))),
+        );
+    }
+}
+
+#[tokio::test]
+async fn donatex_test_only_when_enabled_uses_live_rules_priority_and_widget() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    seed_song(&app);
+    let hub = &app.donations;
+    let sink = Sink {
+        hub: hub.clone(),
+        provider: "donatex",
+    };
+    let frame = json!({"type":1,"target":"DonationCreated","arguments":[{
+        "id":"dx-a","amount":120,"currency":"RUB","username":"Alice",
+        "isTest":true,"message":"!трек Song"
+    }]});
+    let data = dx_event(&frame).unwrap();
+    hub.start();
+    // Legacy settings do not contain the new switch.
+    sink.event(data);
+    assert!(hub.last.lock().contains("выключен"));
+    assert!(!hub.path.exists());
+    {
+        let mut e = app.inner.lock();
+        e.s["donation_rules"]["donatex_tests"] = json!(true);
+        e.save_settings();
+    }
+    for (field, invalid) in [
+        ("amount", json!(99)),
+        ("currency", json!("EUR")),
+        ("message", json!("Song")),
+    ] {
+        let mut event = data.clone();
+        event[field] = invalid;
+        sink.event(&event);
+        assert!(!hub.path.exists());
+    }
+    let wait = |status: &'static str| async move {
+        timeout(Duration::from_secs(2), async {
+            while !hub.last.lock().contains(status) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let mut blocked = data.clone();
+    blocked["message"] = json!("https://youtu.be/abcdef12345");
+    app.inner.lock().s["blacklist"] = json!(["https://youtu.be/abcdef12345"]);
+    sink.event(&blocked);
+    assert!(hub.last.lock().contains("чёрном списке"));
+    assert_eq!(
+        app.inner.lock().snapshot()["queue"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    app.inner.lock().s["blacklist"] = json!([]);
+    let mut valid = data.clone();
+    valid["id"] = json!("dx-b");
+    sink.event(&valid);
+    sink.event(&valid);
+    wait("Тест DonateX · Трек в очереди").await;
+    let state = app.inner.lock().snapshot();
+    assert_eq!(state["queue"].as_array().unwrap().len(), 2);
+    assert_eq!(state["queue"][0]["donation_test"], true);
+    assert_eq!(state["queue"][1]["kind"], "order");
+    let router = crate::server::router(app.clone());
+    let req = Request::builder()
+        .uri("/api/orders?poll=true&after=0")
+        .header("Host", "127.0.0.1:8735")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    let body = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let events: Value = serde_json::from_slice(&body).unwrap();
+    let tail = events["events"].as_array().unwrap();
+    let accepted = tail.last().unwrap();
+    assert_eq!(tail[tail.len() - 2]["status"], "received");
+    assert_eq!(accepted["status"], "accepted");
+    assert_eq!(accepted["title"], "Song");
+    assert_eq!(accepted["user"], "Alice");
+    assert!(!events.to_string().contains("RUB"));
+    assert!(!events.to_string().contains("DonateX"));
+    {
+        let mut e = app.inner.lock();
+        let instance = e.instance;
+        e.command(&json!({"cmd":"play_now","instance":instance,"eid":state["queue"][0]["eid"]}));
+        let widget = e.widget_snapshot();
+        assert_eq!(widget["now"]["kind"], "order");
+        assert_eq!(widget["now"]["user"], "Alice");
+        assert!(widget["now"].get("donation_test").is_none());
+        e.command(&json!({"cmd":"skip","instance":instance,"eid":widget["now"]["eid"]}));
+        assert_eq!(
+            e.history()["items"][0]["donation"],
+            "Тест DonateX · 120 RUB"
+        );
+    }
+    assert!(replies.try_recv().is_err());
+    let (restart, _) = App::new(dir.path());
+    let submit = |data: &Value| {
+        restart
+            .donations
+            .submit("donatex", Payment::read("donatex", data).unwrap())
+            .unwrap()
+    };
+    assert_eq!(submit(&valid)["duplicate"], true);
+    restart.inner.lock().s["donation_rules"]["donatex_tests"] = json!(false);
+    valid["isTest"] = json!(false);
+    assert_eq!(submit(&valid)["accepted"], true);
 }

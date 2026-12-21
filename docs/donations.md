@@ -44,8 +44,15 @@ accepting requests.
   Before reconnecting with an expiring access token, the player rotates
   both tokens. A personal external token remains an alternative with full
   account access. The subscription does not change public online status.
-  Music links can come from the dedicated field. Test events, reruns and
-  unsafe events are excluded.
+  Music links can come from the dedicated field. Reruns and unsafe events
+  are excluded. The **Принимать тестовые донаты** switch under Services →
+  DonateX is off by default, including for settings from earlier versions.
+  It accepts new `DonationCreated` events with the boolean `isTest` flag
+  while donation requests are enabled. A test can play on stream and sends
+  ordinary widget notifications. It uses the same limits, moderation and
+  priority as real requests. The dock marks it as a test in the queue and
+  history. Separate receipt IDs prevent a test from suppressing a real
+  payment. The switch does not enable tests for other sources.
 - [Donatty](https://developers.donatty.com/realtime/) uses a scoped secret key
   for a Centrifugo HTTP stream. Only native payments are handled. This avoids
   importing a linked DonationAlerts feed twice. Pending moderation is held

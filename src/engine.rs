@@ -59,10 +59,16 @@ enum Lookup {
 }
 
 #[derive(Clone)]
+struct Donation {
+    label: String,
+    test: bool,
+}
+
+#[derive(Clone)]
 enum Origin {
     Playlist(String),
     Order(String),
-    Donation(String),
+    Donation(Donation),
     Manual,
     Test,
     Replay,
@@ -395,7 +401,7 @@ impl Engine {
     fn record(&mut self, decision: &str, item: &Entry, reason: &str) {
         let (oid, donation) = match &item.origin {
             Origin::Order(oid) => (Some(oid), None),
-            Origin::Donation(label) => (None, Some(label)),
+            Origin::Donation(d) => (None, Some(&d.label)),
             _ => return,
         };
         let id = self.id();
@@ -1456,7 +1462,17 @@ impl Engine {
             .get(&self.lib.active)
             .map(|p| p.name.as_str())
             .unwrap_or_default();
-        let queue: Vec<_> = self.orders.iter().map(Entry::view).collect();
+        let queue: Vec<_> = self
+            .orders
+            .iter()
+            .map(|item| {
+                let mut view = item.view();
+                if matches!(item.origin, Origin::Donation(Donation { test: true, .. })) {
+                    view["donation_test"] = json!(true);
+                }
+                view
+            })
+            .collect();
         json!({"cover_preload":self.cover_preload(),"instance":self.instance,"now":now,"paused":self.paused,"added":self.added,"hist":self.log_rev,
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
             "queue":queue,"next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,

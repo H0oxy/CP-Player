@@ -377,14 +377,39 @@ pub async fn test_order(inner: Shared, text: String) -> Result<()> {
     local_request(inner, text, "Тест".into(), Origin::Test).await
 }
 
-pub async fn donation(inner: Shared, text: String, user: String, label: String) -> Result<()> {
-    local_request(inner, text, user, Origin::Donation(label)).await
+pub async fn donation(
+    inner: Shared,
+    text: String,
+    user: String,
+    label: String,
+    test: bool,
+) -> Result<()> {
+    local_request(
+        inner,
+        text,
+        user,
+        Origin::Donation(Donation { label, test }),
+    )
+    .await
+}
+
+fn check_donation(settings: &Value, donation: &Donation) -> Result<()> {
+    anyhow::ensure!(
+        settings["donation_rules"]["enabled"] == true,
+        "Заказы за донаты отключены"
+    );
+    anyhow::ensure!(
+        !donation.test || settings["donation_rules"]["donatex_tests"] == true,
+        "Приём тестовых донатов DonateX выключен"
+    );
+    Ok(())
 }
 
 async fn local_request(inner: Shared, text: String, user: String, origin: Origin) -> Result<()> {
     let item = {
         let mut e = inner.lock();
-        if matches!(origin, Origin::Donation(_)) {
+        if let Origin::Donation(donation) = &origin {
+            check_donation(&e.s, donation)?;
             anyhow::ensure!(e.history_available(), "История заказов недоступна");
         } else {
             anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
@@ -398,11 +423,8 @@ async fn local_request(inner: Shared, text: String, user: String, origin: Origin
     let result = result.and_then(|(meta, track)| {
         if matches!(item.origin, Origin::Test) {
             anyhow::ensure!(!e.manual_full(), "Очередь заполнена");
-        } else {
-            anyhow::ensure!(
-                e.s["donation_rules"]["enabled"] == true,
-                "Заказы за донаты отключены"
-            );
+        } else if let Origin::Donation(donation) = &item.origin {
+            check_donation(&e.s, donation)?;
         }
         music::recheck(&text, &meta, &e.s)?;
         Ok((meta, track))
@@ -594,6 +616,39 @@ mod tests {
         assert!(e.repeat(q, text).is_none());
     }
 
+    #[tokio::test]
+    async fn donatex_tests_recheck_stop_words_on_the_resolved_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let check = {
+            let mut e = app.inner.lock();
+            e.s["donation_rules"] = json!({"enabled":true, "donatex_tests":true});
+            e.s["blacklist"] = json!(["Forbidden"]);
+            e.check_for("ytsearch1:Song".into())
+        };
+        let meta = json!({"title":"Forbidden song", "url":"https://www.youtube.com/watch?v=abcdef12345", "duration":60.});
+        assert!(check.result.set(Ok((meta, None))).is_ok());
+        let order = || {
+            donation(
+                app.inner.clone(),
+                "Song".into(),
+                "Alice".into(),
+                "Тест DonateX".into(),
+                true,
+            )
+        };
+        assert!(
+            order()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("чёрном списке")
+        );
+        app.inner.lock().s["donation_rules"]["donatex_tests"] = json!(false);
+        assert!(order().await.unwrap_err().to_string().contains("выключен"));
+        assert!(app.inner.lock().orders.is_empty());
+    }
+
     #[test]
     fn paid_requests_wait_for_current_then_lead_fifo_without_points_or_refunds() {
         let dir = tempfile::tempdir().unwrap();
@@ -609,9 +664,15 @@ mod tests {
         e.current = Some(current);
         for (i, origin) in [
             Origin::Order("one".into()),
-            Origin::Donation("DonateX".into()),
+            Origin::Donation(Donation {
+                label: "DonateX".into(),
+                test: false,
+            }),
             Origin::Order("two".into()),
-            Origin::Donation("Donatty".into()),
+            Origin::Donation(Donation {
+                label: "Donatty".into(),
+                test: false,
+            }),
         ]
         .into_iter()
         .enumerate()

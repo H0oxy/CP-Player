@@ -1149,6 +1149,7 @@ mod tests {
         let router = router(app.clone());
         let post = |data| post_request("/api/donations", data);
         let mut rules = json!(crate::donations::Rules::default());
+        assert_eq!(rules["donatex_tests"], false);
         let sample =
             json!({"id":"example","message":"!трек Song","amount":"100.00","currency":"RUB"});
         let preview =
@@ -1178,6 +1179,7 @@ mod tests {
         };
         assert_eq!(json_response(&router, incoming()).await["ok"], false);
         rules["enabled"] = json!(true);
+        rules["donatex_tests"] = json!(true);
         let save = |rules: &Value| {
             post_request(
                 "/api/settings",
