@@ -15,7 +15,11 @@
   <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.1/Luma_Guide.html">Setup guide (EN / RU)</a>
 </p>
 
-![Island, Windows XP and Poster respond to new requests and track changes on a sunset backdrop](docs/media/luma-widgets.gif)
+<p align="center">
+  <img src="docs/media/luma-island-mini.gif" width="100%" alt="Island expands for two requests in a row, then returns to Mini as Midnight City and Space Song play">
+  <br>
+  <strong>Island in Mini mode</strong> opens for two back-to-back requests, then folds into a single line.
+</p>
 
 ## Your side of the stream
 
@@ -27,20 +31,57 @@ Play music from **YouTube** and **SoundCloud**. Drag songs into order and adjust
 
 ## What your viewers see
 
+Pick from **nine widget designs**. Watch how a request lands and the next track takes over.
+
 <table>
-<tr>
-<td width="31%" valign="middle">
-  <img src="docs/media/luma-dock.gif" width="300" alt="Opening the gallery, previewing Windows XP and choosing Poster">
-</td>
-<td width="69%" valign="middle">
-  <h3>Nine ways to show what’s playing</h3>
-  <p>Click the preview in the dock to switch designs. Each one has its own animations for incoming requests and track changes.</p>
-  <img src="docs/media/luma-styles.png" alt="Panorama, Ticket, Mist, Orbit and Cassette over a mountain sunset">
-  <p>Keep it small, show the cover or play a synced clip. <strong>Auto</strong> looks for motion and folds still artwork back into a compact player.</p>
-  <p>For <strong>Liquid Glass</strong> and a dedicated music source, install the optional Luma Bridge from Settings and restart OBS Studio 33.</p>
-</td>
-</tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Poster</strong><br>
+      <img src="docs/media/luma-poster.gif" width="100%" alt="A request for See You Again slides to the front of a stack of album covers">
+    </td>
+    <td width="50%" align="center">
+      <strong>Orbit</strong><br>
+      <img src="docs/media/luma-orbit.gif" width="100%" alt="A ring pulses around the cover and changes color as 360 gives way to Wait">
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <strong>Cassette</strong><br>
+      <img src="docs/media/luma-cassette.gif" width="100%" alt="The reels spin as a viewer's request for Blinding Lights appears on the cassette label">
+    </td>
+    <td align="center">
+      <strong>Windows XP</strong><br>
+      <img src="docs/media/luma-windows-xp.gif" width="100%" alt="A blue desktop window confirms a request for Instant Crush and brings back the green equalizer">
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <strong>Panorama</strong><br>
+      <img src="docs/media/luma-panorama.gif" width="100%" alt="The waveform follows the music as a new cover sweeps across the player">
+    </td>
+    <td align="center">
+      <strong>Ticket</strong><br>
+      <img src="docs/media/luma-ticket.gif" width="100%" alt="A concert ticket confirms a request for Space Song with an orange check mark">
+    </td>
+  </tr>
 </table>
+
+### Try a different look
+
+<table>
+  <tr>
+    <td width="31%" valign="middle">
+      <img src="docs/media/luma-dock.gif" width="300" alt="Opening the gallery, previewing Windows XP and choosing Poster">
+    </td>
+    <td width="69%" valign="middle">
+      <p>Click the widget preview in the dock to open the gallery. Choose a design, then try <strong>Mini</strong>, <strong>Cover</strong> or a synced <strong>Clip</strong>.</p>
+      <img src="docs/media/luma-mist-auto.gif" width="100%" alt="Mist expands over a mountain sunset to show the new song and folds back into a translucent strip">
+      <p><strong>Mist in Auto mode</strong> opens up for each new track. If the video is a still cover, the widget shrinks back down after a few seconds.</p>
+    </td>
+  </tr>
+</table>
+
+For **Liquid Glass** and a dedicated music source, install the optional Luma Bridge from Settings and restart OBS Studio 33.
 
 <details>
 <summary><strong>Get started on Windows x64</strong></summary>
