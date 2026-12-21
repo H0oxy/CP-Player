@@ -53,6 +53,18 @@ explicit opt-out. A saved playlist remains intact. The portable smoke test
 loads its offline recording as a saved playlist and checks that adding the
 same loopback URL as a new import fails.
 
+## Stop-list titles
+
+Link rules used to display the raw URL, making tracks hard to identify.
+The rule and removal key remain the original URL. The player stores the
+title separately when blocking playback or adding a known track. Older
+entries can use the current song, cache, queue, history or playlists.
+Opening the sheet also resolves unknown public YouTube and SoundCloud
+tracks via oEmbed. A late reply cannot restore a removed rule.
+
+Rust tests check URL aliases, rollback and persistence. Dock tests check
+lazy lookup, word filters, the URL tooltip and removal by the original key.
+
 ## Verification
 
 Rust tests cover legacy settings, disabled search and rejected links before

@@ -1,5 +1,6 @@
 //! Queue ownership, player controls and order accounting.
 //! All state transitions hold the same short lock. No lock spans a network or audio wait.
+mod blacklist;
 mod handoff;
 mod history;
 mod orders;
@@ -1193,17 +1194,22 @@ impl Engine {
                 if cmd == "ban"
                     && let Some(e) = &self.current
                 {
-                    let url = json!(e.url());
+                    let url = e.url().to_owned();
                     let title = string(&e.meta, "title").to_owned();
-                    if let Some(list) = self.s["blacklist"].as_array_mut()
-                        && !list.contains(&url)
-                    {
-                        list.push(url);
-                        if let Err(err) = self.try_save_settings() {
-                            self.s["blacklist"].as_array_mut().unwrap().pop();
-                            return Some(json!({"error": format!("{err:#}")}));
+                    let old = self.s.clone();
+                    if let Some(list) = self.s["blacklist"].as_array_mut() {
+                        let added = !list.iter().any(|entry| entry == &url);
+                        if added {
+                            list.push(json!(url));
                         }
-                        self.lib.rev += 1;
+                        let named = store::set_blacklist_title(&mut self.s, &url, Some(&title));
+                        if added || named {
+                            if let Err(err) = self.try_save_settings() {
+                                self.s = old;
+                                return Some(json!({"error": format!("{err:#}")}));
+                            }
+                            self.lib.rev += 1;
+                        }
                     }
                     self.notice(format!("«{title}» в чёрном списке"));
                 }
@@ -1481,7 +1487,7 @@ impl Engine {
             "pending":self.pending_view(),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
-            "bridge":self.obs.bridge,"glass_active":self.obs.bridge["drawing"]==true,
+            "bridge":self.obs.bridge,"bridge_removing":self.obs.removal.is_some(),"glass_active":self.obs.bridge["drawing"]==true,
             "canvas":self.obs.views,"obs_status":self.obs.status,"obs_canvas":self.s["obs_canvas"],
             "stream_device":!string(&self.s,"device_stream").is_empty(),"widget_theme":self.s["widget_theme"],
             "widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})

@@ -152,30 +152,112 @@ pub async fn find(original: &Value, settings: &Value, order: bool) -> Result<Tra
         .context("SoundCloud не ответил вовремя")?
 }
 
+fn video_page(query: &str) -> Option<String> {
+    let key = store::url_key(query);
+    let id = key.strip_prefix("yt:")?;
+    Some(format!("https://www.youtube.com/watch?v={id}"))
+}
+
+async fn oembed(page: &str, proxy: &str, limit: Duration) -> Result<Value> {
+    let mut client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(limit);
+    if !proxy.is_empty() {
+        client = client.proxy(reqwest::Proxy::all(proxy)?);
+    }
+    let endpoint = if page.starts_with("https://soundcloud.com/") {
+        "https://soundcloud.com/oembed"
+    } else {
+        "https://www.youtube.com/oembed"
+    };
+    Ok(client
+        .build()?
+        .get(endpoint)
+        .query(&[("url", page), ("format", "json")])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+// Only send the public identifier to its provider. In particular, SoundCloud
+// private share links have a third path component or a secret_token parameter.
+fn public_page(page: &str) -> Option<String> {
+    if page.len() > 4096 || page.contains(['\\', '\r', '\n', '\t']) {
+        return None;
+    }
+    let url = url::Url::parse(page)
+        .or_else(|_| url::Url::parse(&format!("https://{page}")))
+        .ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url
+            .query_pairs()
+            .any(|(key, _)| key.eq_ignore_ascii_case("secret_token"))
+    {
+        return None;
+    }
+    match url.host_str()? {
+        "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com" => {
+            let path = url.path().strip_prefix('/')?.trim_end_matches('/');
+            let (artist, slug) = path.split_once('/')?;
+            if [artist, slug].iter().any(|s| {
+                s.is_empty()
+                    || !s
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            }) || matches!(
+                artist,
+                "discover" | "search" | "stations" | "you" | "charts"
+            ) || matches!(
+                slug,
+                "sets"
+                    | "tracks"
+                    | "albums"
+                    | "reposts"
+                    | "likes"
+                    | "popular-tracks"
+                    | "followers"
+                    | "following"
+            ) {
+                return None;
+            }
+            Some(format!("https://soundcloud.com/{path}"))
+        }
+        _ => video_page(url.as_str()),
+    }
+}
+
+fn title(info: &Value, soundcloud: bool) -> Option<String> {
+    let mut title = string(info, "title").trim();
+    if soundcloud {
+        let author = string(info, "author_name").trim();
+        if !author.is_empty()
+            && let Some(song) = title.strip_suffix(&format!(" by {author}"))
+        {
+            title = song.trim();
+        }
+    }
+    (!title.is_empty()).then(|| title.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+pub async fn blocked_title(page: &str, proxy: &str) -> Option<String> {
+    let page = public_page(page)?;
+    let info = oembed(&page, proxy, Duration::from_secs(3)).await.ok()?;
+    title(&info, page.starts_with("https://soundcloud.com/"))
+}
+
 // A blocked direct order may have only a video ID. Ask YouTube for the
 // public title before searching. Never use an opaque ID as a song name.
 pub async fn order_meta(query: &str, proxy: &str) -> Result<Value> {
     if let Some(name) = query.strip_prefix("ytsearch1:") {
         return Ok(json!({"title":name}));
     }
-    let key = store::url_key(query);
-    let id = key
-        .strip_prefix("yt:")
-        .context("неизвестно название видео")?;
-    let mut client = reqwest::Client::builder().timeout(Duration::from_secs(4));
-    if !proxy.is_empty() {
-        client = client.proxy(reqwest::Proxy::all(proxy)?);
-    }
-    let page = format!("https://www.youtube.com/watch?v={id}");
-    let info: Value = client
-        .build()?
-        .get("https://www.youtube.com/oembed")
-        .query(&[("url", page.as_str()), ("format", "json")])
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let page = video_page(query).context("неизвестно название видео")?;
+    let info = oembed(&page, proxy, Duration::from_secs(4)).await?;
     ensure!(
         !string(&info, "title").is_empty(),
         "неизвестно название видео"
@@ -186,6 +268,52 @@ pub async fn order_meta(query: &str, proxy: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_titles_use_only_a_canonical_track_page() {
+        let youtube = "https://www.youtube.com/watch?v=jirQpN2wr9A";
+        for page in [
+            "youtu.be/jirQpN2wr9A?si=sharing",
+            "https://music.youtube.com/watch?list=RD&v=jirQpN2wr9A#t=23",
+            "https://www.youtube.com/shorts/jirQpN2wr9A",
+        ] {
+            assert_eq!(public_page(page).as_deref(), Some(youtube));
+        }
+        assert_eq!(
+            public_page("http://m.soundcloud.com/forss/flickermood/?utm_source=abc#t=1").as_deref(),
+            Some("https://soundcloud.com/forss/flickermood")
+        );
+        for page in [
+            "not a link",
+            "yt:jirQpN2wr9A",
+            "ytsearch1:track",
+            "https://youtube.com/watch?v=short",
+            "https://youtube.com.evil.example/watch?v=jirQpN2wr9A",
+            "https://user:password@youtu.be/jirQpN2wr9A",
+            "file://soundcloud.com/user/song",
+            "http://127.0.0.1/user/song",
+            "https://soundcloud.com:8080/user/song",
+            "https://on.soundcloud.com/private",
+            "https://soundcloud.com/user/sets",
+            "https://soundcloud.com/user/title/s-abcdef",
+            "https://soundcloud.com/user/title%2Fs-abcdef",
+            "https://soundcloud.com/user/title?secret_token=redacted",
+        ] {
+            assert_eq!(public_page(page), None, "{page}");
+        }
+    }
+
+    #[test]
+    fn public_titles_remove_only_the_soundcloud_author_suffix() {
+        let info = json!({"title":"  Written by Us by Forss ", "author_name":"Forss"});
+        assert_eq!(title(&info, true).as_deref(), Some("Written by Us"));
+        assert_eq!(
+            title(&info, false).as_deref(),
+            Some("Written by Us by Forss")
+        );
+        assert_eq!(title(&json!({"title":"  "}), true), None);
+        assert_eq!(title(&json!({"error":"private"}), false), None);
+    }
 
     fn result() -> Value {
         json!({"title":"Folded","track":"Folded","artist":"Kehlani","duration":238.2,

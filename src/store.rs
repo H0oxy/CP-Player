@@ -121,10 +121,10 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
         "music_max_minutes": 10, "music_proxy": "",
         "music_sites": MUSIC_SITES, "donation_rules": crate::donations::Rules::default(),
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
-        "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": false,
+        "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": true,
         "obs_bridge": false, "obs_canvas": false, "obs_port": 4455,
         "cover_transition": true, "music_glow": false, "prefetch_count": 5,
-        "blacklist": [], "rewards": []
+        "blacklist": [], "blacklist_titles": {}, "rewards": []
     });
     // Only a genuinely new installation can start with empty settings.
     // Otherwise shutdown or a delayed slider write would replace the original.
@@ -153,6 +153,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
                     }
                     "widget_theme" => widget_theme(&value),
                     "donation_rules" => crate::donations::Rules::parse(&value).is_ok(),
+                    "blacklist_titles" => value.is_object(),
                     "music_sites" => {
                         let Some(list) = value.as_array() else {
                             continue;
@@ -365,6 +366,41 @@ impl Blacklist {
             .find_map(|rx| rx.find(&text))
             .map(|m| format!("«{}» в чёрном списке", m.as_str()))
     }
+}
+
+// Catalogue placeholders are sometimes the URL itself. Never promote a
+// playback URL (which may contain a signature) to a displayed track title.
+pub fn blacklist_name<'a>(entry: &str, name: &'a str) -> Option<&'a str> {
+    let name = name.trim();
+    (!name.is_empty()
+        && !name.contains("://")
+        && !name.chars().any(char::is_control)
+        && (!name.contains('/') || url_key(name) != url_key(entry.trim())))
+    .then_some(name)
+}
+
+pub fn set_blacklist_title(s: &mut Value, entry: &str, title: Option<&str>) -> bool {
+    let Some(title) = title else {
+        return s["blacklist_titles"]
+            .as_object_mut()
+            .is_some_and(|titles| titles.remove(entry).is_some());
+    };
+    let Some(name) = blacklist_name(entry, title) else {
+        return false;
+    };
+    if !entry.contains('/')
+        || !s["blacklist"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|item| item == entry))
+        || s["blacklist_titles"][entry] == name
+    {
+        return false;
+    }
+    if !s["blacklist_titles"].is_object() {
+        s["blacklist_titles"] = json!({});
+    }
+    s["blacklist_titles"][entry] = json!(name);
+    true
 }
 
 pub fn banned(s: &Value, t: &Value) -> Option<String> {
@@ -919,6 +955,17 @@ mod tests {
         assert_eq!(saved(), 2);
         lib.flush_on_exit();
         assert_eq!(saved(), 3);
+    }
+
+    #[test]
+    fn immediate_requests_default_to_on_but_preserve_a_saved_opt_out() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        assert_eq!(settings(dir.path())["orders_first"], true);
+        write_json(&path, &json!({"volume_self":0.2})).unwrap();
+        assert_eq!(settings(dir.path())["orders_first"], true);
+        write_json(&path, &json!({"orders_first":false})).unwrap();
+        assert_eq!(settings(dir.path())["orders_first"], false);
     }
 
     #[test]

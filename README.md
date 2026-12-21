@@ -60,7 +60,7 @@ Open **Настройки → Заказы зрителей → Заказы з�
 
 1. Register a **Public** application in the [Twitch developer console](https://dev.twitch.tv/console/apps) with `http://localhost` as its redirect URL.
 2. Enter the Client ID under **Настройки → Заказы зрителей → Награды Twitch** and sign in with the channel owner's account. Create a Channel Points reward in the player. CP Player manages the rewards it creates.
-3. Choose YouTube and SoundCloud under **Источники музыки**. Set duration, views, likes and the stop list under **Заказы зрителей**. Enable **Заказ играет сразу** to interrupt the playlist for requests and resume it afterwards. New requests wait for earlier requests.
+3. Choose YouTube and SoundCloud under **Источники музыки**. Set duration, views, likes and the stop list under **Заказы зрителей**. **Заказ играет сразу** is on by default. Turn it off to let the current playlist track finish before a request starts. New requests wait for earlier requests.
 
 If the channel has no points, use **Тестовый заказ**. It plays a real track and shows an OBS notification without spending points or sending chat messages. For live rewards, the player requests refunds for rejected or removed orders and for manual skips before 30 seconds of rendered audio.
 
@@ -111,7 +111,7 @@ If the channel has no points, use **Тестовый заказ**. It plays a re
 
 Для заказов за баллы зарегистрируйте публичное приложение в [консоли Twitch](https://dev.twitch.tv/console/apps) с адресом перенаправления `http://localhost`. Вставьте Client ID в «Настройки → Заказы зрителей → Награды Twitch», войдите от имени владельца канала и создайте награду. Если баллы недоступны, попробуйте «Тестовый заказ». Трек и уведомление попадут в эфир, баллы не спишутся.
 
-Включите «Заказ играет сразу», чтобы прерывать плейлист. Следующий заказ дождётся предыдущего. За отклонённый или удалённый заказ плеер запросит возврат баллов. При ручном пропуске возврат действует, пока прозвучало меньше 30 секунд.
+«Заказ играет сразу» включён по умолчанию. Выключите его, если хотите дослушивать текущую песню из плейлиста. Следующий заказ дождётся предыдущего. За отклонённый или удалённый заказ плеер запросит возврат баллов. При ручном пропуске возврат действует, пока прозвучало меньше 30 секунд.
 
 </details>
 

@@ -18,6 +18,7 @@ fn poster_preserves_slots_priority_and_privacy_without_advancing() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = App::new(dir.path());
     let mut e = app.inner.lock();
+    e.s["orders_first"] = json!(false);
     let pid = e.lib.active.clone();
     let mut song = track(2);
     song["thumbnail"] = json!("https://example.com/song.jpg");

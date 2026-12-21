@@ -1962,3 +1962,65 @@ test("island retains the cover through loading and only animates a new song once
   await tick();
   assert.ok(!island.classList.contains("turn"));
 });
+
+test("stop list shows track titles, looks up missing names only on open and keeps the deletion key",async()=>{
+  const entry="https://youtu.be/jirQpN2wr9A?si=123", known="https://soundcloud.com/artist/track";
+  const data={"/api/state":{instance:5,rev:1,queue:[],notices:[]},
+    "/api/library":{instance:5,rev:1,lists:[],blacklist:["слово*",known,entry],blacklist_titles:{[known]:"Known"}},
+    "/api/cmd":{ok:true,title:"<Зомби апокалипсис>"}};
+  const {get,posts,run}=await page("panel",data);
+  const rows=get("bl-list"), label=i=>rows.children[i].children[1].firstChild;
+  assert.equal(posts.length,0);
+  assert.equal(label(0).textContent,"Видео YouTube · jirQpN2wr9A");
+  run('openSheet("ban")');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(posts,[{cmd:"bl_title",entry,instance:5}]);
+  assert.equal(label(0).textContent,"<Зомби апокалипсис>");
+  assert.equal(label(0).title,entry);
+  assert.equal(label(1).textContent,"Known");
+  assert.equal(label(2).textContent,"слово*");
+  run("renderBlacklist()");
+  assert.equal(posts.length,1);
+  await rows.firstChild.lastChild.firstChild.onclick();
+  assert.equal(posts.at(-1).cmd,"bl_remove");
+  assert.equal(posts.at(-1).entry,entry);
+});
+
+test("Bridge removal needs confirmation, can be cancelled while OBS runs and respects saved order preferences",async()=>{
+  const state={instance:7,widget:"mini",widget_theme:"glass",queue:[],notices:[],bridge:{installed:true,online:true,api:true}};
+  const prefs={ok:true,instance:7,devices:[],music_sites:[],widget_theme:"glass",bridge_present:true};
+  const {get,posts,run}=await page("panel",{"/api/state":state,"/api/settings":prefs,"/api/cmd":{ok:true,pending:true}});
+  await run("loadSettings()");
+  assert.equal(get("s-first").checked,true);
+  prefs.orders_first=false;
+  await run("loadSettings()");
+  assert.equal(get("s-first").checked,false);
+  const remove=get("bridge-remove");
+  assert.equal(remove.classList.contains("hidden"),false);
+  remove.onclick();
+  assert.equal(posts.length,0);
+  const accept=get("menu-items").children[2];
+  assert.equal(accept.textContent,"Удалить плагин");
+  await accept.onclick();
+  state.bridge_removing=true;
+  assert.deepEqual(posts.at(-1),{cmd:"bridge_remove",instance:7,confirmed:true});
+  run("updateBridge(S)");
+  assert.equal(get("bridge-remove-text").textContent,"Отменить удаление Bridge");
+  assert.equal(get("bridge-wait").classList.contains("hidden"),false);
+  assert.equal(get("bridge-install").disabled,true);
+  await remove.onclick();
+  assert.deepEqual(posts.at(-1),{cmd:"bridge_remove_cancel",instance:7,confirmed:true});
+});
+
+test("a late stop-list lookup cannot restore a removed rule or change a new row",async()=>{
+  const entry="https://youtu.be/jirQpN2wr9A";
+  const {get,run}=await page("panel",{
+    "/api/state":{instance:5,rev:1,queue:[],notices:[]},
+    "/api/library":{instance:5,rev:1,lists:[],blacklist:[entry]},
+    "/api/cmd":{ok:true,title:"Removed track"}
+  });
+  run('openSheet("ban"); lib={blacklist:["слово"]}; renderBlacklist()');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(get("bl-list").firstChild.children[1].firstChild.textContent,"слово");
+  assert.equal(run("lib.blacklist_titles"),undefined);
+});

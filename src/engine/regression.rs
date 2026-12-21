@@ -28,6 +28,7 @@ fn rapid_next_can_reach_the_playlist_past_a_stalled_queue_without_losing_it() {
     let dir = tempfile::tempdir().unwrap();
     let (app, mut replies) = App::new(dir.path());
     let mut e = app.inner.lock();
+    e.s["orders_first"] = json!(false);
     let pid = e.lib.active.clone();
     e.lib.add(&pid, (1..=4).map(track).collect());
     e.take_next();

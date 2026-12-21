@@ -20,6 +20,7 @@ pub struct Canvas {
     pub status: &'static str,
     pub views: Value,
     pub bridge: Value,
+    pub removal: Option<crate::bridge::Removal>,
 }
 
 pub fn credential(e: &Engine) -> PathBuf {
@@ -40,8 +41,17 @@ fn publish(shared: &Shared, status: &'static str, views: Value) {
 pub async fn run(shared: Shared) {
     let signal = shared.lock().obs.changed.clone();
     loop {
-        if shared.lock().s["obs_bridge"] == true {
-            crate::bridge::sync(&mut shared.lock());
+        let using_bridge = {
+            let mut e = shared.lock();
+            if e.obs.removal.is_some() {
+                crate::bridge::poll_removal(&mut e);
+            }
+            if e.s["obs_bridge"] == true {
+                crate::bridge::sync(&mut e);
+            }
+            e.s["obs_bridge"] == true || e.obs.removal.is_some()
+        };
+        if using_bridge {
             tokio::select! {
                 _=signal.notified()=>{},
                 _=sleep(Duration::from_millis(75))=>{}

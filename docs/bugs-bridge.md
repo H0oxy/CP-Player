@@ -96,3 +96,17 @@ stream failure path if the output is unavailable. Tests check channel
 packing, cursor wrap and mixer acknowledgements. A local recording with
 monitor volume at zero contained stereo music at the OBS project rate
 of 48 kHz through a transition from a playlist to a test request.
+
+## Removing Bridge from the dock
+
+An installed Bridge previously had no removal action. OBS can keep the DLL
+loaded while its dock is open. The player now waits for the plug-in heartbeat
+to stop and retries brief file locks. Cancelling or exiting the player before
+OBS closes discards the pending request.
+
+The player only removes a recognized Bridge DLL at the installation path.
+It checks the file again after waiting and leaves other files, scenes,
+sources and WebSocket preferences intact. Glass falls back to Island and
+the Bridge stream output falls back to a single output. Tests use isolated
+plug-in directories to check cancellation, earlier builds, replacement
+files and restoring the DLL after a settings write failure.

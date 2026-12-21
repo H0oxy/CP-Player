@@ -536,6 +536,12 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 .pref-box details>summary{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:24px;color:var(--lilac);font-weight:500}
 .pref-box summary svg{width:16px;height:16px;transition:rotate .2s}
 .pref-box details[open] summary svg{rotate:90deg}
+#bridge-remove{color:var(--danger);min-height:48px}
+#bridge-remove svg:first-child{color:inherit;width:18px;height:18px}
+#bridge-remove:hover{filter:brightness(1.18)}
+#bridge-remove.pending{color:var(--lilac)}
+#bridge-wait{margin:0;padding:0 0 14px;border:0}
+.bridge-warning+.pbtn.danger{background:var(--danger-bg);color:var(--danger)}
 #obs-setup summary{font-size:13px}
 #obs-setup ol{padding-left:19px;margin:9px 0}
 #obs-setup li+li{margin-top:5px}
@@ -980,7 +986,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
               </details>
             </div>
           <details class="obs-urls"><summary>Ссылки для OBS<svg><use href="#i-right"/></svg></summary>
-          <div>Панель управления          <div>Панель управления
+          <div>Панель управления
             <div class="hint">Добавьте как пользовательскую док-панель браузера.</div>
             <div class="url"><span class="mono" id="u-panel"></span><button class="mini" data-copy="u-panel" title="Скопировать адрес панели" aria-label="Скопировать адрес панели"><svg class="i"><use href="#i-copy"/></svg></button></div></div>
           <div>Виджет для зрителей
@@ -991,6 +997,10 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
             <div class="url"><span class="mono" id="u-widget-hd"></span><button class="mini" data-copy="u-widget-hd" title="Скопировать адрес виджета 2×" aria-label="Скопировать адрес виджета 2×"><svg class="i"><use href="#i-copy"/></svg></button></div>
           </div>
           </details>
+          <button type="button" class="pref-open hidden" id="bridge-remove" aria-haspopup="dialog">
+            <svg aria-hidden="true"><use href="#i-trash"/></svg><span id="bridge-remove-text">Удалить CP Player Bridge</span>
+          </button>
+          <p class="pref-hint hidden" id="bridge-wait" role="status">Полностью закройте OBS и оставьте плеер открытым. Если выйти из плеера раньше, удаление отменится.</p>
           </div>
         </div>
       </section>
@@ -1185,6 +1195,7 @@ function openSheet(name) {
     $("tw-account").open = !S?.twitch?.login || !!edits.get("client_id")?.error;
     loadTwitch();
   } else if (S && (!lib || S.rev !== libRev)) loadLibrary();
+  else if (lib) renderBlacklist();
 }
 let tab = "now", detail = false;
 function setDetail(open) {
@@ -1525,6 +1536,14 @@ function applyState(s) {
   if (!s.now?.playing || s.paused || S?.instance !== s.instance ||
       S?.now?.eid !== s.now.eid || S?.now?.session !== s.now.session) clearMeter();
   else if (!s.music_glow && S.music_glow) previewLights();
+  if ((S?.bridge_removing || S?.bridge?.installed) && !s.bridge_removing && !s.bridge?.installed) {
+    bridgePresent=false;
+    const field=$("s-dev-stream");
+    if (!s.stream_device && !edits.has("device_stream") && field.dataset.output===bridgeOutput) {
+      field.value=field.dataset.output="";
+      field.title="Один выход";
+    }
+  }
   S = s;
   if (tab==="set") updateBridge(s);
   // A scene change can bring the source back while the confirmation is still open.
@@ -2432,15 +2451,44 @@ async function loadHistory() {
 }
 
 /* --- чёрный список --- */
+function blockedFallback(entry) {
+  const video = entry.match(/(?:youtu\.be\/|[?&]v=|\/(?:shorts|embed|live)\/)([\w-]{11})(?:[?&#/]|$)/i);
+  if (video) return "Видео YouTube · " + video[1];
+  const track = entry.match(/soundcloud\.com\/([^?#]+)/i);
+  if (track) return "SoundCloud · " + track[1].replace(/\/+/g," / ");
+  return "Трек без названия";
+}
+const titleRequests = new Map();
+async function loadBlockedNames(source, missing) {
+  const instance = S?.instance;
+  while (missing.length && sheet.open && sheet.dataset.view === "ban" && lib === source && instance === S?.instance) {
+    const [entry, label] = missing.shift();
+    const key = instance + ":" + entry;
+    if (!titleRequests.has(key)) {
+      titleRequests.set(key, post("/api/cmd", {cmd:"bl_title", entry, instance}).finally(() => titleRequests.delete(key)));
+    }
+    const result = await titleRequests.get(key);
+    if (result.ok && result.title && lib === source && instance === S?.instance) {
+      (source.blacklist_titles ??= {})[entry] = result.title;
+      label.textContent = result.title;
+    }
+  }
+}
 function renderBlacklist() {
-  const bl = lib.blacklist;
+  const bl = lib.blacklist, missing = [];
   $("bl-count").textContent = bl.length;
   text("s-banned",bl.length ? String(bl.length) : "Пусто");
-  $("bl-list").replaceChildren(...bl.slice().reverse().map(x => h("li", {class: "item"},
-    h("span", {class: "k"}, icon(x.includes("/") ? "link" : "text")),
-    h("div", {class: "it"}, h("div", {class: "t", text: x, title: x})),
-    h("div", {class: "acts"}, h("button", {class: "mini del", title: "Убрать", onclick: () => cmd("bl_remove", {entry: x})}, icon("x"))))));
-  if (!bl.length) $("bl-list").replaceChildren(h("li", {class: "empty", text: "В стоп-листе пока нет ограничений."}));
+  $("bl-list").replaceChildren(...bl.slice().reverse().map(x => {
+    const link = x.includes("/"), name = link && lib.blacklist_titles?.[x];
+    const label = h("div", {class:"t", text:link ? name || blockedFallback(x) : x, title:x});
+    if (link && !name) missing.push([x, label]);
+    return h("li", {class:"item"},
+      h("span", {class:"k"}, icon(link ? "link" : "text")),
+      h("div", {class:"it"}, label),
+      h("div", {class:"acts"}, h("button", {class:"mini del", title:"Убрать", onclick:() => cmd("bl_remove", {entry:x})}, icon("x"))));
+  }));
+  if (!bl.length) $("bl-list").replaceChildren(h("li", {class:"empty", text:"В стоп-листе пока нет ограничений."}));
+  for (let i=0; i<3 && missing.length; i++) loadBlockedNames(lib, missing);
 }
 function addBan() {
   const v = $("bl-entry").value.trim();
@@ -2587,6 +2635,7 @@ $("tw-save").onclick = async () => {
 /* --- настройки --- */
 let settingsRequest = 0, settingsInstance = null;
 const bridgeOutput = "CP Player Bridge";
+let bridgePresent=false;
 $("s-retry").onclick = loadSettings;
 async function loadSettings() {
   if (settingsInstance != null && [...edits.values()].some(e => e.status === "s-status")) return;
@@ -2612,6 +2661,7 @@ async function loadSettings() {
   };
   fill($("s-dev-self"), "По умолчанию", s.device_self);
   fill($("s-dev-stream"), "Один выход", s.device_stream, true);
+  bridgePresent=!!s.bridge_present;
   updateBridge(S);
   $("s-views").value = s.music_min_views; $("s-likes").value = s.music_min_likes; $("s-max").value = s.music_max_minutes;
   $("s-youtube").checked = s.music_sites.includes("youtube.com") || s.music_sites.includes("youtu.be");
@@ -2620,7 +2670,7 @@ async function loadSettings() {
   $("s-proxy").value = s.music_proxy || "";
   if (s.donation_rules) fillPaid(s.donation_rules);
   $("open-donations").disabled = !s.donation_rules;
-  $("s-first").checked = s.orders_first; $("s-norm").checked = s.normalize;
+  $("s-first").checked = s.orders_first !== false; $("s-norm").checked = s.normalize;
   $("s-prefetch").value = String(s.prefetch_count ?? 5);
   const themeEdit = edits.get("widget_theme");
   const pendingTheme = themeEdit?.field === gallery && themeEdit.error ? null : themeEdit?.body.widget_theme;
@@ -3013,7 +3063,7 @@ for (const [id,key] of Object.entries({
 }
 function bridgeInfo(s=S) {
   const b=s?.bridge || {};
-  if (!b.installed) return "Плагин Bridge подключит виджет к OBS 33 без пароля.";
+  if (!b.installed) return "CP Player Bridge подключит виджет к OBS Studio 33.";
   if (s.obs_status==="busy") return "Bridge подключён к другому экземпляру плеера.";
   if (!b.online) return "Запустите OBS заново. Если Bridge не появился, проверьте его в менеджере плагинов.";
   if (!b.api) return "Проверьте, включён ли встроенный плагин obs-websocket в OBS.";
@@ -3027,6 +3077,14 @@ function bridgeInfo(s=S) {
 
 function updateBridge(s) {
   const b=s?.bridge || {};
+  const pending=!!s?.bridge_removing;
+  const remove=$("bridge-remove");
+  remove.classList.toggle("hidden",!pending && !bridgePresent && !b.installed);
+  remove.classList.toggle("pending",pending);
+  remove.disabled=s?.obs_status==="busy" && !pending;
+  text("bridge-remove-text",pending?"Отменить удаление Bridge":"Удалить CP Player Bridge");
+  $("bridge-wait").classList.toggle("hidden",!pending);
+  $("bridge-install").disabled=$("bridge-audio").disabled=pending;
   text("bridge-state",bridgeInfo(s));
   const missing=b.api && s.obs_status==="missing";
   $("bridge-install").classList.toggle("hidden",!!b.online && !missing);
@@ -3050,6 +3108,7 @@ function updateBridge(s) {
 }
 
 function bridgePrompt(purpose) {
+  if(S?.bridge_removing) return toast("Сначала отмените удаление Bridge в настройках виджета.");
   const b=S?.bridge || {};
   const audio=purpose==="audio";
   const setup=audio && b.online;
@@ -3061,7 +3120,7 @@ function bridgePrompt(purpose) {
     setup?
     "Добавим «CP Player · Музыка» в текущую сцену OBS и выберем отдельный выход плеера со следующего трека. Остальные источники останутся как есть.":
     blocked?bridgeInfo():
-    "Установим локальный плагин CP Player Bridge для OBS Studio 33 (Windows x64). Он подключит плеер к OBS без пароля. Станут доступны эффект стекла и отдельный источник музыки.";
+    "Установим локальный плагин CP Player Bridge для OBS Studio 33 (Windows x64). Он добавит эффект стекла и отдельный источник музыки.";
   const warning=widget?"Если виджет уже есть, сначала проверьте его видимость и вынесите из группы. Настройка доступна вне эфира и записи.":
     setup?"Если OBS уже захватывает звук ваших наушников, музыка может дублироваться. Проверьте микшер перед эфиром.":
     S?.obs_status==="busy"?"Закройте второй плеер. Подключение восстановится автоматически.":
@@ -3111,6 +3170,46 @@ function bridgePrompt(purpose) {
   };
   openMenu(title,[note,alert,accept]);
 }
+$("bridge-remove").onclick=async()=>{
+  const instance=S?.instance;
+  if(instance==null)return;
+  if(S.bridge_removing){
+    const r=await post("/api/cmd",{cmd:"bridge_remove_cancel",instance,confirmed:true});
+    await tick();
+    if(instance===S?.instance)toast(r.ok?"Удаление отменено":r.error);
+    return;
+  }
+  const note=h("p",{class:"bridge-note",text:"Сцены и источники OBS сохранятся. Если выбрано «Жидкое стекло», его заменит «Островок». Звук через Bridge переключится на один выход."});
+  const warning=h("p",{class:"bridge-warning",text:"Если OBS открыта, завершите эфир и запись, затем закройте OBS. Оставьте плеер открытым до завершения удаления."});
+  const accept=h("button",{class:"pbtn danger",text:"Удалить плагин"});
+  accept.onclick=async()=>{
+    if(accept.disabled || instance!==S?.instance || S.bridge_removing)return;
+    accept.disabled=true;
+    const relevant=()=>["device_stream","widget_theme","obs_canvas"].some(k=>edits.has(k));
+    if(relevant())await flushEdits();
+    if(instance!==S?.instance || !menu.open || accept.parentNode!==$("menu-items"))return;
+    if(relevant()){
+      warning.textContent="Проверьте несохранённые изменения звука и виджета.";
+      accept.disabled=false;
+      return;
+    }
+    const result=await post("/api/cmd",{cmd:"bridge_remove",instance,confirmed:true});
+    if(instance!==S?.instance)return;
+    if(result.ok && !result.pending)bridgePresent=false;
+    await tick();
+    if(instance!==S?.instance || !menu.open || accept.parentNode!==$("menu-items"))return;
+    text("menu-title",!result.ok?"Не удалось удалить Bridge":result.pending?"Ожидаю выхода из OBS":"Плагин удалён");
+    note.textContent=!result.ok?result.error:result.pending?
+      "Закройте OBS после эфира и оставьте плеер открытым. В настройках можно отменить удаление.":
+      "Сцены и браузерный виджет сохранены. Если источник «CP Player · Музыка» больше не нужен, его можно убрать из сцены в OBS.";
+    warning.classList.add("hidden");
+    accept.classList.remove("danger");
+    accept.disabled=false;
+    accept.textContent="Понятно";
+    accept.onclick=()=>menu.close();
+  };
+  openMenu("Удалить CP Player Bridge?",[note,warning,accept]);
+};
 $("bridge-install").onclick=()=>bridgePrompt("canvas");
 $("bridge-audio").onclick=()=>bridgePrompt("audio");
 

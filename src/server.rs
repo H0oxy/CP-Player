@@ -95,6 +95,7 @@ struct Server {
     app: App,
     save_scheduled: Arc<AtomicBool>,
     searches: Arc<Mutex<VecDeque<Search>>>,
+    bridge_setup: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Server {
@@ -103,6 +104,7 @@ impl Server {
             app,
             save_scheduled: Arc::default(),
             searches: Arc::default(),
+            bridge_setup: Arc::default(),
         }
     }
 
@@ -455,18 +457,19 @@ async fn library(State(server): State<Server>) -> Json<Value> {
     Json(json!({
         "rev":e.lib.rev, "active":e.lib.active, "lists":e.lib.lists,
         "instance":e.instance,
-        "blacklist":e.s["blacklist"]
+        "blacklist":e.s["blacklist"], "blacklist_titles":e.blacklist_titles()
     }))
 }
 
 async fn get_settings(State(server): State<Server>) -> Json<Value> {
-    let devices = tokio::task::spawn_blocking(audio::devices)
-        .await
-        .unwrap_or_default();
+    let (devices, bridge_file) =
+        tokio::task::spawn_blocking(|| (audio::devices(), crate::bridge::installed()))
+            .await
+            .unwrap_or_default();
     let e = server.app.inner.lock();
     let base = format!("http://127.0.0.1:{}", e.s["port"]);
     let mut out = json!({
-        "instance":e.instance, "devices":devices,"panel_url":format!("{base}/panel"),"widget_url":format!("{base}/widget")
+        "instance":e.instance, "devices":devices,"bridge_present":bridge_file || e.s["obs_bridge"] == true,"panel_url":format!("{base}/panel"),"widget_url":format!("{base}/widget")
     });
     for k in [
         "client_id",
@@ -709,15 +712,93 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
     Ok(result)
 }
 
+// Only resolve entries that are still blocked. A slow metadata request must
+// never hold the playback lock or put a deleted entry back into the list.
+async fn blocked_title(app: &App, d: &Value) -> Reply {
+    static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+    let entry = text(&d["entry"]);
+    let _slot = LOOKUPS.acquire().await.unwrap();
+    let proxy = {
+        let e = app.inner.lock();
+        if d["instance"] != e.instance {
+            return Ok(error(RESTARTED));
+        }
+        if !entry.contains('/')
+            || !e.s["blacklist"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|v| v == entry))
+        {
+            return Ok(response(json!({})));
+        }
+        if let Some(name) = store::blacklist_name(entry, text(&e.s["blacklist_titles"][entry])) {
+            return Ok(response(json!({"title":name})));
+        }
+        text(&e.s["music_proxy"]).to_owned()
+    };
+    let Some(name) = music::fallback::blocked_title(entry, &proxy).await else {
+        return Ok(response(json!({})));
+    };
+    let mut e = app.inner.lock();
+    let previous = e.s["blacklist_titles"].clone();
+    if store::blacklist_name(entry, text(&previous[entry])).is_none()
+        && store::set_blacklist_title(&mut e.s, entry, Some(&name))
+        && e.try_save_settings().is_err()
+    {
+        e.s["blacklist_titles"] = previous;
+        return Ok(response(json!({"title":name})));
+    }
+    Ok(response(json!({"title":e.s["blacklist_titles"][entry]})))
+}
+
 async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     let cmd = d["cmd"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
     let app = &server.app;
-    if matches!(cmd, "bridge_install" | "bridge_audio" | "bridge_widget") {
+    if cmd == "bl_title" {
+        return blocked_title(app, &d).await;
+    }
+    if matches!(
+        cmd,
+        "bridge_install"
+            | "bridge_audio"
+            | "bridge_widget"
+            | "bridge_remove"
+            | "bridge_remove_cancel"
+    ) {
         if d["instance"] != app.inner.lock().instance {
             return Ok(error(RESTARTED));
         }
         if d["confirmed"] != true {
             return Err(StatusCode::BAD_REQUEST);
+        }
+        let Ok(_guard) = server.bridge_setup.try_lock() else {
+            return Ok(error("Уже идёт настройка OBS"));
+        };
+        {
+            let mut e = app.inner.lock();
+            if cmd == "bridge_remove_cancel" {
+                if e.obs.removal.take().is_none() {
+                    return Ok(error("Удаление уже завершено или отменено"));
+                }
+                e.obs.changed.notify_one();
+                e.events.state_changed();
+                return Ok(response(json!({})));
+            }
+            if e.obs.removal.is_some() {
+                return Ok(error(
+                    "Ожидается удаление Bridge. Сначала отмените его в настройках.",
+                ));
+            }
+        }
+        if cmd == "bridge_remove" {
+            let removal = match tokio::task::spawn_blocking(crate::bridge::Removal::prepare).await {
+                Ok(Ok(removal)) => removal,
+                Ok(Err(err)) => return Ok(error(format!("{err:#}"))),
+                Err(_) => return Ok(error("Не удалось проверить CP Player Bridge")),
+            };
+            return Ok(match removal.request(&mut app.inner.lock()) {
+                Ok(pending) => response(json!({"pending":pending})),
+                Err(err) => error(format!("{err:#}")),
+            });
         }
         if cmd == "bridge_install" {
             match tokio::task::spawn_blocking(crate::bridge::install).await {
@@ -857,15 +938,28 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
             if !e.s["blacklist"].is_array() {
                 return Err(StatusCode::BAD_REQUEST);
             }
+            let adding = cmd == "bl_add";
+            let entry = if adding {
+                clean(&d["entry"])
+            } else {
+                text(&d["entry"]).to_owned()
+            };
+            let name = if adding {
+                e.blacklist_title(&entry)
+            } else {
+                None
+            };
             let reply = update_settings(&mut e, |s| {
                 let list = s["blacklist"].as_array_mut().unwrap();
-                if cmd == "bl_add" {
-                    let entry = clean(&d["entry"]);
+                if adding {
                     if !entry.is_empty() && !list.iter().any(|v| v == &entry) {
                         list.push(json!(entry));
                     }
                 } else {
-                    list.retain(|v| v != &d["entry"]);
+                    list.retain(|v| v != &entry);
+                }
+                if !adding || name.is_some() {
+                    store::set_blacklist_title(s, &entry, name.as_deref());
                 }
             });
             if reply.0["ok"] == true {
@@ -1603,7 +1697,7 @@ mod tests {
         for req in [
             post_request(
                 "/api/settings",
-                json!({"instance":stale,"orders_first":true}),
+                json!({"instance":stale,"orders_first":false}),
             ),
             post_request(
                 "/api/cmd",
@@ -1623,7 +1717,7 @@ mod tests {
         ] {
             assert_eq!(json_response(&router, req).await["error"], RESTARTED);
         }
-        assert_eq!(app.inner.lock().s["orders_first"], false);
+        assert_eq!(app.inner.lock().s["orders_first"], true);
         assert_eq!(json_response(&router, like(current)).await["added"], "Test");
         assert_eq!(json_response(&router, like(current)).await["ok"], false);
         assert_eq!(app.inner.lock().lib.get(&pid).unwrap().tracks.len(), 1);
@@ -1926,7 +2020,7 @@ mod tests {
         std::fs::rename(&path, dir.path().join("original.json")).unwrap();
         std::fs::create_dir(path).unwrap();
         for req in [
-            post_request("/api/settings", json!({"orders_first":true})),
+            post_request("/api/settings", json!({"orders_first":false})),
             post_request("/api/cmd", json!({"cmd":"widget","mode":"off"})),
             post_request("/api/cmd", json!({"cmd":"bl_add","entry":"запрет"})),
         ] {
@@ -1943,7 +2037,13 @@ mod tests {
         let (app, _) = App::new(dir.path());
         let router = router(app.clone());
         let instance = app.inner.lock().instance;
-        for cmd in ["bridge_install", "bridge_audio", "bridge_widget"] {
+        for cmd in [
+            "bridge_install",
+            "bridge_audio",
+            "bridge_widget",
+            "bridge_remove",
+            "bridge_remove_cancel",
+        ] {
             let req = post_request("/api/cmd", json!({"cmd":cmd,"instance":instance}));
             assert_eq!(
                 router.clone().oneshot(req).await.unwrap().status(),
@@ -2063,19 +2163,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blocked_tracks_keep_their_title_and_delete_by_original_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let instance = app.inner.lock().instance;
+        let entry = "https://youtu.be/jirQpN2wr9A?si=123";
+        let title = "Зомби апокалипсис";
+        {
+            let mut e = app.inner.lock();
+            let pid = e.lib.active.clone();
+            e.lib.add(
+                &pid,
+                vec![json!({"url":"https://www.youtube.com/watch?v=jirQpN2wr9A","title":title})],
+            );
+        }
+        let router = router(app);
+        let post = |cmd| {
+            post_request(
+                "/api/cmd",
+                json!({"cmd":cmd,"entry":entry,"instance":instance}),
+            )
+        };
+        assert_eq!(json_response(&router, post("bl_add")).await["ok"], true);
+        let list = json_response(&router, get_request("/api/library")).await;
+        assert_eq!(list["blacklist"], json!([entry]));
+        assert_eq!(list["blacklist_titles"][entry], title);
+        assert_eq!(
+            crate::store::settings(dir.path())["blacklist_titles"][entry],
+            title
+        );
+        assert_eq!(
+            json_response(&router, post("bl_title")).await["title"],
+            title
+        );
+        let stale = post_request(
+            "/api/cmd",
+            json!({"cmd":"bl_title","entry":entry,"instance":null}),
+        );
+        assert_eq!(json_response(&router, stale).await["ok"], false);
+        assert_eq!(json_response(&router, post("bl_remove")).await["ok"], true);
+        assert!(json_response(&router, post("bl_title")).await["title"].is_null());
+        let s = crate::store::settings(dir.path());
+        assert_eq!(s["blacklist"], json!([]));
+        assert!(s["blacklist_titles"][entry].is_null());
+    }
+
+    #[tokio::test]
     async fn settings_validation_and_library_commands_are_persistent() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = App::new(dir.path());
         let router = router(app);
         let invalid = post_request(
             "/api/settings",
-            json!({"music_proxy":"socks://test","orders_first":true}),
+            json!({"music_proxy":"socks://test","orders_first":false}),
         );
         assert_eq!(json_response(&router, invalid).await["ok"], false);
-        assert_eq!(store::settings(dir.path())["orders_first"], false);
+        assert_eq!(store::settings(dir.path())["orders_first"], true);
         let valid = post_request(
             "/api/settings",
-            json!({"music_sites":[" Example.COM ","", "SoundCloud.COM"],"music_max_minutes":777,"orders_first":true}),
+            json!({"music_sites":[" Example.COM ","", "SoundCloud.COM"],"music_max_minutes":777,"orders_first":false}),
         );
         assert_eq!(json_response(&router, valid).await["ok"], true);
         for cmd in [
@@ -2088,7 +2234,7 @@ mod tests {
             );
         }
         let s = store::settings(dir.path());
-        assert_eq!(s["orders_first"], true);
+        assert_eq!(s["orders_first"], false);
         assert_eq!(s["music_sites"], json!(["soundcloud.com"]));
         assert_eq!(s["music_max_minutes"], 600);
         let l = json_response(&router, get_request("/api/library")).await;

@@ -2,9 +2,11 @@
 //! its configuration. Manual WebSocket settings remain available without it.
 #[path = "../bridge/link.rs"]
 mod link;
+mod removal;
 use crate::engine::Engine;
 use anyhow::{Context, Result, bail, ensure};
 pub use link::AUDIO;
+pub use removal::{Removal, installed, poll_removal};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -78,7 +80,6 @@ pub fn install() -> Result<()> {
 }
 
 fn deploy(dir: &Path) -> Result<()> {
-    use std::io::Write;
     std::fs::create_dir_all(dir)?;
     let dest = dir.join("cp-player-bridge.dll");
     let existing = dest.try_exists()?;
@@ -87,26 +88,28 @@ fn deploy(dir: &Path) -> Result<()> {
         if old == DLL {
             return Ok(());
         }
-        ensure!(
-            old.windows(b"CP Player Bridge".len())
-                .any(|x| x == b"CP Player Bridge"),
-            "Файл другого плагина уже существует"
-        );
+        ensure!(removal::ours(&old), "Файл другого плагина уже существует");
     }
-    let mut tmp = tempfile::Builder::new()
-        .prefix("cp-stage-")
-        .tempfile_in(dir)?;
-    tmp.write_all(DLL)?;
-    tmp.as_file().sync_all()?;
-    if existing {
-        tmp.persist(&dest)?;
-    } else {
-        tmp.persist_noclobber(&dest)?;
-    }
+    write_dll(dir, &dest, DLL, existing)?;
     ensure!(
         std::fs::read(dest)? == DLL,
         "Проверка установленного плагина не прошла"
     );
+    Ok(())
+}
+
+fn write_dll(dir: &Path, dest: &Path, bytes: &[u8], existing: bool) -> Result<()> {
+    use std::io::Write;
+    let mut tmp = tempfile::Builder::new()
+        .prefix("cp-stage-")
+        .tempfile_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    if existing {
+        tmp.persist(dest)?;
+    } else {
+        tmp.persist_noclobber(dest)?;
+    }
     Ok(())
 }
 
@@ -231,8 +234,6 @@ pub enum SourceSetup {
 }
 
 pub async fn setup_source(audio: bool) -> Result<SourceSetup> {
-    static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = SETUP.try_lock().context("Уже идёт настройка OBS")?;
     let label = if audio {
         "CP Player · Музыка"
     } else {
