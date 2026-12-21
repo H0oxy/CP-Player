@@ -1034,7 +1034,7 @@ test("dock additions send only a link, a search selection or a saved track ident
   data["/api/cmd"] = {ok:true};
   await get("q-found").firstChild.lastChild.onclick();
   get("dismiss").onclick();
-  get("upcoming").firstChild.lastChild.firstChild.onclick();
+  get("upcoming").firstChild.children[1].onclick();
   await get("menu-items").children[1].onclick();
   assert.deepEqual(posts,[
     {cmd:"q_add",instance:5,url:track.url},
@@ -1042,15 +1042,50 @@ test("dock additions send only a link, a search selection or a saved track ident
     {cmd:"q_add",instance:5,url:track.url,search_id:"cached"},
     {cmd:"q_add",instance:5,id:"a",url:track.url}
   ]);
-  state.queue = [{kind:"manual",eid:8,title:"Test",refundable:false}];
+  state.personal_queue = [{kind:"manual",eid:8,title:"Test",refundable:false}];
   await tick();
-  get("queue").firstChild.lastChild.firstChild.onclick();
-  assert.equal(get("q-label").textContent,"Очередь");
-  assert.equal(get("menu-items").lastChild.lastChild,"Убрать из очереди…");
-  get("menu-items").lastChild.onclick();
-  assert.equal(posts.length,4);
-  await get("menu-items").firstChild.onclick();
+  const trash = get("personal-queue").firstChild.lastChild.firstChild;
+  assert.equal(trash.firstChild.firstChild.href,"#i-trash");
+  assert.equal(get("q-label").textContent,"Заказы зрителей");
+  assert.equal(get("q-count").textContent,0);
+  assert.equal(get("personal-count").textContent,1);
+  assert.ok(get("q-clear").classList.contains("hidden"));
+  await trash.onclick();
   assert.deepEqual(posts.at(-1),{cmd:"remove",instance:5,eid:8});
+});
+
+test("clearing requests confirms a snapshot and leaves personal songs and new arrivals alone",async()=>{
+  const state={instance:5,rev:0,notices:[],queue:[{eid:1,kind:"order",refundable:true,title:"Twitch"},
+    {eid:2,kind:"donation",title:"Paid"}], personal_queue:[{eid:3,kind:"manual",title:"Mine"}]};
+  const {get,tick,posts}=await page("panel",{"/api/state":state,"/api/cmd":{ok:true,removed:2}});
+  const clear=get("q-clear"), menu=get("menu-items");
+  assert.ok(!clear.classList.contains("hidden"));
+  clear.onclick();
+  assert.match(menu.firstChild.textContent,/Twitch/);
+  assert.match(menu.firstChild.textContent,/донаты/);
+  menu.lastChild.onclick();
+  assert.equal(posts.length,0);
+  clear.onclick();
+  state.queue.push({eid:4,kind:"test",title:"New"});
+  await tick();
+  await menu.children[1].onclick();
+  assert.deepEqual(posts,[{cmd:"clear_orders",instance:5,eids:[1,2]}]);
+  const trash=get("queue").children[1].lastChild.firstChild;
+  assert.equal(trash.firstChild.firstChild.href,"#i-trash");
+  trash.onclick();
+  assert.match(menu.firstChild.lastChild,/без возврата денег/);
+  assert.equal(posts.length,1);
+  await menu.firstChild.onclick();
+  assert.deepEqual(posts.at(-1),{cmd:"remove",instance:5,eid:2});
+});
+
+test("personal queue moves target the other song by entry ID",async()=>{
+  const state={instance:3,rev:0,notices:[],queue:[{eid:1,kind:"order",title:"Twitch"}],
+    personal_queue:[2,3].map(eid=>({eid,kind:"manual",title:String(eid)}))};
+  const {get,posts}=await page("panel",{"/api/state":state,"/api/cmd":{ok:true}});
+  get("personal-queue").firstChild.children[1].onclick();
+  await get("menu-items").children[1].onclick();
+  assert.deepEqual(posts,[{cmd:"q_move",instance:3,eid:2,target:3,after:true}]);
 });
 
 test("upcoming drag sends the visible window, undo uses the new order, restart cancels a stale drag", async () => {
@@ -1085,13 +1120,13 @@ test("row menu survives a new arrival and rejects a vanished drag target", async
   const data = {"/api/state":state,"/api/cmd":{ok:true}};
   const {get, posts, tick} = await page("panel",data);
   const list = get("queue");
-  list.firstChild.lastChild.firstChild.onclick();
+  list.firstChild.children[1].onclick();
   data["/api/state"] = {...state,queue:[1,2,3,4].map(song)};
   await tick();
   await get("menu-items").children[1].onclick();
   assert.deepEqual(posts,[{cmd:"q_move",instance:5,eid:1,target:2,after:true}]);
   await new Promise(resolve => setImmediate(resolve));
-  list.firstChild.lastChild.firstChild.onclick();
+  list.firstChild.children[1].onclick();
   data["/api/state"] = {...state,queue:[1,3,4].map(song)};
   await tick();
   await get("menu-items").children[1].onclick();
@@ -1279,6 +1314,31 @@ test("cover opens the current entry and Jam adds only the remaining choices in o
   get("menu").close(); get("menu").onclose();
   assert.equal(get("jam-found").children.length,0);
   assert.equal(all.onclick,null);
+});
+
+test("Jam keeps a separate selection for a playlist and the temporary queue across fifty rows",async()=>{
+  const state={instance:9,rev:0,notices:[],queue:[],now:{eid:7,title:"Seed",url:"https://youtu.be/abcdefghijk"}};
+  const results=Array.from({length:50},(_,n)=>({title:"Song "+n,url:"https://soundcloud.com/test/"+n}));
+  const urls=results.map(t=>t.url);
+  const data={"/api/state":state,"/api/cmd":{ok:true,instance:9,search_id:"mix",playlists:[{id:"p",name:"Chill"}],queued:[urls[0]],results}};
+  const {get,posts}=await page("panel",data);
+  await get("b-jam").onclick();
+  const target=get("jam-target"),all=get("jam-all"),first=get("jam-found").firstChild.lastChild;
+  assert.equal(target.children[1].textContent,"Chill");
+  assert.ok(first.disabled);
+  assert.equal(get("jam-found").children.length,50);
+  target.value="p"; target.onchange();
+  assert.equal(first.disabled,false);
+  assert.equal(all.lastChild,"Добавить все в плейлист");
+  data["/api/cmd"]={ok:true,added:urls};
+  await all.onclick();
+  assert.deepEqual(posts.at(-1),{cmd:"jam_add",instance:9,search_id:"mix",playlist_id:"p",urls});
+  assert.equal(get("jam-status").textContent,"В плейлисте 50 из 50");
+  target.value=""; target.onchange();
+  assert.equal(get("jam-status").textContent,"В очереди 1 из 50");
+  assert.equal(all.disabled,false);
+  target.value="p"; target.onchange();
+  assert.equal(all.disabled,true);
 });
 
 test("a late Jam cannot overwrite a newer search and failed additions can be retried", async () => {
@@ -1473,12 +1533,12 @@ test("a kick and a treble attack move opposite highlights over steady loud audio
 test("the dock marks a delayed selection without hiding or replacing the playing song", async () => {
   const song={eid:2,title:"Second",kind:"manual",artist:"B"};
   const playlist={title:"Third",artist:"C",url:"https://example.test/3"};
-  const state={instance:1,rev:0,queue:[song],active:"abc",upcoming:[playlist],notices:[],
+  const state={instance:1,rev:0,queue:[],personal_queue:[song],active:"abc",upcoming:[playlist],notices:[],
     now:{eid:1,playing:true,title:"First",artist:"A",elapsed:6,duration:50}};
   const {get,tick}=await page("panel",{"/api/state":state});
   state.pending=song;
   await tick();
-  const row=get("queue").children[0];
+  const row=get("personal-queue").children[0];
   assert.ok(row.classList.contains("switching"));
   assert.equal(get("np-title").textContent,"First");
   assert.match(get("state").textContent,/Включаю.*Second/);

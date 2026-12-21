@@ -39,8 +39,8 @@ pub(super) async fn current(server: &Server, d: &Value) -> Json<Value> {
         }
     };
 
-    // Reopening a mix should not launch another extractor. Recheck the
-    // blocklist and queue even on a hit, without extending the original TTL.
+    // Reopening a mix should not launch another extractor. A queued song
+    // can still be saved to a playlist, so keep it in the search results.
     {
         let e = server.app.inner.lock();
         let searches = server.searches.lock();
@@ -52,14 +52,15 @@ pub(super) async fn current(server: &Server, d: &Value) -> Json<Value> {
             let mut tracks = hit.tracks.clone();
             filter(&e, &mut tracks);
             if !tracks.is_empty() {
-                return response(
-                    json!({"instance":e.instance,"search_id":hit.id,"results":tracks}),
+                return destinations(
+                    &e,
+                    response(json!({"instance":e.instance,"search_id":hit.id,"results":tracks})),
                 );
             }
         }
     }
     let lookup = music::jam::related(&page, text(&settings["music_proxy"]));
-    let mut tracks = match tokio::time::timeout(Duration::from_secs(18), lookup).await {
+    let mut tracks = match tokio::time::timeout(Duration::from_secs(32), lookup).await {
         Ok(Ok(tracks)) => tracks,
         Ok(Err(err)) => return error(err),
         Err(_) => {
@@ -69,25 +70,46 @@ pub(super) async fn current(server: &Server, d: &Value) -> Json<Value> {
             ));
         }
     };
-    let instance = {
-        let e = server.app.inner.lock();
-        if Server::route(&e) != settings {
-            return expired();
-        }
-        filter(&e, &mut tracks);
-        e.instance
-    };
+    let e = server.app.inner.lock();
+    if Server::route(&e) != settings {
+        return expired();
+    }
+    filter(&e, &mut tracks);
     if tracks.is_empty() {
         return error(i18n::text(
             "Новых похожих треков не найдено",
             "No new similar tracks found.",
         ));
     }
-    server.remember_search(instance, settings, tracks, Some(page))
+    destinations(
+        &e,
+        server.remember_search(e.instance, settings, tracks, Some(page)),
+    )
+}
+
+fn destinations(e: &Engine, mut reply: Json<Value>) -> Json<Value> {
+    // Return only playlist headers, even for libraries with thousands of songs.
+    reply.0["playlists"] = Value::Array(
+        e.lib
+            .lists
+            .iter()
+            .map(|p| json!({"id": p.id, "name": p.name}))
+            .collect(),
+    );
+    let queued = e.queued_keys();
+    let present: Vec<_> = reply.0["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| text(&t["url"]))
+        .filter(|url| queued.contains(&store::url_key(url)))
+        .collect();
+    reply.0["queued"] = json!(present);
+    reply
 }
 
 fn filter(e: &Engine, tracks: &mut Vec<Value>) {
-    let mut seen = e.queued_keys();
+    let mut seen = std::collections::HashSet::new();
     let blacklist = store::Blacklist::new(&e.s);
     tracks.retain(|t| {
         let url = text(&t["url"]);
@@ -95,7 +117,7 @@ fn filter(e: &Engine, tracks: &mut Vec<Value>) {
             && blacklist.reason(t).is_none()
             && seen.insert(store::url_key(url))
     });
-    tracks.truncate(10);
+    tracks.truncate(music::jam::DISPLAY_LIMIT);
 }
 
 fn expired() -> Json<Value> {
@@ -134,17 +156,30 @@ pub(super) fn add(server: &Server, d: &Value) -> Json<Value> {
     {
         return expired();
     }
+    let selected: Vec<_> = search
+        .tracks
+        .iter()
+        .filter(|t| urls.contains(&t["url"]))
+        .cloned()
+        .collect();
+    drop(searches);
+    if let Some(pid) = d.get("playlist_id") {
+        let Some(pid) = pid.as_str().filter(|id| !id.is_empty()) else {
+            return expired();
+        };
+        return save_to_playlist(&mut e, pid, selected);
+    }
     let mut queued = e.queued_keys();
     let mut added = Vec::new();
     let mut skipped = Vec::new();
     let mut result = json!({});
-    for track in search.tracks.iter().filter(|t| urls.contains(&t["url"])) {
-        let url = text(&track["url"]);
-        if !queued.insert(store::url_key(url)) {
+    for track in selected {
+        let url = text(&track["url"]).to_owned();
+        if !queued.insert(store::url_key(&url)) {
             skipped.push(url);
             continue;
         }
-        let item = e.enqueue_manual(track.clone());
+        let item = e.enqueue_manual(track);
         if let Some(message) = item.get("error") {
             result["error"] = message.clone();
         } else {
@@ -153,6 +188,46 @@ pub(super) fn add(server: &Server, d: &Value) -> Json<Value> {
     }
     result["added"] = json!(added);
     result["skipped"] = json!(skipped);
+    response(result)
+}
+
+fn save_to_playlist(e: &mut Engine, pid: &str, selected: Vec<Value>) -> Json<Value> {
+    if let Some(message) = e.lib.save_error()
+        && !e.lib.can_retry()
+    {
+        return error(message);
+    }
+    let Some(playlist) = e.lib.get(pid) else {
+        return error(i18n::text(
+            "Плейлист уже удалён",
+            "This playlist was already deleted.",
+        ));
+    };
+    let start = playlist.tracks.len();
+    let blacklist = store::Blacklist::new(&e.s);
+    let mut valid = Vec::new();
+    let mut urls = Vec::new();
+    let mut result = json!({});
+    for track in selected {
+        if let Some(reason) = blacklist.reason(&track) {
+            result["error"] = json!(reason);
+        } else {
+            urls.push(track["url"].clone());
+            valid.push(track);
+        }
+    }
+    // Library::add deduplicates by recording and commits a batch in one write.
+    if e.lib.add(pid, valid) > 0 {
+        e.wake();
+    }
+    let appended = &e.lib.get(pid).unwrap().tracks[start..];
+    let added: Vec<_> = appended.iter().map(|t| &t["url"]).collect();
+    urls.retain(|url| !added.contains(&url));
+    result["added"] = json!(added);
+    result["skipped"] = json!(urls);
+    if let Some(message) = e.lib.save_error() {
+        result["error"] = json!(message);
+    }
     response(result)
 }
 
@@ -165,7 +240,7 @@ mod tests {
     fn play(server: &Server, url: &str) -> Value {
         let mut e = server.app.inner.lock();
         e.enqueue_manual(json!({"title":"Seed","url":url}));
-        let eid = e.snapshot()["queue"][0]["eid"].clone();
+        let eid = e.snapshot()["personal_queue"][0]["eid"].clone();
         e.command(&json!({"cmd":"play_now", "eid":eid})).unwrap();
         json!({"instance":e.instance,"eid":eid,"cmd":"jam"})
     }
@@ -200,6 +275,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fifty_songs_can_be_saved_without_queueing_or_changing_the_active_playlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, mut replies) = App::new(dir.path());
+        let server = Server::new(app.clone());
+        let page = "https://www.youtube.com/watch?v=abcdefghijk";
+        let request = play(&server, page);
+        let (instance, old, pid, rev) = {
+            let mut e = app.inner.lock();
+            let pid = e.lib.create("Chill", false, "");
+            (e.instance, e.lib.active.clone(), pid, e.lib.rev)
+        };
+        let mut list: Vec<_> = (0..80).map(|id| json!({"title":format!("Song {id}"),"url":format!("https://soundcloud.com/test/song-{id}")})).collect();
+        filter(&app.inner.lock(), &mut list);
+        assert_eq!(list.len(), 50);
+        let result = server
+            .remember_search(
+                instance,
+                server.import_settings(),
+                list.clone(),
+                Some(page.into()),
+            )
+            .0;
+        let hit = current(&server, &request).await.0;
+        assert_eq!(hit["playlists"][1], json!({"id":pid,"name":"Chill"}));
+        assert_eq!(hit["results"].as_array().unwrap().len(), 50);
+        let mut data = json!({"cmd":"jam_add","instance":instance,"search_id":result["search_id"],
+            "playlist_id":pid,"urls":list.iter().rev().map(|t| &t["url"]).collect::<Vec<_>>()});
+        let saved = add(&server, &data).0;
+        assert_eq!(saved["ok"], true);
+        assert_eq!(saved["added"].as_array().unwrap().len(), 50);
+        assert_eq!(add(&server, &data).0["skipped"], saved["added"]);
+        let disk = store::Library::load(dir.path());
+        assert_eq!(disk.active, old);
+        assert_eq!(disk.get(&pid).unwrap().tracks.as_ref(), &list);
+        assert_eq!(app.inner.lock().lib.rev, rev + 1);
+        assert_eq!(app.inner.lock().snapshot()["personal_queue"], json!([]));
+        app.inner.lock().lib.delete(&pid);
+        assert_eq!(add(&server, &data).0["ok"], false);
+        data["playlist_id"] = Value::Null;
+        assert_eq!(add(&server, &data).0["ok"], false);
+        assert_eq!(app.inner.lock().snapshot()["personal_queue"], json!([]));
+        data["playlist_id"] = json!(old);
+        app.inner.lock().s["blacklist"] = json!([list[0]["url"]]);
+        let blocked = add(&server, &data).0;
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(blocked["added"].as_array().unwrap().len(), 49);
+        app.inner.lock().s["blacklist"] = json!([]);
+        data.as_object_mut().unwrap().remove("playlist_id");
+        let rev = app.inner.lock().lib.rev;
+        assert_eq!(add(&server, &data).0["added"], saved["added"]);
+        let e = app.inner.lock();
+        assert_eq!(e.lib.rev, rev);
+        let state = e.snapshot();
+        assert_eq!(state["queue"], json!([]));
+        assert_eq!(state["personal_queue"].as_array().unwrap().len(), 50);
+        assert_eq!(state["now"]["url"], page);
+        assert_eq!(e.order_count(), 0);
+        assert!(replies.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn jam_reuses_public_results_and_revalidates_the_batch_in_display_order() {
         let dir = tempfile::tempdir().unwrap();
         let (app, mut replies) = App::new(dir.path());
@@ -228,7 +364,7 @@ mod tests {
             false
         );
         assert!(
-            app.inner.lock().snapshot()["queue"]
+            app.inner.lock().snapshot()["personal_queue"]
                 .as_array()
                 .unwrap()
                 .is_empty()
@@ -238,7 +374,8 @@ mod tests {
         app.inner.lock().s["blacklist"] = json!(["Three"]);
         let hit = send(d).await;
         assert_eq!(hit["search_id"], *id);
-        assert_eq!(hit["results"], json!([list[0], list[3]]));
+        assert_eq!(hit["results"], json!([list[0], list[1], list[3]]));
+        assert_eq!(hit["queued"], json!([list[1]["url"]]));
         let mut batch = select(json!([
             list[3]["url"],
             list[2]["url"],
@@ -251,7 +388,8 @@ mod tests {
         assert_eq!(result["added"], json!([list[0]["url"], list[3]["url"]]));
         assert_eq!(result["skipped"], json!([list[1]["url"]]));
         let snapshot = app.inner.lock().snapshot();
-        let queue = snapshot["queue"].as_array().unwrap();
+        assert_eq!(snapshot["queue"], json!([]));
+        let queue = snapshot["personal_queue"].as_array().unwrap();
         assert_eq!(
             queue.iter().map(|t| text(&t["title"])).collect::<Vec<_>>(),
             ["Two", "One", "Four"]

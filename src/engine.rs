@@ -535,29 +535,43 @@ impl Engine {
         self.wake();
     }
     fn answer(&mut self, e: &Entry, accepted: bool, reason: &str) {
-        if matches!(e.origin, Origin::Donation(_)) {
-            self.record(if accepted { "played" } else { "skipped" }, e, reason);
-            self.save_history();
-            if !accepted {
+        self.answer_batch(std::slice::from_ref(e), accepted, reason);
+    }
+
+    fn answer_batch(&mut self, entries: &[Entry], accepted: bool, reason: &str) {
+        // Persist the entire batch before sending the first Twitch decision.
+        let before = self.log.len();
+        for e in entries {
+            let decision = match (&e.origin, accepted) {
+                (Origin::Order(_) | Origin::Donation(_), true) => "played",
+                (Origin::Donation(_), false) => "skipped",
+                (Origin::Order(_), false) => "refund",
+                _ => continue,
+            };
+            self.record(decision, e, reason);
+        }
+        if self.log.len() == before {
+            return;
+        }
+        self.save_history();
+        for e in entries {
+            if matches!(e.origin, Origin::Donation(_)) && !accepted {
                 self.notice(crate::tr!(
                     "Донат от {} · {reason}",
                     "Donation from {} · {reason}",
                     e.user
                 ));
-            }
-        } else if let Origin::Order(oid) = &e.origin {
-            self.record(if accepted { "played" } else { "refund" }, e, reason);
-            self.save_history();
-            if e.fulfilled {
-                return;
-            }
-            let _ = self.reply.send((oid.clone(), accepted));
-            if !accepted {
-                self.notice(crate::tr!(
-                    "Заказ от {} не сыгран: {reason}. Запрошен возврат баллов",
-                    "Could not play the request from {}: {reason}. A points refund was requested",
-                    e.user
-                ));
+            } else if let Origin::Order(oid) = &e.origin
+                && !e.fulfilled
+            {
+                let _ = self.reply.send((oid.clone(), accepted));
+                if !accepted {
+                    self.notice(crate::tr!(
+                        "Заказ от {} не сыгран: {reason}. Запрошен возврат баллов",
+                        "Could not play the request from {}: {reason}. A points refund was requested",
+                        e.user
+                    ));
+                }
             }
         }
     }
@@ -627,8 +641,14 @@ impl Engine {
         self.current = Some(e);
     }
 
+    // Keep requests first in the playback deque. A personal queue can hold
+    // a whole mix, but it should not delay a newly accepted viewer request.
+    fn personal_start(&self) -> usize {
+        self.orders.partition_point(Entry::is_request)
+    }
+
     fn manual_full(&self) -> bool {
-        // The dock queue shares playback order, never the Twitch admission limit.
+        // Rehearsals still share the dock's admission limit, separate from Twitch.
         self.orders
             .iter()
             .chain(&self.current)
@@ -1082,7 +1102,12 @@ impl Engine {
             match &e.origin {
                 Origin::Order(_) | Origin::Donation(_) | Origin::Manual | Origin::Test => {
                     e.resume_at = self.position + self.playback.resume_position();
-                    self.orders.push_front(e)
+                    let at = if e.is_request() {
+                        0
+                    } else {
+                        self.personal_start()
+                    };
+                    self.orders.insert(at, e);
                 }
                 Origin::Playlist(pid) => {
                     if *pid == self.lib.active
@@ -1116,6 +1141,41 @@ impl Engine {
         let i = self.orders.iter().position(|e| e.id == id)?;
         self.orders.remove(i)
     }
+
+    fn removed_from_queue(&mut self, entries: &[Entry]) {
+        self.answer_batch(
+            entries,
+            false,
+            crate::i18n::text("убран из очереди", "removed from the queue"),
+        );
+    }
+
+    fn clear_orders(&mut self, ids: &HashSet<u64>) -> usize {
+        // Only the confirmed rows are eligible. A request may already be
+        // playing or a new one may have arrived while the dialog was open.
+        let mut removed = Vec::new();
+        for _ in 0..self.orders.len() {
+            let item = self.orders.pop_front().unwrap();
+            if item.is_request() && ids.contains(&item.id) {
+                removed.push(item);
+            } else {
+                self.orders.push_back(item);
+            }
+        }
+        if !removed.is_empty() {
+            if self
+                .selection
+                .as_ref()
+                .is_some_and(|s| removed.iter().any(|e| e.id == s.item.id))
+            {
+                self.selection = None;
+            }
+            self.removed_from_queue(&removed);
+            self.wake();
+        }
+        removed.len()
+    }
+
     fn play_now(&mut self, id: u64) -> bool {
         let Some(next) = self.remove_queued(id) else {
             return false;
@@ -1312,11 +1372,21 @@ impl Engine {
                         "The track is no longer in the queue",
                     ));
                 };
-                self.answer(
-                    &o,
-                    false,
-                    crate::i18n::text("убран из очереди", "removed from the queue"),
-                );
+                self.removed_from_queue(std::slice::from_ref(&o));
+            }
+            "clear_orders" => {
+                if d["instance"] != self.instance {
+                    return Some(error(
+                        "Очередь уже изменилась. Обновите панель",
+                        "The queue has changed. Refresh the panel.",
+                    ));
+                }
+                let ids = d["eids"]
+                    .as_array()?
+                    .iter()
+                    .map(Value::as_u64)
+                    .collect::<Option<HashSet<_>>>()?;
+                result["removed"] = json!(self.clear_orders(&ids));
             }
             "q_move" => {
                 let Some(i) = self.orders.iter().position(|e| e.id == id) else {
@@ -1325,15 +1395,24 @@ impl Engine {
                         "The track is no longer in the queue",
                     ));
                 };
+                let request = self.orders[i].is_request();
                 let to = if let Some(target) = d.get("target") {
-                    let Some(j) = self.orders.iter().position(|e| *target == e.id) else {
+                    let Some(j) = self
+                        .orders
+                        .iter()
+                        .position(|e| *target == e.id && e.is_request() == request)
+                    else {
                         return Some(error("Очередь уже изменилась", "The queue has changed"));
                     };
                     move_to(i, j, d["after"] == true)
                 } else {
                     d["to"].as_u64()? as usize
                 };
-                if to >= self.orders.len() {
+                if self
+                    .orders
+                    .get(to)
+                    .is_none_or(|e| e.is_request() != request)
+                {
                     return Some(error("Очередь уже изменилась", "The queue has changed"));
                 }
                 let item = self.orders.remove(i).unwrap();
@@ -1565,17 +1644,20 @@ impl Engine {
             .get(&self.lib.active)
             .map(|p| p.name.as_str())
             .unwrap_or_default();
-        let queue: Vec<_> = self
-            .orders
-            .iter()
-            .map(|item| {
+        let boundary = self.personal_start();
+        let mut queue = Vec::with_capacity(boundary);
+        let mut personal = Vec::with_capacity(self.orders.len() - boundary);
+        for item in &self.orders {
+            if item.is_request() {
                 let mut view = item.view();
                 if matches!(item.origin, Origin::Donation(Donation { test: true, .. })) {
                     view["donation_test"] = json!(true);
                 }
-                view
-            })
-            .collect();
+                queue.push(view);
+            } else if matches!(item.origin, Origin::Manual) {
+                personal.push(item.view());
+            }
+        }
         let mut state = json!({"lang":crate::i18n::language(&self.s),"language":self.s["language"],"cover_preload":self.cover_preload(),"instance":self.instance,"paused":self.paused,"added":self.added,"hist":self.log_rev,
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
             "next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
@@ -1590,6 +1672,7 @@ impl Engine {
         // these owned values into another complete tree on every clock tick.
         state["now"] = self.now(true).unwrap_or_default();
         state["queue"] = Value::Array(queue);
+        state["personal_queue"] = Value::Array(personal);
         state["upcoming"] = Value::Array(upcoming);
         state["poster_cards"] = Value::Array(self.poster_cards());
         state["pending"] = self.pending_view().unwrap_or_default();

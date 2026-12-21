@@ -8,11 +8,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.2/Luma_Setup_0.8.2.exe"><strong>Download for Windows</strong></a>
+  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.3/Luma_Setup_0.8.3.exe"><strong>Download for Windows</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.2/Luma_Portable_0.8.2.zip"><strong>Portable ZIP</strong></a>
+  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.3/Luma_Portable_0.8.3.zip"><strong>Portable ZIP</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.2/Luma_Guide.html">Setup guide (EN / RU)</a>
+  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.3/Luma_Guide.html">Setup guide (EN / RU)</a>
 </p>
 
 <p align="center">
@@ -24,6 +24,8 @@
 ## Your side of the stream
 
 Play music from **YouTube** and **SoundCloud**. Drag songs into order and adjust your headphones and stream independently, right inside OBS.
+
+Click the current cover to open the track. **Jam** finds up to 50 similar songs. Add individual tracks or the whole mix to a playlist or to **My queue** for this session. Viewer requests take priority and can be cleared separately.
 
 ![Luma's wide dock with a donation request, a Twitch request, the next songs and separate volume controls](docs/media/luma-dock.png)
 
@@ -95,7 +97,7 @@ Luma follows the Windows display language. Switch between English and Russian in
 </details>
 
 <p align="center">
-  <a href="https://github.com/H0oxy/Luma/releases/tag/v0.8.2">What’s new in 0.8.2</a>
+  <a href="https://github.com/H0oxy/Luma/releases/tag/v0.8.3">What’s new in 0.8.3</a>
   &nbsp; · &nbsp;
   <a href="docs/donations.md">Donation setup</a>
   &nbsp; · &nbsp;

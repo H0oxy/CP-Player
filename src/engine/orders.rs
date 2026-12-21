@@ -233,28 +233,22 @@ impl Engine {
         }
         timing(item.trace(), "queued");
         self.event(&item, "accepted");
-        if matches!(item.origin, Origin::Donation(_))
+        let at = if matches!(item.origin, Origin::Donation(_))
             && self.s["donation_rules"]["priority"] != false
         {
-            let at = self
-                .orders
+            self.orders
                 .iter()
                 .rposition(|e| matches!(e.origin, Origin::Donation(_)))
-                .map_or(0, |i| i + 1);
-            self.orders.insert(at, item);
+                .map_or(0, |i| i + 1)
         } else {
-            self.orders.push_back(item);
-        }
+            self.personal_start()
+        };
+        self.orders.insert(at, item);
         self.wake();
     }
 
     fn check_for(&mut self, query: String) -> Arc<Check> {
-        let imminent = !self.paused && self.orders.len() < self.prefetch_count()
-            || self.can_interrupt()
-                && self
-                    .orders
-                    .iter()
-                    .all(|e| matches!(e.origin, Origin::Manual));
+        let imminent = !self.paused && self.personal_start() < self.prefetch_count();
         self.checks.retain(|c| c.strong_count() > 0);
         if let Some(check) = self
             .checks
@@ -783,6 +777,69 @@ mod tests {
         app.inner.lock().s["donation_rules"]["donatex_tests"] = json!(false);
         assert!(order().await.unwrap_err().to_string().contains("выключен"));
         assert!(app.inner.lock().orders.is_empty());
+    }
+
+    #[test]
+    fn viewer_requests_precede_a_personal_mix_without_interrupting_it() {
+        for priority in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, mut replies) = crate::App::new(dir.path());
+            let mut e = app.inner.lock();
+            e.s["orders_first"] = json!(true);
+            e.s["donation_rules"]["priority"] = json!(priority);
+            for i in 0..50 {
+                e.enqueue_manual(
+                    json!({"title":format!("Song {i}"),"url":format!("https://example.test/{i}")}),
+                );
+            }
+            e.take_next();
+            let playing = e.current.as_ref().unwrap().id;
+            assert!(e.check_for("viewer song".to_owned()).imminent);
+            for origin in [
+                Origin::Order("one".into()),
+                Origin::Donation(Donation {
+                    label: "DonateX".into(),
+                    test: true,
+                }),
+                Origin::Test,
+            ] {
+                let item = e.entry(origin, Value::Null, "Viewer".into());
+                e.queue_validated(
+                    item,
+                    "song",
+                    json!({"title":"Song","url":"https://youtu.be/abcdefghijk"}),
+                    None,
+                );
+            }
+            let state = e.snapshot();
+            assert_eq!(state["now"]["eid"], playing);
+            assert!(e.immediate().is_none());
+            let queued = state["queue"].as_array().unwrap();
+            let personal = state["personal_queue"].as_array().unwrap();
+            assert_eq!(queued.len(), 3);
+            assert_eq!(queued[usize::from(!priority)]["donation_test"], true);
+            assert_eq!(queued[usize::from(priority)]["kind"], "order");
+            assert_eq!(queued[2]["kind"], "test");
+            assert_eq!(personal.len(), 49);
+            assert!(personal.iter().all(|row| row["kind"] == "manual"));
+            let first = &queued[0]["eid"];
+            let song = &personal[1]["eid"];
+            for cmd in [
+                json!({"cmd":"q_move","eid":song,"target":first}),
+                json!({"cmd":"q_move","eid":first,"target":song,"after":true}),
+                json!({"cmd":"q_move","eid":song,"to":0}),
+            ] {
+                assert!(e.command(&cmd).unwrap()["error"].is_string());
+            }
+            e.command(&json!({"cmd":"q_move","eid":song,"target":personal[0]["eid"]}));
+            assert_eq!(e.snapshot()["personal_queue"][0]["eid"], *song);
+            e.command(&json!({"cmd":"play_now","eid":song}));
+            assert_eq!(e.snapshot()["personal_queue"][0]["eid"], playing);
+            e.finish(true);
+            e.take_next();
+            assert_eq!(e.snapshot()["now"]["eid"], *first);
+            assert!(replies.try_recv().is_err());
+        }
     }
 
     #[test]

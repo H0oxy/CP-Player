@@ -61,22 +61,39 @@ HTTP(S) page in the system browser. The desktop action ignores URLs in
 the command and refuses a stale entry or a URL containing credentials.
 
 Jam requests a YouTube mix or SoundCloud recommendations for a public
-track on an enabled source. The extractor reads at most 20 entries and
-the dock shows up to ten. If YouTube returns only the seed, try its music
-mix within the same 18-second budget. The search uses the configured proxy.
+track on an enabled source. The extractor reads up to 80 entries per lookup
+and the dock shows up to 50 songs. A short list can trigger one more
+lookup, using the YouTube music mix or the first SoundCloud result.
+An optional lookup can use up to ten seconds of the search budget.
+The server times out after 32 seconds. The search uses the configured proxy.
 No browser cookies or private sharing tokens are needed.
 
 Results use the same eight-search, five-minute cache as title searches.
 The dialog stays attached to the named seed when playback advances.
 Adding a selection uses server metadata in display order. A batch checks
-the current source settings, blocklist, queue and manual limit. Successful
-rows stay checked if another row fails. Nothing replaces the playing song.
+the current source settings, blocklist and destination. The default adds
+temporary manual entries. A playlist selection specifies its ID and uses
+one library write. Deleting the target cannot redirect the batch to another
+list or to the queue. Each destination keeps its own check marks.
 
 Tests cover aliases, live and private tracks, stale actions, opening a
-second search, queue changes, blocked rows and retrying a partial batch.
-An isolated check using the bundled yt-dlp returned ten tracks each from
-YouTube and SoundCloud and queued them in order. Availability and ranking
-depend on the service.
+second search, a 50-song batch, blocked rows and retrying a partial batch.
+The bundled yt-dlp returned 79 YouTube recommendations and 50 SoundCloud
+recommendations in sample lookups. Availability and ranking vary by track.
+
+## Viewer requests and My queue
+
+The dock used to group manual songs with viewer requests. A long mix
+could leave new requests waiting behind dozens of songs. The engine now
+places requests ahead of queued manual songs and exposes separate lists.
+Each list supports reordering by entry ID. Trash buttons replace the
+overflow controls. Clicking the title still opens the other actions.
+
+Bulk removal confirms a snapshot of viewer entry IDs. The server checks
+the player instance and removes only matching requests still waiting.
+Current playback, pending checks, new requests and manual songs survive.
+Engine and dock tests cover both lists, stale confirmations, request
+accounting, removal and reordering.
 
 ## Stop-list titles
 

@@ -161,7 +161,12 @@ impl Server {
         self.searches
             .lock()
             .iter()
-            .find(|s| s.id == id && s.created.elapsed() < SEARCH_TTL && s.settings == *settings)?
+            .find(|s| {
+                s.jam.is_none()
+                    && s.id == id
+                    && s.created.elapsed() < SEARCH_TTL
+                    && s.settings == *settings
+            })?
             .tracks
             .iter()
             .find(|t| t["url"] == url)
@@ -1768,8 +1773,9 @@ mod tests {
         let state = e.snapshot();
         assert_eq!(e.order_count(), 0);
         assert_eq!(state["rev"], rev);
-        assert_eq!(state["queue"].as_array().unwrap().len(), 2);
-        for item in state["queue"].as_array().unwrap() {
+        assert_eq!(state["queue"], json!([]));
+        assert_eq!(state["personal_queue"].as_array().unwrap().len(), 2);
+        for item in state["personal_queue"].as_array().unwrap() {
             assert_eq!(item["title"], "First");
             assert_eq!(item["duration"], 120.);
             assert_eq!(item["user"], "");
@@ -1937,7 +1943,7 @@ mod tests {
         let eid = {
             let mut e = app.inner.lock();
             e.enqueue_manual(json!({"title":"Test","url":"https://example.test/a"}));
-            e.snapshot()["queue"][0]["eid"].clone()
+            e.snapshot()["personal_queue"][0]["eid"].clone()
         };
         for cmd in [
             json!({"cmd":"widget","mode":"clip"}),
@@ -2079,7 +2085,7 @@ mod tests {
         .0;
         assert_eq!(queued, json!({"ok":true}));
         assert_eq!(
-            app.inner.lock().snapshot()["queue"][0]["title"],
+            app.inner.lock().snapshot()["personal_queue"][0]["title"],
             "some track.wav"
         );
         let result = import(

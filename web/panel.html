@@ -228,6 +228,13 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
 .found .mini.ok{color:var(--ok)}
 #jam-seed{font-size:14px;color:var(--mute);margin:-9px 0 14px}
 #jam-all{width:100%;min-height:38px}
+#jam-target{margin-bottom:10px;font-size:14px;cursor:pointer;text-overflow:ellipsis}
+#jam-found{max-height:42vh;overflow-y:auto;overscroll-behavior:contain}
+#q-clear{color:var(--dim)}
+#q-clear:hover,.song .remove-track:is(:hover,:focus-visible){color:var(--danger)}
+.song .remove-track svg{width:18px;height:18px}
+.queue .personal-head{margin-top:16px}
+.clear-note{margin:0 0 10px}
 #jam-status:empty{display:none}
 #jam-found .item{background:none;gap:10px;padding-block:10px}
 #jam-found .item:last-child{border-bottom:0}
@@ -662,7 +669,6 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
 
   <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></symbol>
-  <symbol id="i-more" viewBox="0 0 24 24"><g stroke="none" fill="currentColor"><circle cx="4.7" cy="12" r="1.85"/><circle cx="12" cy="12" r="1.85"/><circle cx="19.3" cy="12" r="1.85"/></g></symbol>
   <symbol id="i-twitch" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" fill-rule="evenodd" d="M5 2h17v12l-5 5h-4l-3 3H7v-3H2V7zm2 2v11h4v3l3-3h3l3-3V4zm4 3h2v5h-2zm5 0h2v5h-2z"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
@@ -743,9 +749,13 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <div class="canvas below">
     <section class="queue">
       <div class="barHead between"><h2><span id="q-label">Заказы зрителей</span> <span class="num" id="q-count">0</span></h2>
-        <button id="q-add" class="add" aria-label="Добавить в очередь"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Добавить</button>
+        <button id="q-clear" class="add hidden" title="Очистить все заказы" aria-label="Очистить все заказы" aria-haspopup="dialog"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Очистить</button>
       </div>
       <ul class="list sortable" id="queue"></ul>
+      <div class="barHead between personal-head"><h2>Моя очередь <span class="num" id="personal-count">0</span></h2>
+        <button id="q-add" class="add" aria-label="Добавить в очередь"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Добавить</button>
+      </div>
+      <ul class="list sortable" id="personal-queue"></ul>
       <section id="next" class="following hidden">
         <div class="between barHead"><h2>Далее</h2><button class="hush chev" id="next-list"><b class="cut"></b><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button></div>
         <ul class="list sortable" id="upcoming"></ul>
@@ -1129,7 +1139,8 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <div id="menu-items"></div>
   <div id="jam" class="hidden">
     <p id="jam-seed" class="cut"></p>
-    <button class="pbtn hidden" id="jam-all"><svg aria-hidden="true"><use href="#i-plus"/></svg>Добавить все в очередь</button>
+    <select id="jam-target" class="hidden" aria-label="Куда добавить треки"></select>
+    <button class="pbtn hidden" id="jam-all"></button>
     <div id="jam-status" class="status" role="status"></div>
     <ul class="list found" id="jam-found"></ul>
   </div>
@@ -1195,7 +1206,7 @@ async function cmd(c, extra) {
   if (!result.ok || (c !== "volume" && !(liveUpdates() && playbackCommands.has(c)))) tick();
   return result;
 }
-const playbackCommands = new Set(["pause","seek","skip","ban","back","play_now","pl_play","pl_select","q_add","q_move","remove","pl_move"]);
+const playbackCommands = new Set(["pause","seek","skip","ban","back","play_now","pl_play","pl_select","q_add","q_move","remove","clear_orders","pl_move"]);
 
 // Все команды привязаны к данным, которые были на экране при нажатии.
 function animate(el, frames, duration = 250, easing = "cubic-bezier(.2,.72,.26,1)") {
@@ -1954,6 +1965,11 @@ function newTrackRow(t, pid, instance, current=false) {
   const paid = t.kind === "donation";
   const flag = q && !manual && !paid && t.refundable === false ? tr("Без возврата баллов") : "";
   const line = h("li",{class:"item song"+(q?" request":""),"data-lane":q?"queue":"list","data-instance":instance,...key});
+  const remove = q ? paid ? tr("Убрать без возврата денег") : manual ? tr("Убрать из очереди") : flag ? tr("Убрать без возврата баллов") : tr("Убрать и запросить возврат баллов") : tr("Убрать из плейлиста");
+  const deleteTrack = () => {
+    if (t.kind === "manual" && q) return cmd("remove",identity);
+    confirmAction(t.title,remove,() => cmd(q ? "remove" : "pl_remove",identity));
+  };
   const actions = () => {
     const ul = line.parentNode;
     if (!ul) return;
@@ -1966,16 +1982,13 @@ function newTrackRow(t, pid, instance, current=false) {
       const r = await cmd("q_add",identity);
       toast(r.ok ? tr("Трек добавлен в очередь") : r.error);
     }));
-    const remove = q ? paid ? tr("Убрать без возврата денег") : manual ? tr("Убрать из очереди") : flag ? tr("Убрать без возврата баллов") : tr("Убрать и запросить возврат баллов") : tr("Убрать из плейлиста");
-    choices.push(choice("trash",remove+"…",() => confirmAction(t.title,remove,
-      () => cmd(q ? "remove" : "pl_remove",identity)),true));
     openMenu(t.title,choices);
   };
   const button = (name,title,click,cls) => h("button",{class:cls,title,"aria-label":title,onclick:click},icon(name,name==="play"));
   line.append(
     h("button",{class:"artbox",title:tr("Включить сейчас"),"aria-label":tr("Включить {0}", t.title),onclick:play},
       art(t.thumbnail),h("span",{class:"over"},icon("play",true))),
-    h("button",{class:"tracktxt",onclick:actions,title:t.title},
+    h("button",{class:"tracktxt",onclick:actions,title:t.title,"aria-label":tr("Действия · ")+t.title},
       h("b",{class:"cut",text:t.title}),
       h("small",{class:"who"},h("span",{class:"cut",text:t.artist || (q ? "" : t.site)}),
         user ? h("span",{class:"inlineuser",text:(t.artist?"· ":"")+user}) : null),
@@ -1984,7 +1997,7 @@ function newTrackRow(t, pid, instance, current=false) {
     user ? h("span",{class:"requested"},icon(paid?"gift":manual?"user":"twitch"),h("span",{class:"cut",text:user})) : h("span",{}),
     h("span",{class:"dur",text:t.duration ? fmt(t.duration) : ""}),
     h("div",{class:"actions"},
-      button("more",tr("Действия · ")+t.title,actions,"icon"),
+      button("trash",remove+" · "+t.title,deleteTrack,"icon remove-track"),
       button("grip",tr("Перетащите или нажмите для изменения порядка · Alt + ↑/↓"),actions,"icon grip")));
   return line;
 }
@@ -1994,17 +2007,26 @@ function markPending(row) {
     : !!p.url && d.pid === p.playlist_id && d.url === p.url);
   row.classList.toggle("switching", selected);
 }
-let queueKey = "", upcomingKey = "";
+let queueKey = "", personalKey = "", upcomingKey = "";
 function renderQueue(s) {
   if (sorting) return;
-  const key = JSON.stringify([s.queue,s.priority_eid]);
+  const key = JSON.stringify([s.instance,s.lang,s.queue,s.priority_eid]);
   if (key !== queueKey) {
     queueKey = key;
-    text("q-label",s.queue.some(t => t.kind === "manual") ? tr("Очередь") : tr("Заказы зрителей"));
+    text("q-label",tr("Заказы зрителей"));
+    $("q-clear").classList.toggle("hidden",!s.queue.length);
     text("q-count",s.queue.length);
     const rows = s.queue.map(t => newTrackRow(t,null,s.instance,t.eid === s.priority_eid));
     $("queue").replaceChildren(...(rows.length ? rows : [h("li",{class:"empty"},icon("note"),tr("Заказов пока нет"))]));
     if (rows.length) pop($("q-count"));
+  }
+  const personal = s.personal_queue || [];
+  const ownKey = JSON.stringify([s.instance,s.lang,personal]);
+  if (ownKey !== personalKey) {
+    personalKey = ownKey;
+    text("personal-count",personal.length);
+    $("personal-queue").replaceChildren(...personal.map(t => newTrackRow(t,null,s.instance)));
+    if (personal.length) pop($("personal-count"));
   }
   const next = $("next");
   next.classList.toggle("hidden", !s.next && !s.upcoming?.length);
@@ -2014,13 +2036,13 @@ function renderQueue(s) {
     upcomingKey = upcoming;
     $("upcoming").replaceChildren(...(s.upcoming || []).map(t => newTrackRow(t,s.active,s.instance)));
   }
-  for (const id of ["queue","upcoming"]) for (const row of $(id).children) markPending(row);
+  for (const id of ["queue","personal-queue","upcoming"]) for (const row of $(id).children) markPending(row);
 }
 
 let sorting = false, cancelSort = () => {};
 function moveRow(ul, row, target, after, undo=true) {
   if (!row || !target || +row.dataset.instance !== S?.instance || target.dataset.instance !== row.dataset.instance) return;
-  const q = ul === $("queue"), col = q ? "eid" : "url", list = row.dataset.pid;
+  const q = ul === $("queue") || ul === $("personal-queue"), col = q ? "eid" : "url", list = row.dataset.pid;
   const id = row.dataset[col], end = target.dataset[col], instance = S.instance;
   // Пока открыто меню, новый заказ может заменить все строки в DOM.
   const rows = [...ul.children];
@@ -2041,7 +2063,8 @@ function moveRow(ul, row, target, after, undo=true) {
   });
   const fields = q ? {eid:+id,target:+end} : {id:list,url:id,target:end};
   if (ul === $("upcoming")) fields.upcoming = rows.map(x => x.dataset.url);
-  if (q) queueKey = ""; else { libRev = 0; upcomingKey = ""; }
+  if (ul === $("personal-queue")) personalKey = "";
+  else if (q) queueKey = ""; else { libRev = 0; upcomingKey = ""; }
   return cmd(q ? "q_move" : "pl_move",{instance,...fields,after}).then(r => {
     if (instance !== S?.instance) return;
     if (r.ok && undo) toast(tr("Порядок изменён"), () => {
@@ -2083,7 +2106,7 @@ function sortable(ul) {
   ul.addEventListener("pointerdown", ev => {
     const row = ev.target.closest(".item");
     if (ev.button !== 0 || !row || sorting || ul.children.length < 2 || ev.isPrimary === false) return;
-    if (ev.pointerType === "touch" && !ev.target.closest(".grip")) return;
+    if (ev.target.closest(".remove-track") || ev.pointerType === "touch" && !ev.target.closest(".grip")) return;
     const items = [...ul.children], from = items.indexOf(row);
     drag = {row,items,from,to:from,id:ev.pointerId,start:ev.clientY};
     sorting = true;
@@ -2144,7 +2167,7 @@ function sortable(ul) {
     row.querySelector(".grip").focus();
   });
 }
-for (const id of ["queue","pl-tracks","upcoming"]) sortable($(id));
+for (const id of ["queue","personal-queue","pl-tracks","upcoming"]) sortable($(id));
 addEventListener("blur",()=>cancelSort());
 addEventListener("resize",()=>cancelSort());
 document.addEventListener("keydown",e => { if (e.key==="Escape") cancelSort(); });
@@ -2261,6 +2284,21 @@ function hint(node,value) {
   clearTimeout(hintTimeout);
   hintTimeout = setTimeout(()=>tip.classList.add("hidden"),650);
 }
+$("q-clear").onclick = () => {
+  if (!S?.queue?.length) return;
+  const instance = S.instance, eids = S.queue.map(t => t.eid);
+  const notes = [tr("Текущий трек и моя очередь останутся.")];
+  if (S.queue.some(t => t.refundable)) notes.push(tr("Luma запросит возврат доступных баллов Twitch."));
+  if (S.queue.some(t => t.kind === "donation" && !t.donation_test)) notes.push(tr("Деньги за донаты не возвращаются."));
+  openMenu(tr("Очистить все заказы?"),[
+    h("p",{class:"hint clear-note",text:notes.join(" ")}),
+    choice("trash",tr("Убрать заказы ({0})",eids.length),async () => {
+      const r = await cmd("clear_orders",{instance,eids});
+      if (r.ok) toast(tr("Убрано заказов: {0}",r.removed));
+    },true),
+    choice("x",tr("Отмена"),()=>{})
+  ]);
+};
 $("q-add").onclick = () => {
   openMenu(tr("Добавить в очередь"),[],"q-import");
   $("q-url").focus();
@@ -2353,7 +2391,7 @@ $("np-chip").onclick = $("np-origin").onclick = () => {
   if (song?.kind === "playlist") openPlaylist(song.playlist_id || S.active);
   else if (song?.kind === "test") go("tw");
   else if (song?.kind !== "manual") go("hist");
-  else $("queue").scrollIntoView({block:"center"});
+  else $("personal-queue").scrollIntoView({block:"center"});
 };
 $("pl-show-add").onclick = () => {
   $("pl-import").classList.toggle("hidden",false);
@@ -2435,6 +2473,8 @@ function clearJam() {
   jamRequest = null;
   $("jam-found").replaceChildren();
   $("jam-all").onclick = null;
+  $("jam-target").onchange = null;
+  $("jam-target").replaceChildren();
   statusLabels.delete($("jam-status"));
 }
 menu.addEventListener("close", () => { if (!menu.open && jamRequest) clearJam(); });
@@ -2444,11 +2484,12 @@ $("b-jam").onclick = async () => {
   const request = jamRequest = new AbortController();
   const {instance, eid} = currentTrack();
   const active = () => jamRequest === request && menu.open && instance === S?.instance && !$("jam").classList.contains("hidden");
-  const all = $("jam-all"), status = $("jam-status");
+  const all = $("jam-all"), status = $("jam-status"), target = $("jam-target");
   openMenu(tr("Похожие треки"), [], "jam");
   menu.scrollTop = 0;
   $("jam-seed").title = $("jam-seed").textContent = [S.now.title, S.now.artist].filter(Boolean).join(" · ");
   all.classList.add("hidden");
+  target.classList.add("hidden");
   status.className = "status";
   statusText(status, () => tr("Ищу похожие треки…"));
   const result = await post("/api/cmd", {cmd:"jam", instance, eid}, false, request.signal);
@@ -2458,40 +2499,63 @@ $("b-jam").onclick = async () => {
     statusText(status, () => result.error || tr("Не получилось"));
     return;
   }
+  const queueOption = h("option",{value:""});
+  target.replaceChildren(queueOption,...(result.playlists || []).map(p => h("option",{value:p.id,text:p.name})));
+  target.value = "";
+  const saved = new Map([["",new Set(result.queued || [])]]);
   const buttons = new Map();
-  const setBusy = busy => {
-    all.disabled = busy || !buttons.size;
-    for (const button of buttons.values()) button.disabled = busy;
-  };
-  async function enqueue(urls) {
-    if (all.disabled) return;
-    setBusy(true);
-    const r = await post("/api/cmd", {cmd:"jam_add", instance, search_id:result.search_id, urls});
+  let busy = false, error = "";
+  function renderSelection() {
+    const pid = target.value;
+    queueOption.textContent = tr("Моя очередь · без сохранения");
+    const done = saved.get(pid);
+    const count = done.size, total = buttons.size;
+    all.replaceChildren(icon("plus"),pid ? tr("Добавить все в плейлист") : tr("Добавить все в очередь"));
+    all.disabled = busy || count === total;
+    target.disabled = busy;
+    for (const [url,button] of buttons) {
+      const checked = done.has(url);
+      button.disabled = busy || checked;
+      if (button.classList.contains("ok") !== checked) {
+        button.classList.toggle("ok",checked);
+        button.replaceChildren(icon(checked ? "check" : "plus"));
+      }
+      button.title = checked ? (pid ? tr("В плейлисте") : tr("В очереди")) : (pid ? tr("В плейлист") : tr("В очередь"));
+      button.setAttribute("aria-label",button.title+" · "+button.dataset.title);
+    }
+    status.className = "status" + (error ? " err" : count ? " ok" : "");
+    if (busy) return tr("Добавляю треки…");
+    const progress = count ? tr(pid ? "В плейлисте {0} из {1}" : "В очереди {0} из {1}",count,total) : tr("Найдено треков: {0}",total);
+    return [progress,error].filter(Boolean).join(". ");
+  }
+  function refresh() { statusText(status,renderSelection); }
+  async function add(urls) {
+    if (busy || !urls.length) return;
+    const pid = target.value, done = saved.get(pid);
+    busy = true;
+    refresh();
+    const r = await post("/api/cmd", {cmd:"jam_add", instance, search_id:result.search_id, urls, ...(pid ? {playlist_id:pid} : {})});
     if (r.added?.length && !liveUpdates()) tick();
     if (!active()) return;
-    for (const url of [...(r.added || []), ...(r.skipped || [])]) {
-      const button = buttons.get(url);
-      if (!button) continue;
-      buttons.delete(url);
-      button.classList.add("ok");
-      button.replaceChildren(icon("check"));
-      button.title = tr("В очереди");
-      button.setAttribute("aria-label",button.title);
-    }
-    setBusy(false);
-    const count = result.results.length - buttons.size;
-    status.className = r.ok ? "status ok" : "status err";
-    statusText(status, () => [count && tr("В очереди {0} из {1}",count,result.results.length), r.error].filter(Boolean).join(". "));
+    for (const url of [...(r.added || []), ...(r.skipped || [])]) if (buttons.has(url)) done.add(url);
+    busy = false;
+    error = r.error || "";
+    refresh();
   }
   $("jam-found").replaceChildren(...result.results.map(t => {
-    const add = h("button",{class:"mini", title:tr("В очередь"), "aria-label":tr("В очередь") + " · " + t.title},icon("plus"));
-    buttons.set(t.url, add);
-    add.onclick = () => enqueue([t.url]);
-    return resultRow(t, add);
+    const button = h("button",{class:"mini","data-title":t.title},icon("plus"));
+    buttons.set(t.url,button);
+    button.onclick = () => add([t.url]);
+    return resultRow(t,button);
   }));
-  statusText(status, () => tr("Выберите трек для очереди"));
-  all.onclick = () => enqueue([...buttons.keys()]);
-  setBusy(false);
+  target.onchange = () => {
+    if (!saved.has(target.value)) saved.set(target.value,new Set());
+    error = "";
+    refresh();
+  };
+  all.onclick = () => add([...buttons.keys()].filter(url => !saved.get(target.value).has(url)));
+  refresh();
+  target.classList.remove("hidden");
   all.classList.remove("hidden");
 };
 async function search(q, queue = false) {  // название — 5 вариантов с YouTube, стример выбирает

@@ -183,14 +183,9 @@ fn background_ending_during_priority_preparation_keeps_the_marked_request_next()
             }
         }
         e.take_next();
-        let expected = if priority {
-            [first, manual]
-        } else {
-            [manual, first]
-        };
-        assert_eq!(e.current.as_ref().unwrap().id, expected[0], "{action}");
-        assert_eq!(e.orders[0].id, expected[1], "{action}");
-        assert_eq!(e.orders[1].id, second);
+        assert_eq!(e.current.as_ref().unwrap().id, first, "{action}");
+        assert_eq!(e.orders[0].id, second, "{action}");
+        assert_eq!(e.orders[1].id, manual, "{action}");
     }
 }
 
@@ -406,7 +401,8 @@ fn manual_entries_share_queue_controls_but_never_twitch_accounting() {
     assert!(e.immediate().is_none());
     let paid = enqueue(&mut e, 3);
     let state = e.snapshot();
-    assert_eq!(state["queue"][0]["eid"], a);
+    assert_eq!(state["queue"][0]["eid"], paid);
+    assert_eq!(state["personal_queue"][0]["eid"], a);
     assert_eq!(state["priority_eid"], paid);
     assert_eq!(e.order_count(), 1);
     e.play_now(paid);
@@ -431,6 +427,103 @@ fn manual_entries_share_queue_controls_but_never_twitch_accounting() {
     assert_eq!(e.current.as_ref().unwrap().meta, track(1));
     assert!(e.orders.is_empty());
     assert_eq!(e.log.len(), 1);
+    assert!(replies.try_recv().is_err());
+}
+
+#[test]
+fn clear_orders_removes_only_confirmed_waiting_requests_and_saves_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, vec![track(20)]);
+    let playing = enqueue(&mut e, 1);
+    let first = enqueue(&mut e, 2);
+    let donation = enqueue(&mut e, 4);
+    e.orders.back_mut().unwrap().origin = Origin::Donation(Donation {
+        label: "DonateX".into(),
+        test: false,
+    });
+    let test = enqueue(&mut e, 5);
+    e.orders.back_mut().unwrap().origin = Origin::Test;
+    let fulfilled = enqueue(&mut e, 6);
+    e.orders.back_mut().unwrap().fulfilled = true;
+    let last = enqueue(&mut e, 7);
+    e.enqueue_manual(track(3));
+    let manual = e.orders.back().unwrap().id;
+    e.received("checking", "viewer", "song");
+    let checking = e.checking["checking"].id;
+    let clear = json!({"cmd":"clear_orders","instance":e.instance,
+        "eids":[playing,last,first,manual,donation,test,fulfilled,checking,first]});
+
+    e.take_next();
+    let new = enqueue(&mut e, 8);
+    let selected = e.orders.front().unwrap().clone();
+    e.arm(Mode::Queue, selected);
+    let generation = e.generation;
+    let rev = e.log_rev;
+    assert_eq!(e.command(&clear).unwrap(), json!({"removed":5}));
+    assert_eq!(e.current.as_ref().unwrap().id, playing);
+    assert_eq!(e.generation, generation);
+    assert!(e.selection.is_none());
+    assert_eq!(
+        e.orders.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [new, manual]
+    );
+    assert_eq!(e.checking["checking"].id, checking);
+    assert_eq!(e.lib.peek().unwrap().1, 0);
+    assert_eq!(e.log_rev, rev + 1);
+    assert_eq!(e.log.len(), 4);
+    assert_eq!(e.log[1]["status"], "skipped");
+    assert_eq!(e.log[1]["donation"], "DonateX");
+    assert_eq!(e.log[2]["status"], "fulfilled");
+    let pending = [("2".to_owned(), false), ("7".to_owned(), false)];
+    assert_eq!(e.pending_answers(), pending);
+    assert_eq!(
+        App::new(dir.path()).0.inner.lock().pending_answers(),
+        pending
+    );
+    for reply in pending {
+        assert_eq!(replies.try_recv().unwrap(), reply);
+    }
+    assert_eq!(e.command(&clear).unwrap(), json!({"removed":0}));
+    assert!(replies.try_recv().is_err());
+    assert_eq!(e.log_rev, rev + 1);
+}
+
+#[test]
+fn clear_orders_validates_the_entire_snapshot_and_keeps_other_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let test = enqueue(&mut e, 1);
+    e.orders.back_mut().unwrap().origin = Origin::Test;
+    let keep = enqueue(&mut e, 2);
+    let selected = e.orders.back().unwrap().clone();
+    e.arm(Mode::Next, selected);
+    let target = e.target();
+    let rev = e.log_rev;
+    for command in [
+        json!({"cmd":"clear_orders","eids":[test]}),
+        json!({"cmd":"clear_orders","instance":e.instance.wrapping_add(1),"eids":[test]}),
+        json!({"cmd":"clear_orders","instance":e.instance}),
+        json!({"cmd":"clear_orders","instance":e.instance,"eids":test}),
+        json!({"cmd":"clear_orders","instance":e.instance,"eids":[test, "2"]}),
+        json!({"cmd":"clear_orders","instance":e.instance,"eids":[test, -1]}),
+    ] {
+        assert!(
+            e.command(&command)
+                .is_none_or(|reply| reply["error"].is_string())
+        );
+        assert_eq!(e.orders.len(), 2);
+    }
+    let instance = e.instance;
+    let command = |ids: Value| json!({"cmd":"clear_orders","instance":instance,"eids":ids});
+    assert_eq!(e.command(&command(json!([]))).unwrap()["removed"], 0);
+    assert_eq!(e.command(&command(json!([test]))).unwrap()["removed"], 1);
+    assert_eq!(e.target(), target);
+    assert_eq!(e.selection.as_ref().unwrap().item.id, keep);
+    assert_eq!(e.log_rev, rev);
     assert!(replies.try_recv().is_err());
 }
 
@@ -716,7 +809,8 @@ async fn failed_priority_order_leaves_the_background_and_next_order_intact() {
         id = enqueue(&mut e, 2);
         enqueue(&mut e, 3);
         assert!(
-            e.orders[1]
+            e.immediate()
+                .unwrap()
                 .ready
                 .set(Err(music::Unavailable("blocked".into())))
                 .is_ok()
@@ -726,8 +820,8 @@ async fn failed_priority_order_leaves_the_background_and_next_order_intact() {
     let e = app.inner.lock();
     assert_eq!(e.generation, generation);
     assert_eq!(e.current.as_ref().unwrap().meta, track(1));
-    assert_eq!(e.orders[0].meta, track(4));
-    assert_eq!(e.orders[1].meta, track(3));
+    assert_eq!(e.orders[0].meta, track(3));
+    assert_eq!(e.orders[1].meta, track(4));
     assert_eq!(e.immediate().unwrap().meta, track(3));
     assert_eq!(replies.try_recv().unwrap(), ("2".into(), false));
 }
@@ -822,7 +916,7 @@ async fn immediate_orders_wait_for_first_pcm_and_do_not_overtake() {
         e.lib.add(&pid, vec![bg.meta.clone()]);
         e.select_entry(bg, 0.);
         e.command(&json!({"cmd":"pause"}));
-        e.orders.extend([manual, one, two]);
+        e.orders.extend([one, two, manual]);
         assert!(e.immediate().is_none() && e.paused);
         e.command(&json!({"cmd":"pause"}));
         ids
@@ -853,13 +947,13 @@ async fn immediate_orders_wait_for_first_pcm_and_do_not_overtake() {
         assert!(e.immediate().is_none() && e.orders.len() == 2 && e.resume.is_some());
         e.command(&json!({"cmd":"skip","eid":first}));
     }
-    wait(manual).await;
+    wait(second).await;
     {
         let mut e = app.inner.lock();
         assert!(e.immediate().is_none() && e.orders.len() == 1 && e.resume.is_some());
-        e.command(&json!({"cmd":"skip","eid":manual}));
+        e.command(&json!({"cmd":"skip","eid":second}));
     }
-    wait(second).await;
+    wait(manual).await;
     worker.abort();
     server.abort();
 }
