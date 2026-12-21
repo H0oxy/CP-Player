@@ -199,7 +199,7 @@ async fn oembed(page: &str, proxy: &str, limit: Duration) -> Result<Value> {
 
 // Only send the public identifier to its provider. In particular, SoundCloud
 // private share links have a third path component or a secret_token parameter.
-fn public_page(page: &str) -> Option<String> {
+pub(super) fn public_page(page: &str) -> Option<String> {
     if page.len() > 4096 || page.contains(['\\', '\r', '\n', '\t']) {
         return None;
     }

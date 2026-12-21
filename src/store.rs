@@ -20,18 +20,32 @@ pub fn read_json(path: &Path, default: Value) -> Value {
         .unwrap_or(default)
 }
 
-fn prepare_json(path: &Path, data: &impl Serialize) -> Result<tempfile::NamedTempFile> {
+fn prepare_json(
+    path: &Path,
+    data: &impl Serialize,
+    format: impl serde_json::ser::Formatter,
+) -> Result<tempfile::NamedTempFile> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     {
         let mut writer = BufWriter::new(tmp.as_file_mut());
-        serde_json::to_writer_pretty(&mut writer, data)?;
+        data.serialize(&mut serde_json::Serializer::with_formatter(
+            &mut writer,
+            format,
+        ))?;
         writer.flush()?;
     }
     Ok(tmp)
 }
 
 pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
-    prepare_json(path, data)?.persist(path)?;
+    prepare_json(path, data, serde_json::ser::PrettyFormatter::new())?.persist(path)?;
+    Ok(())
+}
+
+// Playlists and request history are rewritten frequently and can contain
+// thousands of entries. Keep editable settings in their indented format.
+pub fn write_compact_json(path: &Path, data: &impl Serialize) -> Result<()> {
+    prepare_json(path, data, serde_json::ser::CompactFormatter)?.persist(path)?;
     Ok(())
 }
 
@@ -225,7 +239,7 @@ pub fn ensure_settings(dir: &Path, settings: &Value) -> Result<()> {
         "Не удалось создать файл настроек player.json",
         "Could not create the settings file player.json",
     );
-    prepare_json(&path, settings)
+    prepare_json(&path, settings, serde_json::ser::PrettyFormatter::new())
         .context(message)?
         .persist_noclobber(path)
         .context(message)?;
@@ -466,7 +480,39 @@ pub struct Playlist {
     pub tracks: Arc<Vec<Value>>,
 }
 
+pub fn track_keys(tracks: &[Value]) -> Vec<String> {
+    tracks
+        .iter()
+        .map(|t| {
+            t["url"]
+                .as_str()
+                .filter(|url| !url.is_empty())
+                .map(url_key)
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 impl Playlist {
+    // Both imports and history are bounded batches. Index the requested
+    // keys and scan the playlist without retaining all its normalized URLs.
+    pub fn missing_keys<'a>(&self, keys: &'a [String]) -> HashSet<&'a str> {
+        let mut missing: HashSet<_> = keys
+            .iter()
+            .map(String::as_str)
+            .filter(|key| !key.is_empty())
+            .collect();
+        for track in self.tracks.iter() {
+            if missing.is_empty() {
+                break;
+            }
+            if let Some(url) = track["url"].as_str() {
+                missing.remove(url_key(url).as_str());
+            }
+        }
+        missing
+    }
+
     // Positions from the import are hints. A drag, shuffle or removal may
     // move the track while it waits for a lookup or a batch to complete.
     pub fn pending_index(&self, index: usize, url: &str) -> Option<usize> {
@@ -545,7 +591,7 @@ impl Library {
     fn persist(&mut self) {
         // Never overwrite a library that was inaccessible at startup.
         if let Some(path) = &self.path {
-            self.record_write(write_json(path, self));
+            self.record_write(write_compact_json(path, self));
         }
     }
 
@@ -571,7 +617,11 @@ impl Library {
         };
         let rev = snapshot.rev;
         let temp = tokio::task::spawn_blocking(move || {
-            prepare_json(snapshot.path.as_ref().unwrap(), &snapshot)
+            prepare_json(
+                snapshot.path.as_ref().unwrap(),
+                &snapshot,
+                serde_json::ser::CompactFormatter,
+            )
         })
         .await
         .map_err(anyhow::Error::from)
@@ -692,20 +742,18 @@ impl Library {
 
     pub fn add(&mut self, pid: &str, tracks: Vec<Value>) -> usize {
         let Some(p) = self.get_mut(pid) else { return 0 };
-        let mut have: HashSet<_> = p
-            .tracks
-            .iter()
-            .filter_map(|t| t["url"].as_str())
-            .map(url_key)
-            .collect();
-        let old_len = p.tracks.len();
-        Arc::make_mut(&mut p.tracks).extend(tracks.into_iter().filter(|t| {
-            t["url"]
-                .as_str()
-                .is_some_and(|u| !u.is_empty() && have.insert(url_key(u)))
-        }));
-        let added = p.tracks.len() - old_len;
+        let keys = track_keys(&tracks);
+        let mut missing = p.missing_keys(&keys);
+        let added = missing.len();
         if added > 0 {
+            // Delay copy-on-write until we know the import changes the list.
+            let saved = Arc::make_mut(&mut p.tracks);
+            saved.reserve(added);
+            for (track, key) in tracks.into_iter().zip(&keys) {
+                if missing.remove(key.as_str()) {
+                    saved.push(track);
+                }
+            }
             self.save();
         }
         added
@@ -1027,7 +1075,11 @@ mod tests {
         };
         Library::flush_pending(&app.inner).await;
         assert_eq!(saved(), 2);
-        let temp = prepare_json(stale.path.as_ref().unwrap(), &stale);
+        let temp = prepare_json(
+            stale.path.as_ref().unwrap(),
+            &stale,
+            serde_json::ser::CompactFormatter,
+        );
         let mut engine = app.inner.lock();
         let lib = &mut engine.lib;
         lib.rename(&pid, "Other");
@@ -1252,6 +1304,29 @@ mod tests {
         assert_eq!(tracks[0]["url"], urls[1]);
         assert_eq!(tracks[0]["duration"], 2);
         assert_eq!(tracks[1]["duration"], 100);
+    }
+
+    #[test]
+    fn duplicate_import_keeps_the_shared_snapshot_and_first_metadata() {
+        let dir = tempdir().unwrap();
+        let mut lib = Library::load(dir.path());
+        let pid = lib.active.clone();
+        let song = json!({"url":"https://youtu.be/dQw4w9WgXcQ","title":"First"});
+        let alias = json!({"url":"https://youtube.com/watch?v=dQw4w9WgXcQ","title":"Second"});
+        let other = json!({"url":"https://example.test/other"});
+        assert_eq!(
+            lib.add(&pid, vec![song.clone(), alias.clone(), other.clone()]),
+            2
+        );
+        let shared = lib.get(&pid).unwrap().tracks.clone();
+        let rev = lib.rev;
+        assert_eq!(lib.add(&pid, vec![alias, json!({}), json!({"url":""})]), 0);
+        assert!(Arc::ptr_eq(&shared, &lib.get(&pid).unwrap().tracks));
+        assert_eq!(lib.rev, rev);
+        assert_eq!(shared.as_slice(), [song, other]);
+        let file = fs::read(dir.path().join("playlists.json")).unwrap();
+        assert_eq!(file, serde_json::to_vec(&lib).unwrap());
+        assert_eq!(Library::load(dir.path()).get(&pid).unwrap().tracks, shared);
     }
 
     #[test]

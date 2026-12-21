@@ -88,11 +88,11 @@ impl Engine {
         // Once present, the rescue copy is authoritative across a crash.
         let recovering = rescue.try_exists()?;
         if recovering {
-            store::write_json(&rescue, &self.log)?;
+            store::write_compact_json(&rescue, &self.log)?;
         }
-        if let Err(e) = store::write_json(&path, &self.log) {
+        if let Err(e) = store::write_compact_json(&path, &self.log) {
             if !recovering {
-                store::write_json(&rescue, &self.log).context(crate::i18n::text(
+                store::write_compact_json(&rescue, &self.log).context(crate::i18n::text(
                     "Не удалось записать и резервную копию. Решения пока только в памяти",
                     "Could not save the backup either. Request decisions are only in memory",
                 ))?;

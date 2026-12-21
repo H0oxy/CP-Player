@@ -1,5 +1,7 @@
 # Bugs and pitfalls
 
+[Memory, audio cache and disk activity](resource-usage.md)
+
 [Luma reliability checks and import measurements](audit-fixes-luma.md)
 
 [Paid requests, reconnects and duplicates](donations.md)

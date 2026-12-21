@@ -218,6 +218,9 @@ fn fast_probe(url: &str) -> bool {
 impl Source {
     fn decoder(&self, stream: &Stream, seek: f64, fast: bool) -> Result<Child> {
         let mut cmd = ffmpeg();
+        // Each parked decoder otherwise keeps a per-core worker pool for
+        // simple stereo conversion, volume and limiting.
+        cmd.args(["-filter_threads", "1"]);
         if let Some(path) = &self.local {
             cmd.args(["-protocol_whitelist", "file"]);
             if seek > 0. {
@@ -648,6 +651,23 @@ impl Standby {
 }
 
 impl Data {
+    fn oldest_idle(&self) -> Option<usize> {
+        self.ready
+            .iter()
+            .position(|c| Arc::strong_count(&c.path) == 1)
+    }
+
+    fn store_copy(&mut self, copy: Cached) {
+        self.ready.retain(|entry| entry.key != copy.key);
+        if self.ready.len() >= 12 {
+            // Removing a pinned recording frees no space and makes a seek
+            // or a repeat download another copy of a file we still hold.
+            self.ready.remove(self.oldest_idle().unwrap_or(0));
+        }
+        self.ready.push_back(copy);
+        self.prime();
+    }
+
     fn prime(&mut self) {
         let mut old = std::mem::take(&mut self.decoders);
         for (index, next) in self.next.iter().enumerate() {
@@ -836,14 +856,10 @@ impl Cache {
             if let Ok(permit) = take() {
                 return Ok(permit);
             }
-            let index = data
-                .ready
-                .iter()
-                .position(|c| Arc::strong_count(&c.path) == 1)
-                .context(crate::i18n::text(
-                    "кэш занят активными треками",
-                    "the cache is full of tracks currently in use",
-                ))?;
+            let index = data.oldest_idle().context(crate::i18n::text(
+                "кэш занят активными треками",
+                "the cache is full of tracks currently in use",
+            ))?;
             data.ready.remove(index);
         }
     }
@@ -936,14 +952,7 @@ impl Cache {
                 {
                     Ok(copy) => {
                         let path = copy.path.clone();
-                        let mut d = cache.data.lock();
-                        d.ready.retain(|entry| entry.key != key);
-                        d.ready.push_back(copy);
-                        if d.ready.len() > 12 {
-                            d.ready.pop_front();
-                        }
-                        d.prime();
-                        drop(d);
+                        cache.data.lock().store_copy(copy);
                         cache.downloaded.notify_waiters();
                         Some(path)
                     }
@@ -977,7 +986,7 @@ impl Cache {
             let gains = cache.gains.clone();
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                if let Err(e) = store::write_json(&gains, &levels) {
+                if let Err(e) = store::write_compact_json(&gains, &levels) {
                     crate::log(format!("loudness.json: {e}"))
                 }
             })
@@ -999,6 +1008,23 @@ async fn download(cache: &Cache, t: &Track, expected: f64) -> Result<(CacheFile,
         return download_stream(cache, t, stream, expected).await;
     }
     result
+}
+
+// Pipe reads can be much smaller than a disk write. Fill the existing
+// buffer before scheduling a file operation, including the final short tail.
+async fn read_cache_block(
+    audio: &mut (impl AsyncRead + Unpin),
+    chunk: &mut [u8],
+) -> std::io::Result<usize> {
+    let mut used = 0;
+    while used < chunk.len() {
+        let n = audio.read(&mut chunk[used..]).await?;
+        if n == 0 {
+            break;
+        }
+        used += n;
+    }
+    Ok(used)
 }
 
 async fn download_stream(
@@ -1034,7 +1060,8 @@ async fn download_stream(
     let save = async {
         let mut chunk = vec![0u8; 64 * 1024];
         loop {
-            let n = audio.read(&mut chunk).await?;
+            let limit = chunk.len().min(FILE_BYTES - entry.bytes.num_permits() + 1);
+            let n = read_cache_block(&mut audio, &mut chunk[..limit]).await?;
             if n == 0 {
                 break;
             }
@@ -1047,6 +1074,9 @@ async fn download_stream(
             );
             entry.bytes.merge(cache.reserve(n)?);
             file.write_all(&chunk[..n]).await?;
+            if n < limit {
+                break;
+            }
         }
         file.flush().await?;
         Ok::<_, anyhow::Error>(child.wait().await?)
@@ -1090,6 +1120,8 @@ async fn measure_gain(path: &Path) -> Option<f64> {
     cmd.args([
         "-hide_banner",
         "-nostats",
+        "-filter_threads",
+        "1",
         "-protocol_whitelist",
         "file",
         "-i",
@@ -1214,6 +1246,47 @@ mod tests {
     }
 
     #[test]
+    fn file_limit_keeps_active_copies_usable_for_seeks() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path());
+        let insert = |id: usize| {
+            let key = id.to_string();
+            let copy = Cached {
+                path: Arc::new(CacheFile {
+                    path: tempfile::NamedTempFile::new_in(dir.path())
+                        .unwrap()
+                        .into_temp_path(),
+                    bytes: cache.reserve(1).unwrap(),
+                }),
+                track: track(key.clone(), 2),
+                key,
+                seconds: 2.,
+            };
+            cache.data.lock().store_copy(copy);
+        };
+        for id in 0..12 {
+            insert(id);
+        }
+        let playing = cache.file("0").unwrap();
+        insert(12);
+        assert!(Arc::ptr_eq(&playing.path, &cache.file("0").unwrap().path));
+        assert!(cache.file("1").is_none());
+        assert_eq!(cache.bytes.available_permits(), CACHE_BYTES - 12);
+        drop(playing);
+        insert(13);
+        assert!(cache.file("0").is_none());
+
+        // Even when every file is pinned the index stays bounded, and
+        // evicted bytes remain charged until the last reader releases them.
+        let held = cache.data.lock().ready.clone();
+        insert(14);
+        assert_eq!(cache.data.lock().ready.len(), 12);
+        assert_eq!(cache.bytes.available_permits(), CACHE_BYTES - 13);
+        drop(held);
+        assert_eq!(cache.bytes.available_permits(), CACHE_BYTES - 12);
+    }
+
+    #[test]
     fn byte_limit_accounts_for_active_and_incomplete_files() {
         let dir = tempfile::tempdir().unwrap();
         let mut cache = Cache::new(dir.path());
@@ -1273,6 +1346,21 @@ mod tests {
                 .is::<ShortRecording>()
         );
         assert!(cache.file("song").is_none());
+    }
+
+    #[tokio::test]
+    async fn cache_batches_short_pipe_reads_without_losing_the_tail() {
+        let input: Vec<u8> = (0..=255).cycle().take(128 * 1024 + 19).collect();
+        let parts = input.chunks(4096).map(Ok::<_, std::io::Error>);
+        let mut audio = tokio_util::io::StreamReader::new(futures_util::stream::iter(parts));
+        let mut chunk = vec![0; 64 * 1024];
+        let mut output = Vec::new();
+        for expected in [65536, 65536, 19, 0] {
+            let n = read_cache_block(&mut audio, &mut chunk).await.unwrap();
+            assert_eq!(n, expected);
+            output.extend_from_slice(&chunk[..n]);
+        }
+        assert_eq!(output, input);
     }
 
     #[tokio::test]

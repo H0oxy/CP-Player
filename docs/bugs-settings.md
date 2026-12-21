@@ -53,6 +53,31 @@ explicit opt-out. A saved playlist remains intact. The portable smoke test
 loads its offline recording as a saved playlist and checks that adding the
 same loopback URL as a new import fails.
 
+## Cover links and Jam
+
+The OBS dock may not open a new browser tab. The main cover sends the
+player instance and entry ID to `open_track`. Luma opens the current
+HTTP(S) page in the system browser. The desktop action ignores URLs in
+the command and refuses a stale entry or a URL containing credentials.
+
+Jam requests a YouTube mix or SoundCloud recommendations for a public
+track on an enabled source. The extractor reads at most 20 entries and
+the dock shows up to ten. If YouTube returns only the seed, try its music
+mix within the same 18-second budget. The search uses the configured proxy.
+No browser cookies or private sharing tokens are needed.
+
+Results use the same eight-search, five-minute cache as title searches.
+The dialog stays attached to the named seed when playback advances.
+Adding a selection uses server metadata in display order. A batch checks
+the current source settings, blocklist, queue and manual limit. Successful
+rows stay checked if another row fails. Nothing replaces the playing song.
+
+Tests cover aliases, live and private tracks, stale actions, opening a
+second search, queue changes, blocked rows and retrying a partial batch.
+An isolated check using the bundled yt-dlp returned ten tracks each from
+YouTube and SoundCloud and queued them in order. Availability and ranking
+depend on the service.
+
 ## Stop-list titles
 
 Link rules used to display the raw URL, making tracks hard to identify.

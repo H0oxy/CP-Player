@@ -900,7 +900,10 @@ function applyState(s, pushed) {
   I.classList.toggle("mist",s.widget_theme==="mist");
   placement = s.canvas?.[density] || null;
   placeWidget();
-  if (s.widget !== "off" && typeof Artwork !== "undefined") Artwork.warm(s);
+  if (typeof Artwork !== "undefined") {
+    if (s.widget !== "off") Artwork.warm(s);
+    else if (mode !== "off") Artwork.warm({});
+  }
   if (s.instance !== instance) {
     resetPlayer(); instance = s.instance; failedClip = null;
     connectOrders(s.orders_seq || 0);

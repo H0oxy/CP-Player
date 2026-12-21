@@ -435,6 +435,43 @@ fn manual_entries_share_queue_controls_but_never_twitch_accounting() {
 }
 
 #[test]
+fn history_marks_repeated_aliases_without_exposing_private_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    let url = "https://youtu.be/dQw4w9WgXcQ";
+    e.lib.add(&pid, vec![json!({"url":url})]);
+    e.log = [
+        json!({"id":1,"status":"played","url":url}),
+        json!({"id":2,"status":"played","url":"https://example.test/other"}),
+        json!({"id":3,"status":"refused","url":""}),
+        json!({"id":4,"status":"pending","url":"https://youtube.com/watch?v=dQw4w9WgXcQ",
+            "decision":"played","oid":"order","broadcaster_id":"channel","reward_id":"reward"}),
+    ]
+    .into();
+    e.save_history();
+    let saved = fs::read(dir.path().join("history.json")).unwrap();
+    assert_eq!(saved, serde_json::to_vec(&e.log).unwrap());
+    let history = e.history();
+    let rows = history["items"].as_array().unwrap();
+    let liked: Vec<_> = rows.iter().map(|r| r["liked"].as_bool().unwrap()).collect();
+    assert_eq!(liked, [true, false, false, true]);
+    for key in ["decision", "oid", "broadcaster_id", "reward_id"] {
+        assert!(rows[0].get(key).is_none());
+    }
+    assert_eq!(e.pending_answers(), [("order".to_owned(), true)]);
+    e.lib.remove(&pid, url);
+    assert!(
+        e.history()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["liked"] == false)
+    );
+}
+
+#[test]
 fn failed_history_is_recovered_before_twitch_can_issue_a_refund() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.json");

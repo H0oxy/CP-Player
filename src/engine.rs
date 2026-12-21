@@ -563,32 +563,26 @@ impl Engine {
     }
 
     pub fn history(&self) -> Value {
-        let liked: HashSet<_> = self
-            .lib
-            .like_target()
-            .into_iter()
-            .flat_map(|p| p.tracks.iter())
-            .map(|t| url_key(string(t, "url")))
-            .collect();
-        let items: Vec<_> = self
-            .log
-            .iter()
-            .rev()
-            .take(200)
-            .cloned()
-            .map(|mut v| {
-                if let Some(fields) = v.as_object_mut() {
-                    fields.remove("oid");
-                    fields.remove("decision");
-                    fields.remove("broadcaster_id");
-                    fields.remove("reward_id");
-                }
-                let url = string(&v, "url");
-                v["liked"] = json!(!url.is_empty() && liked.contains(&url_key(url)));
-                v
-            })
-            .collect();
-        json!({"rev":self.log_rev,"items":items})
+        let mut items: Vec<_> = self.log.iter().rev().take(200).cloned().collect();
+        let keys = store::track_keys(&items);
+        let missing = self.lib.like_target().map(|p| p.missing_keys(&keys));
+        for (row, key) in items.iter_mut().zip(&keys) {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("oid");
+                fields.remove("decision");
+                fields.remove("broadcaster_id");
+                fields.remove("reward_id");
+            }
+            row["liked"] = Value::Bool(
+                !key.is_empty()
+                    && missing
+                        .as_ref()
+                        .is_some_and(|set| !set.contains(key.as_str())),
+            );
+        }
+        let mut history = json!({"rev":self.log_rev});
+        history["items"] = Value::Array(items);
+        history
     }
 
     fn playlist_entry(&mut self, pid: &str, index: usize) -> Option<Entry> {
@@ -1408,6 +1402,21 @@ impl Engine {
         self.playback.clone()
     }
 
+    pub fn current_url(&self, eid: u64) -> Option<&str> {
+        self.current
+            .as_ref()
+            .filter(|e| e.id == eid)
+            .map(Entry::url)
+    }
+
+    pub fn queued_keys(&self) -> HashSet<String> {
+        self.orders
+            .iter()
+            .chain(&self.current)
+            .map(Entry::key)
+            .collect()
+    }
+
     pub fn clip(&self, eid: u64, seek: f64) -> Option<tokio::process::Child> {
         let cur = self.current.as_ref()?;
         if self.paused || cur.id != eid || !seek.is_finite() {
@@ -1522,9 +1531,10 @@ impl Engine {
     }
 
     pub fn widget_snapshot(&self) -> Value {
-        let mut state = json!({"lang":crate::i18n::language(&self.s),"cover_preload":self.cover_preload(),"instance":self.instance,"now":self.now(false),"paused":self.paused,
+        let mut state = json!({"lang":crate::i18n::language(&self.s),"cover_preload":self.cover_preload(),"instance":self.instance,"paused":self.paused,
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "widget":self.s["widget_mode"],"widget_theme":self.s["widget_theme"],"expand":self.s["widget_expand"]});
+        state["now"] = self.now(false).unwrap_or_default();
         if self.s["widget_theme"] == "glass" {
             state["glass_active"] = json!(self.obs.bridge["drawing"] == true);
         }
@@ -1532,13 +1542,12 @@ impl Engine {
             state["canvas"] = self.obs.views.clone();
         }
         if self.s["widget_theme"] == "poster" {
-            state["poster_cards"] = json!(self.poster_cards());
+            state["poster_cards"] = Value::Array(self.poster_cards());
         }
         state
     }
 
     pub fn snapshot(&self) -> Value {
-        let now = self.now(true);
         let upcoming: Vec<_> = self
             .lib
             .upcoming()
@@ -1567,18 +1576,24 @@ impl Engine {
                 view
             })
             .collect();
-        json!({"lang":crate::i18n::language(&self.s),"language":self.s["language"],"cover_preload":self.cover_preload(),"instance":self.instance,"now":now,"paused":self.paused,"added":self.added,"hist":self.log_rev,
+        let mut state = json!({"lang":crate::i18n::language(&self.s),"language":self.s["language"],"cover_preload":self.cover_preload(),"instance":self.instance,"paused":self.paused,"added":self.added,"hist":self.log_rev,
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
-            "queue":queue,"next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
-            "upcoming":upcoming, "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
-            "poster_cards":self.poster_cards(),
-            "pending":self.pending_view(),
+            "next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
+            "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "bridge":self.obs.bridge,"bridge_removing":self.obs.removal.is_some(),"glass_active":self.obs.bridge["drawing"]==true,
             "canvas":self.obs.views,"obs_status":self.obs.status,"obs_canvas":self.s["obs_canvas"],
             "stream_device":!string(&self.s,"device_stream").is_empty(),"widget_theme":self.s["widget_theme"],
-            "widget":self.s["widget_mode"],"expand":self.s["widget_expand"]})
+            "widget":self.s["widget_mode"],"expand":self.s["widget_expand"]});
+        // Move the existing views into the response. json! would serialize
+        // these owned values into another complete tree on every clock tick.
+        state["now"] = self.now(true).unwrap_or_default();
+        state["queue"] = Value::Array(queue);
+        state["upcoming"] = Value::Array(upcoming);
+        state["poster_cards"] = Value::Array(self.poster_cards());
+        state["pending"] = self.pending_view().unwrap_or_default();
+        state
     }
 }
 

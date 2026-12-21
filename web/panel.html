@@ -32,7 +32,16 @@ main{margin-left:var(--left);height:100dvh;overflow:auto;isolation:isolate;posit
 .wash::before,.preview::before{content:"";position:absolute;inset:-35%;background-image:var(--cover);background-position:50% 46%;background-size:cover;filter:blur(75px) saturate(1.34);opacity:.62;animation:fade .55s}
 .wash::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,#1910241c,rgba(16,12,22,.55) 92%),linear-gradient(0deg,#111114 0%,rgba(17,17,20,.62) 13%,rgba(17,17,20,.12) 76%)}
 .hero{--size:clamp(200px,min(22vw,30vh),310px);display:grid;grid-template-columns:var(--size) minmax(0,1fr);grid-template-areas:"art meta" "art time" "art buttons";grid-template-rows:1fr auto auto;gap:0 clamp(26px,3.2vw,56px);align-items:center;padding-top:clamp(30px,5.1vh,60px);padding-bottom:clamp(28px,4.6vh,60px)}
-.bigart{grid-area:art;position:relative;isolation:isolate;border-radius:6.4%;box-shadow:0 14px 30px #0006,0 3px 7px #0003;aspect-ratio:1;align-self:center}
+.bigart{display:block;grid-area:art;position:relative;isolation:isolate;border-radius:6.4%;box-shadow:0 14px 30px #0006,0 3px 7px #0003;aspect-ratio:1;width:100%;align-self:center}
+.bigart:disabled{opacity:1}.open-art{display:grid;place-items:center;position:absolute;inset:0;z-index:1;border-radius:inherit;color:white;background:#100b20a3;opacity:0;transition:opacity .16s}
+.open-art svg{width:clamp(24px,34%,48px);height:auto;aspect-ratio:1}
+.bigart:enabled:is(:hover,:focus-visible,:active) .open-art{opacity:1}
+#b-jam{flex:none;padding:5px 10px;gap:5px;min-height:28px;border-radius:16px;font-size:13px;font-weight:600;background:#ffffff16;color:#f6eeff;box-shadow:inset 0 0 0 1px #ffffff18}
+#b-jam:hover{background:#ffffff30}#b-jam svg{width:17px;height:17px}
+@media(max-width:680px){.meta>.between{gap:4px}#b-jam{font-size:12px;padding:4px 8px;gap:4px}}
+@media(max-width:320px){#b-jam svg{display:none}}
+@media(min-width:681px){.meta .playing{flex-shrink:0;max-width:45%}}
+@media(max-width:350px){#jam-all svg{display:none}#jam-all{padding-inline:6px}}
 .bigart img{width:100%;height:100%;border-radius:inherit}.bigart:after,.artbox:after{content:"";position:absolute;pointer-events:none;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #ffffff1f}
 .meta{grid-area:meta;align-self:center;padding:1px 0 4px;min-width:0}.origin{font-size:14px;font-weight:550;gap:7px;color:#e3dfea;margin-left:auto;max-width:50%;justify-content:flex-end}.origin svg{width:16px;height:16px}.origin:hover{color:white}.playing{font-size:14px;color:rgb(var(--art));font-weight:620;letter-spacing:-.01em;white-space:nowrap;gap:8px}
 .meta h1{font-weight:680;letter-spacing:-.038em;font-size:clamp(34px,min(3.75vw,5.65vh),56px);margin:clamp(14px,2.4vh,30px) 0 4px;line-height:1.1}.meta h1.long{font-size:clamp(27px,3.1vw,43px)}.artist{font-size:clamp(18px,1.64vw,24px);font-weight:450;color:#dedbe5cf;letter-spacing:-.02em}
@@ -217,6 +226,15 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
 .found{margin-top:2px}
 .found .item{background:var(--bg)}
 .found .mini.ok{color:var(--ok)}
+#jam-seed{font-size:14px;color:var(--mute);margin:-9px 0 14px}
+#jam-all{width:100%;min-height:38px}
+#jam-status:empty{display:none}
+#jam-found .item{background:none;gap:10px;padding-block:10px}
+#jam-found .item:last-child{border-bottom:0}
+#jam-found .t{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px}
+#jam-found .mini{background:#ffffff0e;color:var(--lilac)}
+#jam-found .mini:hover{background:#ffffff21}
+#jam-found .mini.ok{opacity:1;color:var(--ok);background:none}
 
 
 /* Рабочие элементы дока. */
@@ -631,6 +649,8 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path d="M13 4h7v7m0-7L10 14m-1-9H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="i-jam" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M8 7.5a6 6 0 0 0 0 9m8-9a6 6 0 0 1 0 9M5 4.8a10 10 0 0 0 0 14.4M19 4.8a10 10 0 0 1 0 14.4"/></symbol>
   <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M12 6v13M9 19h6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
@@ -684,11 +704,15 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <div class="wash" id="np-bg"></div>
     <div class="canvas">
       <div class="hero">
-        <div class="bigart"><img id="np-cover" class="hidden" alt=""><div id="np-nocover"><svg class="i" aria-hidden="true"><use href="#i-note"/></svg></div></div>
+        <button class="bigart" id="np-open" disabled title="Открыть трек в браузере" aria-label="Открыть трек в браузере">
+          <img id="np-cover" class="hidden" alt=""><span id="np-nocover"><svg class="i" aria-hidden="true"><use href="#i-note"/></svg></span>
+          <span class="open-art" aria-hidden="true"><svg class="i"><use href="#i-open"/></svg></span>
+        </button>
         <div class="meta">
           <div class="between">
             <div class="flex playing"><span class="wave" id="now-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="state" class="cut" role="status">Сейчас играет</span></div>
             <button class="origin" id="np-chip"><span></span></button>
+            <button id="b-jam" class="hidden" title="Найти похожие треки" aria-label="Джем — найти похожие треки" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-jam"/></svg>Джем</button>
           </div>
           <h1 class="cut" id="np-title">Тишина</h1>
           <div class="artist cut" id="np-artist">Заказов нет, плейлист пуст</div>
@@ -1103,6 +1127,12 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 <dialog id="menu" aria-labelledby="menu-title">
   <div class="dhead between"><h2 id="menu-title"></h2><button id="dismiss" class="icon tiny" title="Закрыть" aria-label="Закрыть"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div id="menu-items"></div>
+  <div id="jam" class="hidden">
+    <p id="jam-seed" class="cut"></p>
+    <button class="pbtn hidden" id="jam-all"><svg aria-hidden="true"><use href="#i-plus"/></svg>Добавить все в очередь</button>
+    <div id="jam-status" class="status" role="status"></div>
+    <ul class="list found" id="jam-found"></ul>
+  </div>
 
   <div id="pl-new" class="field hidden"><input class="inp" id="pl-new-name" placeholder="Название плейлиста" maxlength="60">
     <button class="pbtn" id="pl-new-ok">Создать</button></div>
@@ -1148,10 +1178,10 @@ function thumb(src) {
   return img;
 }
 
-async function post(path, data, keepalive = false) {
+async function post(path, data, keepalive = false, signal) {
   try {
     const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Luma": "1"},
-                                 body: JSON.stringify(data), keepalive});
+                                 body: JSON.stringify(data), keepalive, signal});
     if (!r.ok) return {ok: false, error: tr("Ошибка запроса ({0})", r.status)};
     return await r.json();
   } catch { return {ok: false, error: tr("Плеер не отвечает")}; }
@@ -1198,7 +1228,7 @@ const menu = $("menu");
 function openMenu(title, actions=[], panel="menu-items") {
   text("menu-title", title);
   $("menu-items").replaceChildren(...actions);
-  for (const id of ["menu-items","q-import","pl-new"]) $(id).classList.toggle("hidden", id !== panel);
+  for (const id of ["menu-items","q-import","pl-new","jam"]) $(id).classList.toggle("hidden", id !== panel);
   if (!menu.open) menu.showModal();
 }
 function choice(symbol, label, action, danger=false) {
@@ -1248,6 +1278,11 @@ function openSheet(name) {
 }
 let tab = "now", detail = false;
 function setDetail(open) {
+  if (detail && !open) {
+    // Drop the row handlers and images while the playlist editor is hidden.
+    $("pl-tracks").replaceChildren();
+    $("pl-cover").replaceChildren();
+  }
   detail = open;
   if (!open) resetPlaylistDelete();
   $("detail").classList.toggle("hidden", !open);
@@ -1266,6 +1301,7 @@ function go(name, open = false) {
     clearBan();
   }
   tab = name;
+  if (changed && updates) subscribe();
   if (name !== "lists" || !open) setDetail(false);
   document.querySelectorAll(".tab").forEach(b => {
     const on = b.dataset.tab === name;
@@ -1417,6 +1453,7 @@ function showGallery(button) {
   const from = open ? controls : gallery, to = open ? gallery : controls;
   const start = pane.offsetHeight;
   galleryButton = button;
+  if (updates) subscribe();
   inspectTile(null);
   if (open) {
     pane.append(gallery);
@@ -1523,14 +1560,23 @@ function drawMeter(levels) {
   }
 }
 
-let updates = null, lastPush = -Infinity;
+let updates = null, lastPush = -Infinity, streamingLevels = false;
 const liveUpdates = () => updates?.readyState === 1 && performance.now() - lastPush < 1600;
 function subscribe() {
-  if (updates || typeof EventSource === "undefined") return;
-  updates = new EventSource("/api/updates?stereo=true");
-  updates.addEventListener("levels", event => drawMeter(JSON.parse(event.data)));
-  updates.addEventListener("error", clearMeter);
-  updates.addEventListener("state", event => {
+  // Keep the clock and queue live everywhere. Only the player and gallery
+  // need the server to calculate and send spectrum samples every 17 ms.
+  const stereo = !document.hidden && (tab === "now" || !!galleryButton);
+  if (typeof EventSource === "undefined" || (updates && streamingLevels === stereo)) return;
+  updates?.close();
+  streamingLevels = stereo;
+  if (!stereo) clearMeter();
+  const source = updates = new EventSource("/api/updates?stereo=" + stereo);
+  if (stereo) source.addEventListener("levels", event => {
+    if (source === updates) drawMeter(JSON.parse(event.data));
+  });
+  source.addEventListener("error", () => { if (source === updates) clearMeter(); });
+  source.addEventListener("state", event => {
+    if (source !== updates) return;
     const s = JSON.parse(event.data);
     lastPush = performance.now();
     stateApplied = ++stateRequest;
@@ -1757,6 +1803,8 @@ function renderNow(s) {
     }
   }
   renderCover(s, changed);
+  $("np-open").disabled = !/^https?:\/\/[^\s/]+/i.test(n?.url || "");
+  $("b-jam").classList.toggle("hidden", $("np-open").disabled);
   refreshGallery();
   base = n?.elapsed || 0; at = performance.now(); dur = n?.duration || 0; moving = !!n?.playing;
   const playing = !!n && !s.paused, label = playing ? tr("Пауза") : tr("Продолжить");
@@ -2102,6 +2150,11 @@ addEventListener("resize",()=>cancelSort());
 document.addEventListener("keydown",e => { if (e.key==="Escape") cancelSort(); });
 /* --- перемотка --- */
 const currentTrack = () => ({instance: S?.instance, eid: S?.now?.eid ?? null});
+$("np-open").onclick = async () => {
+  if ($("np-open").disabled) return;
+  const result = await post("/api/cmd", {cmd:"open_track", ...currentTrack()});
+  if (!result.ok) toast(result.error);
+};
 let seekTo = null, seekTarget;  // секунда и трек, выбранный при нажатии
 const sk = $("np-seek");
 const canSeek = () => !!(S && S.now) && dur > 0;
@@ -2370,6 +2423,77 @@ function trackUrl(text) {
   if (/^https?:\/\//i.test(text)) return text.replace(/^https?/i, scheme => scheme.toLowerCase());
   return /^[\w-]+(\.[\w-]+)+\/\S*$/.test(text) ? "https://" + text : null;
 }
+function resultRow(t, add) {
+  const details = [t.artist, t.duration ? fmt(t.duration) : ""].filter(Boolean).join(" · ");
+  return h("li", {class:"item"}, t.thumbnail ? thumb(t.thumbnail) : h("span",{class:"thumb"},icon("note")),
+    h("div", {class:"it"}, h("div", {class:"t", text:t.title, title:t.title}),
+      details && h("div", {class:"s cut", text:details, title:details})), add);
+}
+let jamRequest;
+function clearJam() {
+  jamRequest?.abort();
+  jamRequest = null;
+  $("jam-found").replaceChildren();
+  $("jam-all").onclick = null;
+  statusLabels.delete($("jam-status"));
+}
+menu.addEventListener("close", () => { if (!menu.open && jamRequest) clearJam(); });
+$("b-jam").onclick = async () => {
+  if (!S?.now?.url) return;
+  clearJam();
+  const request = jamRequest = new AbortController();
+  const {instance, eid} = currentTrack();
+  const active = () => jamRequest === request && menu.open && instance === S?.instance && !$("jam").classList.contains("hidden");
+  const all = $("jam-all"), status = $("jam-status");
+  openMenu(tr("Похожие треки"), [], "jam");
+  menu.scrollTop = 0;
+  $("jam-seed").title = $("jam-seed").textContent = [S.now.title, S.now.artist].filter(Boolean).join(" · ");
+  all.classList.add("hidden");
+  status.className = "status";
+  statusText(status, () => tr("Ищу похожие треки…"));
+  const result = await post("/api/cmd", {cmd:"jam", instance, eid}, false, request.signal);
+  if (!active()) return;
+  if (!result.results?.length || result.instance !== instance) {
+    status.className = "status err";
+    statusText(status, () => result.error || tr("Не получилось"));
+    return;
+  }
+  const buttons = new Map();
+  const setBusy = busy => {
+    all.disabled = busy || !buttons.size;
+    for (const button of buttons.values()) button.disabled = busy;
+  };
+  async function enqueue(urls) {
+    if (all.disabled) return;
+    setBusy(true);
+    const r = await post("/api/cmd", {cmd:"jam_add", instance, search_id:result.search_id, urls});
+    if (r.added?.length && !liveUpdates()) tick();
+    if (!active()) return;
+    for (const url of [...(r.added || []), ...(r.skipped || [])]) {
+      const button = buttons.get(url);
+      if (!button) continue;
+      buttons.delete(url);
+      button.classList.add("ok");
+      button.replaceChildren(icon("check"));
+      button.title = tr("В очереди");
+      button.setAttribute("aria-label",button.title);
+    }
+    setBusy(false);
+    const count = result.results.length - buttons.size;
+    status.className = r.ok ? "status ok" : "status err";
+    statusText(status, () => [count && tr("В очереди {0} из {1}",count,result.results.length), r.error].filter(Boolean).join(". "));
+  }
+  $("jam-found").replaceChildren(...result.results.map(t => {
+    const add = h("button",{class:"mini", title:tr("В очередь"), "aria-label":tr("В очередь") + " · " + t.title},icon("plus"));
+    buttons.set(t.url, add);
+    add.onclick = () => enqueue([t.url]);
+    return resultRow(t, add);
+  }));
+  statusText(status, () => tr("Выберите трек для очереди"));
+  all.onclick = () => enqueue([...buttons.keys()]);
+  setBusy(false);
+  all.classList.remove("hidden");
+};
 async function search(q, queue = false) {  // название — 5 вариантов с YouTube, стример выбирает
   const instance = S?.instance;
   const btn = $(queue ? "q-submit" : "pl-add"), st = $(queue ? "q-status" : "pl-status"), ul = $(queue ? "q-found" : "pl-found");
@@ -2392,9 +2516,7 @@ async function search(q, queue = false) {  // название — 5 вариа�
       if (a.ok && !a.banned) { add.classList.add("ok"); add.replaceChildren(icon("check")); st.className = "status ok"; statusText(st,() => queue || a.added ? tr("Добавлено: ") + t.title : tr("Уже в плейлисте")); }
       else { add.disabled = false; st.className = "status err"; statusText(st,() => a.error || (a.banned ? tr("Трек в чёрном списке") : tr("Не получилось"))); }
     };
-    return h("li", {class: "item"}, thumb(t.thumbnail),
-      h("div", {class: "it"}, h("div", {class: "t", text: t.title, title: t.title}),
-        h("div", {class: "s", text: [t.artist, t.duration ? fmt(t.duration) : ""].filter(Boolean).join(" · ")})), add);
+    return resultRow(t, add);
   }), h("li", {class: "next"}, h("button", {class: "gbtn", onclick: () => ul.classList.add("hidden")}, icon("x"), tr("Скрыть"))));
 }
 async function addLink() {
@@ -3406,7 +3528,10 @@ for (const id of ["tw-title","tw-cost","tw-cd","tw-prompt"]) {
   };
 }
 addEventListener("pagehide",flushEdits);
-document.addEventListener("visibilitychange", () => { if (document.hidden) flushEdits(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) flushEdits();
+  if (updates) subscribe();
+});
 document.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
   const text = $(b.dataset.copy).textContent;
   try { await navigator.clipboard.writeText(text); }
@@ -3440,6 +3565,7 @@ function syncLanguage(s) {
   if (sheet.open) labelSheet(sheet.dataset.view);
   if (menu.open && !$("pl-new").classList.contains("hidden")) text("menu-title",tr("Новый плейлист"));
   if (menu.open && !$("q-import").classList.contains("hidden")) text("menu-title",tr("Добавить в очередь"));
+  if (menu.open && !$("jam").classList.contains("hidden")) text("menu-title",tr("Похожие треки"));
   if (editRid == null) text("tw-form-title",tr("Новая награда"));
   else text("tw-form-title",tr("Изменить «{0}»",tw?.rewards.find(r => r.id === editRid)?.title || $("tw-title").value));
   for (const {showMethod} of providerFields.values()) showMethod();

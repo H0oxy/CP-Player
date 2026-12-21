@@ -1,6 +1,7 @@
-// One cache per OBS browser source. Keep a decoded image and a reusable URL even for no-store CDN responses.
+// One cache per OBS browser source. Keep reusable URLs even for no-store CDN responses.
 const Artwork = (() => {
   const cache = new Map();
+  const playback = new Set();
   function candidates(src) {
     const yt = /^https?:\/\/(?:i\d?\.ytimg\.com|img\.youtube\.com)\/vi(?:_webp)?\/([\w-]{11})\/((?:maxres|sd|hq|mq)?default|hq720)\.(?:jpg|webp)(?:[?#]|$)/i.exec(src);
     if (yt) {
@@ -31,9 +32,9 @@ const Artwork = (() => {
       const timer = setTimeout(() => entry.controller.abort(), budget);
       try {
         const response = await fetch(url,{credentials:"omit",cache:"force-cache",signal:entry.controller.signal});
-        if (!response.ok) continue;
+        if (entry.closed || !response.ok) continue;
         const blob = await response.blob();
-        if (blob.size > 6*1024*1024 || !/^image\/(jpeg|png|webp|avif|gif)$/i.test(blob.type)) continue;
+        if (entry.closed || blob.size > 6*1024*1024 || !/^image\/(jpeg|png|webp|avif|gif)$/i.test(blob.type)) continue;
         const img = new Image();
         img.src = objectURL = URL.createObjectURL(blob);
         await img.decode();
@@ -57,27 +58,44 @@ const Artwork = (() => {
       entry.retryAt = Date.now()+60000;
     }
   }
-  function get(src) {
-    const urls = candidates(src), key = urls[0];
+  function get(src, urls = candidates(src)) {
+    const key = urls[0];
     let entry = cache.get(key);
     cache.delete(key);
     if (!entry || (entry.retryAt && entry.retryAt <= Date.now())) {
       entry = {controller:new AbortController(), preview:urls[0] !== src ? src : ""};
       entry.done = load(entry,urls,src);
+    } else if (entry.url && !entry.image) {
+      entry.image = new Image();
+      entry.image.src = entry.url;
+      entry.done = entry.image.decode().catch(() => {}); // The URL remains usable if predecoding fails.
     }
     cache.set(key,entry);
     if (cache.size > 12) {
-      const [old, item] = cache.entries().next().value;
-      cache.delete(old);
-      item.closed = true;
-      item.controller.abort();
-      if (item.url?.startsWith("blob:")) URL.revokeObjectURL(item.url);
+      // Scrolling through playlist tiles must not evict playback or its lookahead.
+      for (const [old,item] of cache) {
+        if (playback.has(old)) continue;
+        cache.delete(old);
+        item.closed = true;
+        item.controller.abort();
+        item.image = null;
+        if (item.url?.startsWith("blob:")) URL.revokeObjectURL(item.url);
+        break;
+      }
     }
     return entry;
   }
   function warm(s) {
-    if (s.now?.thumbnail) get(s.now.thumbnail);
-    for (const src of s.cover_preload || []) if (src) get(src);
+    // Reserve all six slots before a priority track can displace an upcoming cover.
+    const sources = [s.now?.thumbnail,...(s.cover_preload || [])].filter(Boolean).slice(0,6);
+    const urls = sources.map(candidates);
+    playback.clear();
+    for (const [key] of urls) playback.add(key);
+    sources.forEach((src,i) => get(src,urls[i]));
+    // Drop cold decoded copies. The blob can recreate them locally, unlike a CORS fallback.
+    for (const [key,item] of cache) {
+      if (!playback.has(key) && item.url?.startsWith("blob:")) item.image = null;
+    }
   }
   return {get, warm};
 })();

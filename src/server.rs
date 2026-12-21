@@ -29,6 +29,8 @@ use tokio_util::io::ReaderStream;
 
 use crate::{App, audio, engine::Engine, music, store};
 
+mod jam;
+
 // A watch receiver can skip notifications. Keep the actual events together
 // with the cursor, so a slow widget and a reconnect both replay the same tail.
 pub struct OrderEvents {
@@ -87,6 +89,7 @@ struct Search {
     id: String,
     created: Instant,
     settings: Value,
+    jam: Option<String>,
     tracks: Vec<Value>,
 }
 
@@ -110,6 +113,10 @@ impl Server {
 
     fn import_settings(&self) -> Value {
         let e = self.app.inner.lock();
+        Self::route(&e)
+    }
+
+    fn route(e: &Engine) -> Value {
         json!({"music_proxy":e.s["music_proxy"], "music_sites":e.s["music_sites"]})
     }
 
@@ -125,6 +132,16 @@ impl Server {
         if tracks.is_empty() {
             return error(crate::i18n::text("Ничего не найдено", "No results found"));
         }
+        self.remember_search(instance, settings, tracks, None)
+    }
+
+    fn remember_search(
+        &self,
+        instance: u32,
+        settings: Value,
+        tracks: Vec<Value>,
+        jam: Option<String>,
+    ) -> Json<Value> {
         let id = rand::random::<u64>().to_string();
         let reply = response(json!({"instance":instance, "search_id":id, "results":tracks}));
         let mut searches = self.searches.lock();
@@ -133,6 +150,7 @@ impl Server {
             id,
             created: Instant::now(),
             settings,
+            jam,
             tracks,
         });
         reply
@@ -344,7 +362,7 @@ fn state_events(
                 stereo
             };
             let meters = show_meter && data["now"]["playing"] == true;
-            let event = Event::default().event("state").data(data.to_string());
+            let event = Event::default().event("state").json_data(data).unwrap();
             Some((
                 Ok(event),
                 (server, rx, Instant::now() + sync, meters, timer),
@@ -468,13 +486,28 @@ async fn twitch(State(server): State<Server>) -> Json<Value> {
     Json(server.app.twitch.state())
 }
 
-async fn library(State(server): State<Server>) -> Json<Value> {
+#[derive(serde::Serialize)]
+struct LibraryView {
+    rev: u64,
+    active: String,
+    lists: Vec<store::Playlist>,
+    instance: u32,
+    blacklist: Value,
+    blacklist_titles: std::collections::HashMap<String, String>,
+}
+
+async fn library(State(server): State<Server>) -> Json<LibraryView> {
     let e = server.app.inner.lock();
-    Json(json!({
-        "rev":e.lib.rev, "active":e.lib.active, "lists":e.lib.lists,
-        "instance":e.instance,
-        "blacklist":e.s["blacklist"], "blacklist_titles":e.blacklist_titles()
-    }))
+    // Playlist clones share the track arrays. Let Axum serialize the snapshot
+    // after unlocking instead of rebuilding a JSON tree under the audio lock.
+    Json(LibraryView {
+        rev: e.lib.rev,
+        active: e.lib.active.clone(),
+        lists: e.lib.lists.clone(),
+        instance: e.instance,
+        blacklist: e.s["blacklist"].clone(),
+        blacklist_titles: e.blacklist_titles(),
+    })
 }
 
 async fn get_settings(State(server): State<Server>) -> Json<Value> {
@@ -798,6 +831,12 @@ async fn blocked_title(app: &App, d: &Value) -> Reply {
 async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     let cmd = d["cmd"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
     let app = &server.app;
+    if matches!(cmd, "open_track" | "jam") {
+        return Ok(jam::current(&server, &d).await);
+    }
+    if cmd == "jam_add" {
+        return Ok(jam::add(&server, &d));
+    }
     if cmd == "bl_title" {
         return blocked_title(app, &d).await;
     }

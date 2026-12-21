@@ -1,6 +1,7 @@
 //! Resolve catalog metadata and signed stream URLs using the standalone yt-dlp.
 pub mod direct;
 pub mod fallback;
+pub mod jam;
 mod sources;
 use anyhow::{Context, Result, ensure};
 use regex::Regex;

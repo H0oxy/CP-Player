@@ -688,6 +688,45 @@ test("in-place metadata changes preserve the playback session and expansion dead
   assert.equal(run("expandUntil"),until);
 });
 
+test("the dock only streams the spectrum for visible playback and gallery views", async () => {
+  const sources = [];
+  class EventSource {
+    constructor(url) { this.url=url; this.readyState=1; sources.push(this); }
+    addEventListener(type, cb) { this[type]=cb; }
+    close() { this.readyState=2; }
+  }
+  const state={instance:1,rev:0,notices:[],queue:[],now:{title:"Track",eid:1,playing:true}};
+  const {run,get}=await page("panel",{"/api/state":state},{EventSource});
+  const first=sources[0];
+  assert.match(first.url,/stereo=true$/);
+  run("go('lists')");
+  assert.equal(first.readyState,2);
+  assert.match(sources.at(-1).url,/stereo=false$/);
+  assert.equal(sources.at(-1).levels,undefined);
+  first.state({data:JSON.stringify({...state,now:null})});
+  assert.equal(get("np-title").textContent,"Track");
+  run("document.hidden=true; go('now')");
+  assert.equal(sources.length,2);
+  run("document.hidden=false; subscribe()");
+  assert.match(sources.at(-1).url,/stereo=true$/);
+  assert.equal(sources.filter(s=>s.readyState===1).length,1);
+});
+
+test("closed playlist rows are released and rebuilt from the existing library", async () => {
+  const tracks=Array.from({length:50},(_,i)=>({title:String(i),url:"https://test/"+i}));
+  const data={"/api/state":{instance:1,rev:1,notices:[],queue:[]},
+    "/api/library":{rev:1,active:"p",blacklist:[],lists:[{id:"p",name:"Test",tracks}]}};
+  const {run,get}=await page("panel",data);
+  await run("openPlaylist('p')");
+  assert.equal(get("pl-tracks").children.length,50);
+  run("go('now')");
+  assert.equal(get("pl-tracks").children.length,0);
+  assert.equal(get("pl-cover").children.length,0);
+  delete data["/api/library"];
+  await run("openPlaylist('p')");
+  assert.equal(get("pl-tracks").children.length,50);
+});
+
 test("the state stream wins over an older poll, suppresses HTTP while healthy and falls back on disconnect", async () => {
   for (const name of ["widget", "panel"]) {
     let source;
@@ -1200,6 +1239,69 @@ test("snare and cymbal transients move their outside bars under a louder bass", 
   }
 });
 
+test("cover opens the current entry and Jam adds only the remaining choices in one request", async () => {
+  const state={instance:7,rev:0,notices:[],queue:[]};
+  const data={"/api/state":state,"/api/cmd":{ok:true}};
+  const {get,posts,tick}=await page("panel",data);
+  assert.equal(get("np-open").disabled,true);
+  assert.ok(get("b-jam").classList.contains("hidden"));
+  state.now={eid:4,url:"javascript:alert(1)",title:"Seed"};
+  await tick();
+  await get("np-open").onclick();
+  assert.equal(posts.length,0);
+  state.now.url="https://youtu.be/abcdefghijk";
+  await tick();
+  assert.equal(get("np-open").disabled,false);
+  await get("np-open").onclick();
+  assert.deepEqual(posts.shift(),{cmd:"open_track",instance:7,eid:4});
+  const results=["A","B","C"].map(title=>({title,url:"https://soundcloud.com/test/"+title}));
+  data["/api/cmd"]={ok:true,instance:7,search_id:"mix",results};
+  await get("b-jam").onclick();
+  assert.deepEqual(posts.shift(),{cmd:"jam",instance:7,eid:4});
+  assert.equal(get("jam-seed").textContent,"Seed");
+  const rows=get("jam-found").children, all=get("jam-all");
+  assert.equal(rows.length,3);
+  assert.equal(rows[1].lastChild.firstChild.firstChild.href,"#i-plus");
+  data["/api/cmd"]={ok:true,added:[results[1].url]};
+  await rows[1].lastChild.onclick();
+  assert.deepEqual(posts.shift(),{cmd:"jam_add",instance:7,search_id:"mix",urls:[results[1].url]});
+  assert.equal(rows[1].lastChild.disabled,true);
+  assert.equal(rows[1].lastChild.firstChild.firstChild.href,"#i-check");
+  data["/api/cmd"]={ok:true,added:[results[0].url],skipped:[results[2].url]};
+  await Promise.all([all.onclick(),all.onclick()]);
+  assert.deepEqual(posts,[{cmd:"jam_add",instance:7,search_id:"mix",urls:[results[0].url,results[2].url]}]);
+  assert.equal(all.disabled,true);
+  assert.equal(get("jam-status").textContent,"В очереди 3 из 3");
+  state.lang="en";
+  await tick();
+  assert.equal(get("menu-title").textContent,"Similar tracks");
+  assert.equal(get("jam-status").textContent,"Queued 3 of 3");
+  get("menu").close(); get("menu").onclose();
+  assert.equal(get("jam-found").children.length,0);
+  assert.equal(all.onclick,null);
+});
+
+test("a late Jam cannot overwrite a newer search and failed additions can be retried", async () => {
+  const state={instance:1,rev:0,notices:[],queue:[],now:{eid:8,title:"Seed",url:"https://youtu.be/abcdefghijk"}};
+  const data={"/api/state":state,"/api/cmd":{ok:true,instance:1,search_id:"new",results:[{title:"New",url:"A"},{title:"Second",url:"B"}]}};
+  const {get,posts,run}=await page("panel",data);
+  run("const oldFetch=fetch; let done,oldSignal; fetch=(_,o)=>new Promise(resolve=>{done=resolve;oldSignal=o.signal})");
+  const first=get("b-jam").onclick();
+  get("menu").close(); get("menu").onclose();
+  assert.ok(run("oldSignal.aborted"));
+  run("fetch=oldFetch");
+  await get("b-jam").onclick();
+  run("done({ok:true,json:async()=>({ok:false,error:'Old'})})");
+  await first;
+  assert.equal(get("jam-found").children.length,2);
+  data["/api/cmd"]={ok:false,added:["A"],error:"Full"};
+  await get("jam-all").onclick();
+  assert.match(get("jam-status").textContent,/Full/);
+  assert.equal(get("jam-all").disabled,false);
+  await get("jam-all").onclick();
+  assert.deepEqual(posts.at(-1).urls,["B"]);
+});
+
 test("artwork cache reuses decoded covers by video, falls back on 404 and releases old blobs", async () => {
   const requests=[],revoked=[];
   let n=0;
@@ -1222,12 +1324,74 @@ test("artwork cache reuses decoded covers by video, falls back on 404 and releas
   await cache.get(src.replace("abcdefghijk","missing0001")).done;
   assert.match(requests.at(-2),/sddefault.jpg$/);
   assert.match(requests.at(-1),/hqdefault.jpg$/);
+  cache.warm({}); // Playback ended. Every cover can now be evicted.
   for(let i=0;i<11;i++)await cache.get("https://example.test/cover"+i+".jpg").done;
   assert.deepEqual(revoked,["blob:1"]);
   await cache.get("https://i1.sndcdn.com/artworks-123-large.jpg").done;
   assert.match(requests.at(-1),/-t1080x1080\.jpg$/);
   await cache.get("https://i1.sndcdn.com/artworks-456-t1500x1500.jpg").done;
   assert.match(requests.at(-1),/-t1500x1500\.jpg$/);
+});
+
+test("turning off a widget releases its warm artwork even while audio keeps playing", async () => {
+  const state={instance:1,widget:"cover",now:{eid:3,playing:true,title:"Song"},cover_preload:["next"]};
+  const warm=[];
+  const {tick}=await page("widget",{"/api/state":state},{Artwork:{warm:s=>warm.push(s.cover_preload || [])}});
+  state.widget="off";
+  await tick(); await tick();
+  state.widget="cover";
+  await tick();
+  assert.deepEqual(warm.map(v=>Array.from(v)),[["next"],[],["next"]]);
+});
+
+test("playlist browsing preserves playback artwork and releases cold images without refetching", async () => {
+  const requests=[], revoked=[];
+  let blobs=0, finish;
+  const slow=new Promise(resolve=>finish=resolve);
+  const context=vm.createContext({
+    AbortController, setTimeout, clearTimeout,
+    Image:class { naturalWidth=1280; async decode() { this.decoded=true; } },
+    URL:{createObjectURL:()=>"blob:"+(++blobs), revokeObjectURL:url=>revoked.push(url)},
+    async fetch(url) {
+      requests.push(url);
+      return {ok:true, blob:async()=>{
+        if (url.endsWith("slow")) await slow;
+        return {type:"image/jpeg",size:8976};
+      }};
+    }
+  });
+  const cache=vm.runInContext(readFileSync(join(__dirname,"../web/artwork.js"),"utf8")+"\nArtwork",context);
+  const src=i=>"https://example.test/"+i;
+  const state={now:{thumbnail:src(0)},cover_preload:[1,2,3,4,5].map(src)};
+  cache.warm(state);
+  const hot=[0,1,2,3,4,5].map(i=>cache.get(src(i)));
+  await Promise.all(hot.map(entry=>entry.done));
+  const pending=cache.get(src("slow"));
+  const tiles=[];
+  for(let i=6;i<30;i++) {
+    const tile=cache.get(src(i));
+    await tile.done;
+    tiles.push(tile);
+  }
+  finish();
+  await pending.done;
+  assert.equal(blobs,30); // No decode of the evicted late response.
+  assert.equal(revoked.length,18);
+  cache.warm(state);
+  assert.ok(hot.every((entry,i)=>entry.image && !revoked.includes(entry.url) && cache.get(src(i))===entry));
+  assert.ok(tiles.every(entry=>!entry.image));
+  const restored=cache.get(src(29));
+  await restored.done;
+  assert.equal(restored.image.src,"blob:30");
+  assert.equal(restored.image.decoded,true);
+  assert.equal(requests.length,31);
+  // A new priority track must not displace the five covers still in the new lookahead.
+  for(let i=24;i<30;i++) cache.get(src(i));
+  cache.warm({now:{thumbnail:src(30)},cover_preload:[0,1,2,3,4].map(src)});
+  await cache.get(src(30)).done;
+  assert.equal(requests.length,32);
+  cache.warm({});
+  assert.ok(hot.every(entry=>!entry.image));
 });
 
 test("palette interpolates from the visible color across interrupted transitions and respects the switch", async () => {
