@@ -115,6 +115,23 @@ No donation is part of Twitch redemption accounting. The dock history shows
 the service, amount and currency. The public widget receives ordinary song
 and requester information.
 
+## DonationAlerts connects but a YouTube request never appears
+
+- **Symptom** The dock shows a connected subscription, yet a new payment
+  produces no status, receipt or history entry.
+- **Cause** Both the WebSocket reader and payment parser required the
+  [API example](https://www.donationalerts.com/apidoc) event name `donation`.
+  [Live event data](https://stimulcross.github.io/donation-alerts/modules/events.html)
+  can use `Donations`. The reader discarded this variant before checking the link.
+- **Fix** Check the private channel and unwrap the publication in the reader.
+  Validate the two known names in the payment parser. Keep the existing
+  currency, message, moderation and duplicate checks.
+- **Verification** A local fixture rejects a 21 RUB `Donations` event at a
+  100 RUB minimum without recording a receipt. At a 21 RUB minimum, two
+  deliveries of the same YouTube mix link queue the selected track once. Tests also cover
+  the nested `donation` payload, other channels, replies, unknown event names,
+  invalid IDs and flagged payments.
+
 ## Verification
 
 The local test suite exercises provider-shaped messages, moderation decisions,

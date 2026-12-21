@@ -104,7 +104,8 @@ pub(super) fn alert<'a>(event: &'a Value, channel: &str) -> Option<&'a Value> {
     } else {
         data
     };
-    (data["name"] == "donation").then_some(data)
+    // Payment::read checks the event type after unwrapping either payload shape.
+    data.is_object().then_some(data)
 }
 
 async fn alerts(client: &reqwest::Client, sink: &Sink, token: &str) -> Result<()> {

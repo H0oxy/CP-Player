@@ -247,7 +247,12 @@ impl Payment {
                 }
                 (&data["donorName"], &data["amount"])
             }
-            "donationalerts" if data["name"] != "donation" => return None,
+            // The API example uses "donation", live publications also use "Donations".
+            "donationalerts"
+                if !matches!(data["name"].as_str(), Some("donation" | "Donations")) =>
+            {
+                return None;
+            }
             "donatex" if !data["isTest"].is_boolean() => return None,
             _ => (&data["username"], data),
         };

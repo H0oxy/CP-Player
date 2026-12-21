@@ -3,6 +3,7 @@ use crate::donations::live::{Moderation, alert, dx_event};
 use crate::{App, music};
 use tokio::time::timeout;
 
+mod alerts;
 mod recovery;
 
 fn rules(mode: &str, command: &str) -> Value {
