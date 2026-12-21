@@ -1008,7 +1008,7 @@ async fn download_stream(
     expected: f64,
 ) -> Result<(CacheFile, f64)> {
     let temp = tempfile::Builder::new()
-        .prefix("cp-player-")
+        .prefix("luma-")
         .suffix(".mka")
         .tempfile()?;
     let (file, path) = temp.into_parts();

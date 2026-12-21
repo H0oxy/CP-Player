@@ -26,7 +26,7 @@ main{width:min(400px,85vw);text-align:center}h1{font-size:24px}p{color:#c4abff}
     }
     const credentials=dx?{provider:"donatex",code:params.get("code")}:{provider:"donationalerts",token:params.get("access_token")};
     if (!(credentials.code || credentials.token) || !params.get("state")) throw Error();
-    const res=await fetch("/api/donations",{method:"POST",headers:{"Content-Type":"application/json","X-CP-Player":"1"},
+    const res=await fetch("/api/donations",{method:"POST",headers:{"Content-Type":"application/json","X-Luma":"1"},
       body:JSON.stringify({...credentials,action:"callback",state:params.get("state")})});
     const result=await res.json();
     if (!result.ok) {status.textContent=result.error || text("Повторите вход из плеера.","Try signing in again from Luma.");return;}

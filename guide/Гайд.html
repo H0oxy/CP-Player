@@ -185,10 +185,10 @@ footer { margin-top: 32px; font-size: 15px }
 <section id="start">
   <h2><span lang="ru">Первый запуск и плейлисты</span><span lang="en">Get started with playlists</span></h2>
   <ol>
-    <li lang="ru">Распакуйте <b>весь ZIP</b> в папку, где можно сохранять файлы, например в «Документы». Оставьте папку <code>tools</code> рядом с <code>CP_Player.exe</code>.</li>
-    <li lang="en">Extract the <b>entire ZIP file</b> to a folder where you can save files, such as Documents. Keep the <code>tools</code> folder next to <code>CP_Player.exe</code>.</li>
-    <li lang="ru">Запустите <b>CP_Player.exe</b>. Для проверки звука перейдите в <b>«Плейлисты»</b>. Если открыто окно Twitch, нажмите «Назад». Если окно закрыто, нажмите на значок с луной в трее рядом с часами.</li>
-    <li lang="en">Run <b>CP_Player.exe</b>. Open <b>Playlists</b> to test the sound. If the Twitch window is open, click Back. If you closed the player window, click the moon icon next to the clock in the Windows system tray.</li>
+    <li lang="ru">Распакуйте <b>весь ZIP</b> в папку, где можно сохранять файлы, например в «Документы». Оставьте папку <code>tools</code> рядом с <code>luma.exe</code>.</li>
+    <li lang="en">Extract the <b>entire ZIP file</b> to a folder where you can save files, such as Documents. Keep the <code>tools</code> folder next to <code>luma.exe</code>.</li>
+    <li lang="ru">Запустите <b>luma.exe</b>. Для проверки звука перейдите в <b>«Плейлисты»</b>. Если открыто окно Twitch, нажмите «Назад». Если окно закрыто, нажмите на значок с луной в трее рядом с часами.</li>
+    <li lang="en">Run <b>luma.exe</b>. Open <b>Playlists</b> to test the sound. If the Twitch window is open, click Back. If you closed the player window, click the moon icon next to the clock in the Windows system tray.</li>
     <li lang="ru">Откройте плейлист или нажмите <b>«Создать»</b>. В пустом плейлисте поле ввода уже открыто. В заполненном нажмите <b>+</b> рядом с «Слушать». Введите название песни или вставьте ссылку и нажмите <b>Enter</b>. В результатах поиска нажмите <b>+</b> у нужного трека.</li>
     <li lang="en">Open a playlist or click <b>Create</b>. In an empty playlist, the search field is already open. Otherwise, click <b>+</b> next to Play. Enter a song title or paste a link, then press <b>Enter</b>. Click <b>+</b> next to the track you want in the results.</li>
     <li lang="ru">Нажмите <b>«Слушать»</b>, чтобы начать с первой песни, или нажмите на обложку нужного трека. Просмотр плейлиста сам по себе музыку не переключает. Чтобы сменить фоновый плейлист и дать текущей песне доиграть, нажмите <b>«Выбрать для фона»</b>. Откройте <b>«Сейчас»</b>, убавьте «Себе» до комфортного уровня и убедитесь, что слышите музыку.</li>
@@ -409,8 +409,8 @@ footer { margin-top: 32px; font-size: 15px }
     <summary><span lang="ru">Другой сервис через локального бота</span><span lang="en">Connect another service through a local bot</span></summary>
     <p lang="ru">Бот должен самостоятельно проверить подлинность оплаты у своего сервиса. В плеере и боте укажите общий случайный ключ от 32 символов. Отправляйте с этого компьютера POST на адрес из карточки «Другой сервис». Не публикуйте локальный порт.</p>
     <p lang="en">The bot must verify the payment directly with the provider. Configure the same random key of at least 32 characters in Luma and the bot. Send a POST request from this computer to the URL on the Other service card. Keep the local port private.</p>
-    <p lang="ru">Заголовки запроса — <code>Content-Type: application/json</code>, <code>X-CP-Player: 1</code> и <code>Authorization: Bearer ВАШ_КЛЮЧ</code>.</p>
-    <p lang="en">Include the headers <code>Content-Type: application/json</code>, <code>X-CP-Player: 1</code> and <code>Authorization: Bearer YOUR_KEY</code>.</p>
+    <p lang="ru">Заголовки запроса — <code>Content-Type: application/json</code>, <code>X-Luma: 1</code> и <code>Authorization: Bearer ВАШ_КЛЮЧ</code>.</p>
+    <p lang="en">Include the headers <code>Content-Type: application/json</code>, <code>X-Luma: 1</code> and <code>Authorization: Bearer YOUR_KEY</code>.</p>
     <p lang="ru">Пример тела запроса</p>
     <p lang="en">Example request body</p>
     <p lang="ru"><code>{"id":"service-472","username":"Лена","message":"!трек Кино — Кукушка","amount":"150.00","currency":"RUB"}</code></p>

@@ -98,10 +98,10 @@ async fn running_player(base: &str) -> Result<bool> {
         .get(format!("{base}/api/identity"))
         .send()
         .await?;
-    // The local identity is shared with older installations.
+    // An earlier installation may still own the dock port during an upgrade.
     Ok(response.status().is_success()
-        && response.content_length() == Some(9)
-        && response.bytes().await?.as_ref() == b"CP Player")
+        && matches!(response.content_length(), Some(4 | 9))
+        && matches!(response.bytes().await?.as_ref(), b"Luma" | b"CP Player"))
 }
 
 #[cfg(test)]
@@ -114,6 +114,13 @@ async fn occupied_port_must_identify_the_player() {
     app.inner.lock().s["port"] = serde_json::json!(addr.port());
     let router = server::router(app);
     let run = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    assert!(running_player(&format!("http://{addr}")).await.unwrap());
+    run.abort();
+
+    let legacy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = legacy.local_addr().unwrap();
+    let router = axum::Router::new().fallback(|| async { "CP Player" });
+    let run = tokio::spawn(async move { axum::serve(legacy, router).await.unwrap() });
     assert!(running_player(&format!("http://{addr}")).await.unwrap());
     run.abort();
 

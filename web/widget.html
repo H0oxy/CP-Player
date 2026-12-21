@@ -693,7 +693,7 @@ function notice(a) {
     requestAnimationFrame(() => {
       if (shownNotice !== a || state !== "notice") return;
       fetch("/api/widget-shown", {
-        method: "POST", headers: {"Content-Type":"application/json", "X-CP-Player":"1"},
+        method: "POST", headers: {"Content-Type":"application/json", "X-Luma":"1"},
         body: JSON.stringify({instance, id:a.id, status:a.status})
       }).catch(() => {});
     });

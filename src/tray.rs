@@ -14,7 +14,7 @@ use windows_sys::{
     core::w,
 };
 
-const CLASS: *const u16 = w!("CP_Player_Tray");
+const CLASS: *const u16 = w!("Luma_Tray");
 const ICON_EVENT: u32 = WM_APP + 1;
 const ACTION: u32 = WM_APP + 2;
 const RESTORE: u32 = WM_APP + 3;

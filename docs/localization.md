@@ -19,4 +19,6 @@ The player checks the Windows user interface language at startup. An unavailable
 
 ## Upgrade compatibility
 
-The displayed product names are Luma and Luma Bridge. The executable, installation paths, installer ID, credential keys, local identity endpoint, device IDs, OBS source IDs and shared memory name retain their previous identifiers. Existing OBS sources keep their names and transforms. The plug-in checks the selected language, the other supported language and the earlier product names when looking up a source. The same browser source and dock URLs continue to work.
+The executable is `luma.exe` for Cargo, Portable and Setup builds. New installations use the Luma directory. Upgrades keep the existing directory and installer ID so settings and Windows sign-ins stay available. For a Portable upgrade, close the player, unpack the contents of the Luma folder into the existing directory and update any manual shortcuts to `luma.exe`. Remove the earlier executable after checking playback.
+
+The local identity endpoint returns Luma. The player also recognizes a running older version and accepts its request header. Credential keys, device IDs, OBS source IDs and the shared memory name stay compatible. Existing OBS sources keep their names and transforms. The plug-in checks the selected language, the other supported language and the earlier product names when looking up a source. The same browser source and dock URLs continue to work.

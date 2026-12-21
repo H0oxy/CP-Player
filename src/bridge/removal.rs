@@ -1,6 +1,6 @@
 //! Removal is local to this player session. The HTTP client never supplies
 //! a path. While OBS uses the plug-in, leave the current outputs untouched.
-use super::{AUDIO, DLL, PLAYER_PORT, link, write_dll};
+use super::{AUDIO, DLL, PLAYER_PORT, dll_path, link, write_dll};
 use crate::engine::Engine;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -12,12 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const FILE: &str = "cp-player-bridge.dll";
-
 pub fn installed() -> bool {
     #[cfg(all(windows, not(test)))]
     {
-        super::plugin_dir().is_ok_and(|dir| dir.join(FILE).is_file())
+        super::plugin_dir().is_ok_and(|dir| dll_path(&dir).is_file())
     }
     #[cfg(any(not(windows), test))]
     false
@@ -48,7 +46,7 @@ fn ours(data: &[u8]) -> bool {
 }
 
 pub(super) fn checked_file(dir: &Path) -> Result<Option<Vec<u8>>> {
-    let path = dir.join(FILE);
+    let path = dll_path(dir);
     for entry in [
         dir.parent().context(crate::i18n::text(
             "Нет папки плагинов",
@@ -166,7 +164,7 @@ impl Removal {
                 "The Bridge file has changed. Removal canceled"
             )
         );
-        let path = self.dir.join(FILE);
+        let path = dll_path(&self.dir);
         if current.is_some() {
             fs::remove_file(&path).context(crate::i18n::text(
                 "Закройте OBS и проверьте права на папку Bridge",
@@ -283,11 +281,37 @@ mod tests {
     use crate::App;
 
     #[test]
+    fn new_bridge_installs_use_luma_and_existing_scenes_keep_one_dll() {
+        use super::super::{bridge_dir, deploy};
+        let temp = tempfile::tempdir().unwrap();
+        let plugins = temp.path().join("plugins");
+        let current = plugins.join("luma-bridge");
+        let old = plugins.join("cp-player-bridge");
+        assert_eq!(bridge_dir(&plugins).unwrap(), current);
+        deploy(&old).unwrap();
+        assert_eq!(bridge_dir(&plugins).unwrap(), old);
+        deploy(&bridge_dir(&plugins).unwrap()).unwrap();
+        assert!(!current.exists());
+        assert_eq!(
+            std::fs::read(old.join("cp-player-bridge.dll")).unwrap(),
+            DLL
+        );
+        let (app, _) = crate::App::new(temp.path());
+        Removal::at(old.clone())
+            .unwrap()
+            .finish(&mut app.inner.lock())
+            .unwrap();
+        assert!(!old.exists());
+        deploy(&bridge_dir(&plugins).unwrap()).unwrap();
+        assert_eq!(std::fs::read(current.join("luma-bridge.dll")).unwrap(), DLL);
+    }
+
+    #[test]
     fn removal_can_be_cancelled_and_only_resets_bridge_outputs() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("plugins/cp-player-bridge");
+        let dir = root.path().join("plugins/luma-bridge");
         super::super::deploy(&dir).unwrap();
-        let dll = dir.join(FILE);
+        let dll = dll_path(&dir);
         let other = dir.join("other.txt");
         fs::write(&other, "keep").unwrap();
         let (app, _) = App::new(root.path());
@@ -331,9 +355,9 @@ mod tests {
     #[test]
     fn removal_restores_the_dll_if_settings_cannot_be_saved_and_refuses_replacements() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("plugins/cp-player-bridge");
+        let dir = root.path().join("plugins/luma-bridge");
         super::super::deploy(&dir).unwrap();
-        let dll = dir.join(FILE);
+        let dll = dll_path(&dir);
         let (app, _) = App::new(root.path());
         let mut e = app.inner.lock();
         e.s["obs_bridge"] = json!(true);
@@ -364,9 +388,9 @@ mod tests {
     #[test]
     fn recognizes_rebuilt_bridge_but_refuses_a_change_after_confirmation() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("plugins/cp-player-bridge");
+        let dir = root.path().join("plugins/luma-bridge");
         super::super::deploy(&dir).unwrap();
-        let dll = dir.join(FILE);
+        let dll = dll_path(&dir);
         let (app, _) = App::new(root.path());
         let pending = Removal::at(dir).unwrap();
         let mut older = DLL.to_vec();

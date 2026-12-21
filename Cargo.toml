@@ -1,5 +1,5 @@
 [package]
-name = "cp-player"
+name = "luma"
 version = "0.8.1"
 edition = "2024"
 publish = false

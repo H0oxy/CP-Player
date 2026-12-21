@@ -12,7 +12,7 @@ fn main() {
             .args([
                 "--edition=2021",
                 "--crate-type=cdylib",
-                "--crate-name=cp_player_bridge",
+                "--crate-name=luma_bridge",
                 "-Cpanic=abort",
                 "-Copt-level=2",
                 "-Cdebuginfo=0",
@@ -21,7 +21,7 @@ fn main() {
                 "bridge/lib.rs",
                 "-o",
             ])
-            .arg(out.join("cp-player-bridge.dll"))
+            .arg(out.join("luma-bridge.dll"))
             .status()
             .expect("build Luma Bridge");
         assert!(status.success(), "Luma Bridge build failed");
@@ -29,6 +29,8 @@ fn main() {
         winresource::WindowsResource::new()
             .set_icon_with_id("assets/cp-player.ico", "101")
             .set("ProductName", "Luma")
+            .set("OriginalFilename", "luma.exe")
+            .set("InternalName", "luma")
             .set("FileDescription", "Luma")
             .compile()
             .expect("Windows SDK resource compiler failed");

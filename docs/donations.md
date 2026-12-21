@@ -79,7 +79,7 @@ credential can require reconnection. There is no shared application secret.
 
 Send JSON to the URL shown under Other service, normally
 `http://127.0.0.1:8735/api/donations/incoming`. Use POST with headers
-`Content-Type: application/json`, `X-CP-Player: 1` and
+`Content-Type: application/json`, `X-Luma: 1` and
 `Authorization: Bearer <secret>`. Configure the same random secret of at
 least 32 characters on both sides. Never put it in a query string.
 

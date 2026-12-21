@@ -1139,7 +1139,7 @@ function thumb(src) {
 
 async function post(path, data, keepalive = false) {
   try {
-    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-CP-Player": "1"},
+    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Luma": "1"},
                                  body: JSON.stringify(data), keepalive});
     if (!r.ok) return {ok: false, error: tr("Ошибка запроса ({0})", r.status)};
     return await r.json();

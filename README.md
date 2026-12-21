@@ -45,7 +45,7 @@ Play music from **YouTube** and **SoundCloud**. Drag songs into order and adjust
 <details>
 <summary><strong>Get started on Windows x64</strong></summary>
 
-1. Run the installer or unpack the entire Portable ZIP and launch `CP_Player.exe`. Luma keeps the original filename for upgrades.
+1. Run the installer or unpack the entire Portable ZIP and launch `luma.exe` from the `Luma` folder.
 2. In OBS, add `http://127.0.0.1:8735/panel` as a custom browser dock. Start a playlist or paste a song link.
 3. Add `http://127.0.0.1:8735/widget` as a **500 × 440** browser source. Click the preview in Luma to choose a design.
 

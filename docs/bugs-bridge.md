@@ -1,4 +1,4 @@
-# CP Player Bridge
+# Luma Bridge
 
 ## Setup and compatibility
 
@@ -8,7 +8,9 @@ exit OBS completely and reopen it. The player never restarts OBS. The
 automatic installer targets a registered OBS Studio 33 Windows x64 install
 with the bundled obs-websocket module. It stages the embedded DLL under
 the [OBS plugin directory](https://obsproject.com/kb/legacy-plugin-developer-info)
-and verifies the installed bytes. Portable OBS with a portable marker in
+and verifies the installed bytes. New installations use the `luma-bridge` directory.
+Older installations keep their existing DLL path to avoid registering a second
+copy of the same OBS sources. Portable OBS with a portable marker in
 the registered folder uses its local plugins directory.
 
 Bridge calls GetVideoSettings through the in-process obs-websocket API.

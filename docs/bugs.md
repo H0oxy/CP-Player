@@ -60,6 +60,10 @@
 - **Fix** Track midrange contrast with a slower release, let strong peaks override it and weight the attack of upper bands by their level relative to the loudest band. Reset the preference when the track changes. The wave now also samples highlights from the current cover and discards late results from previous covers.
 - **Verification** The web tests check small fluctuations followed by a loud kick at both 33 and 66 ms intervals, session reset and out-of-order artwork loads. The same fourth bar now leads for 53 frames. In both layouts, all six bars measured 4, 5, 6 and 8 physical pixels respectively at 100%, 125%, 150% and 200% in Edge. See [measurements and limitations](latency.md#sustained-music-accents-in-077).
 
+## Launcher name after upgrade
+
+Setup and ZIP builds still used the old filename. Cargo, Setup and Portable now share `luma.exe`. Check the packaged launch, shortcut targets and settings after [upgrading](localization.md#upgrade-compatibility).
+
 ## Windows displays the generic application icon on a shortcut
 
 - **Symptom** The desktop shortcut had a generic Windows icon while the tray displayed a musical note.
@@ -146,7 +150,7 @@
 - Pause stops FFmpeg. Resume reopens the cached or remote audio with `-ss <pos>`. HTTP fixtures for remote seeking must support Range requests.
 
 ## Local server is reachable by any web page
-- Any site open in the streamer's browser can send requests to `127.0.0.1:8735`. The server rejects a foreign Host and every POST without `X-CP-Player: 1` or with a foreign Origin.
+- Any site open in the streamer's browser can send requests to `127.0.0.1:8735`. The server rejects a foreign Host and every POST with a foreign Origin. Writes require `X-Luma: 1` or the earlier client header.
 
 ## Installer: YouTube needs a JS runtime the user may not have
 - **Symptom:** without deno/node on PATH, yt-dlp warns about missing JS runtime for YouTube extraction.

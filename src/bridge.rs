@@ -15,7 +15,7 @@ use std::{
 };
 
 #[cfg(windows)]
-const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cp-player-bridge.dll"));
+const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/luma-bridge.dll"));
 #[cfg(not(windows))]
 const DLL: &[u8] = &[];
 
@@ -72,7 +72,26 @@ fn plugin_dir() -> Result<PathBuf> {
         ))?)
         .join("obs-studio/plugins")
     };
-    Ok(plugins.join("cp-player-bridge"))
+    bridge_dir(&plugins)
+}
+
+// OBS uses the same base name for the directory and DLL. Update an
+// installed bridge in place so OBS never loads both names for one source.
+fn bridge_dir(plugins: &Path) -> Result<PathBuf> {
+    let dir = plugins.join("luma-bridge");
+    let previous = plugins.join("cp-player-bridge");
+    if !dll_path(&dir).try_exists()? && dll_path(&previous).try_exists()? {
+        return Ok(previous);
+    }
+    Ok(dir)
+}
+
+fn dll_path(dir: &Path) -> PathBuf {
+    if dir.ends_with("cp-player-bridge") {
+        dir.join("cp-player-bridge.dll")
+    } else {
+        dir.join("luma-bridge.dll")
+    }
 }
 
 pub fn install() -> Result<()> {
@@ -93,7 +112,7 @@ pub fn install() -> Result<()> {
 }
 
 fn deploy(dir: &Path) -> Result<()> {
-    let dest = dir.join(removal::FILE);
+    let dest = dll_path(dir);
     let old = removal::checked_file(dir)?;
     if old.as_deref() == Some(DLL) {
         return Ok(());
@@ -115,7 +134,7 @@ fn deploy(dir: &Path) -> Result<()> {
 fn write_dll(dir: &Path, dest: &Path, bytes: &[u8], existing: bool) -> Result<()> {
     use std::io::Write;
     let mut tmp = tempfile::Builder::new()
-        .prefix("cp-stage-")
+        .prefix("luma-stage-")
         .tempfile_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
@@ -401,10 +420,10 @@ mod tests {
         }
         #[cfg(unix)]
         std::os::unix::fs::symlink(&actual, &alias).unwrap();
-        let dir = alias.join("cp-player-bridge");
+        let dir = alias.join("luma-bridge");
         assert!(deploy(&dir).is_err());
-        assert!(!actual.join("cp-player-bridge").exists());
-        deploy(&actual.join("cp-player-bridge")).unwrap();
+        assert!(!actual.join("luma-bridge").exists());
+        deploy(&actual.join("luma-bridge")).unwrap();
         assert!(deploy(&dir).is_err());
         assert!(removal::checked_file(&dir).is_err());
     }
@@ -412,10 +431,10 @@ mod tests {
     #[test]
     fn install_is_idempotent_and_preserves_a_foreign_dll() {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("plugins/cp-player-bridge");
+        let dir = temp.path().join("plugins/luma-bridge");
         deploy(&dir).unwrap();
         deploy(&dir).unwrap();
-        let path = dir.join("cp-player-bridge.dll");
+        let path = dir.join("luma-bridge.dll");
         assert_eq!(std::fs::read(&path).unwrap().as_slice(), DLL);
         std::fs::write(&path, b"foreign").unwrap();
         assert!(deploy(&dir).is_err());

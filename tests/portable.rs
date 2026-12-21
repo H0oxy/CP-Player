@@ -12,14 +12,14 @@ use tokio::{
 use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 
 fn close_tray(pid: u32) -> Result<()> {
-    // Limit WM_CLOSE to the test process and the CP Player window class.
+    // Limit WM_CLOSE to the test process and the Luma window class.
     unsafe {
         let mut window = std::ptr::null_mut();
         loop {
             window = FindWindowExW(
                 std::ptr::null_mut(),
                 window,
-                w!("CP_Player_Tray"),
+                w!("Luma_Tray"),
                 std::ptr::null(),
             );
             ensure!(!window.is_null(), "test tray window not found");
@@ -41,7 +41,7 @@ fn close_tray(pid: u32) -> Result<()> {
 async fn portable_with_bundled_tools() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let zip = Path::new(env!("CARGO_MANIFEST_DIR")).join(concat!(
-        "dist/CP_Player_Portable_",
+        "dist/Luma_Portable_",
         env!("CARGO_PKG_VERSION"),
         ".zip"
     ));
@@ -57,9 +57,19 @@ async fn portable_with_bundled_tools() -> Result<()> {
         "{}",
         String::from_utf8_lossy(&extract.stderr)
     );
-    let root = dir.path().join("CP_Player");
+    let root = dir.path().join("Luma");
+    ensure!(root.join("luma.exe").is_file(), "missing luma.exe");
     ensure!(
-        fs::read_to_string(root.join("Гайд.html"))? == include_str!("../guide/Гайд.html"),
+        !dir.path().join("CP_Player").exists() && !root.join("CP_Player.exe").exists(),
+        "legacy distribution files in the portable archive"
+    );
+    let guide = fs::read_to_string(root.join("Гайд.html"))?;
+    ensure!(
+        guide.contains("luma.exe") && !guide.contains("CP_Player.exe"),
+        "guide uses a different executable name"
+    );
+    ensure!(
+        guide == include_str!("../guide/Гайд.html"),
         "packaged guide differs from the offline guide"
     );
     let source = TcpListener::bind("127.0.0.1:0").await?;
@@ -122,7 +132,7 @@ async fn portable_with_bundled_tools() -> Result<()> {
         br#"{"access_token":"local-test"}"#,
     )?;
     drop(reserve);
-    let mut child = Command::new(root.join("CP_Player.exe"))
+    let mut child = Command::new(root.join("luma.exe"))
         .current_dir(&root)
         .env("PATH", r"C:\Windows\System32;C:\Windows")
         .kill_on_drop(true)
@@ -135,7 +145,7 @@ async fn portable_with_bundled_tools() -> Result<()> {
     let cmd = |data: Value| {
         client
             .post(format!("{base}/api/cmd"))
-            .header("X-CP-Player", "1")
+            .header("X-Luma", "1")
             .json(&data)
     };
     timeout(Duration::from_secs(10), async {

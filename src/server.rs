@@ -230,7 +230,7 @@ pub fn router(app: App) -> Router {
                 )
             }),
         )
-        .route("/api/identity", get(async || "CP Player"))
+        .route("/api/identity", get(async || "Luma"))
         .route("/api/state", get(state))
         .route("/api/updates", get(updates))
         .route("/api/orders", get(orders))
@@ -269,7 +269,11 @@ async fn guard(State(port): State<u64>, req: Request, next: Next) -> Result<Resp
                 .and_then(|s| s.strip_prefix("http://"))
                 .is_some_and(local)
         });
-        if !valid_origin || (write && !h.get("X-CP-Player").is_some_and(|v| v == "1")) {
+        // Keep already-open OBS docks and existing local bots working across upgrades.
+        let marked = ["X-Luma", "X-CP-Player"]
+            .iter()
+            .any(|key| h.get(*key).is_some_and(|v| v == "1"));
+        if !valid_origin || (write && !marked) {
             return Err(StatusCode::FORBIDDEN);
         }
     }
@@ -1318,7 +1322,7 @@ mod tests {
             .header(header::HOST, "localhost:8735")
             .header(header::ORIGIN, "http://localhost:8735")
             .header(header::CONTENT_TYPE, "application/json")
-            .header("X-CP-Player", "1")
+            .header("X-Luma", "1")
             .body(Body::from(data.to_string()))
             .unwrap()
     }
@@ -1398,7 +1402,7 @@ mod tests {
         let router = router(app);
         let pause = || post_request("/api/cmd", json!({"cmd":"pause"}));
         let mut no_header = pause();
-        no_header.headers_mut().remove("X-CP-Player");
+        no_header.headers_mut().remove("X-Luma");
         let mut remote = pause();
         remote
             .headers_mut()
@@ -1425,6 +1429,12 @@ mod tests {
                 StatusCode::FORBIDDEN
             );
         }
+        let mut legacy = pause();
+        legacy.headers_mut().remove("X-Luma");
+        legacy
+            .headers_mut()
+            .insert("X-CP-Player", "1".parse().unwrap());
+        assert_eq!(json_response(&router, legacy).await["ok"], true);
         let mut local = pause();
         local.headers_mut().remove(header::ORIGIN);
         assert_eq!(json_response(&router, local).await["ok"], true);
@@ -1519,10 +1529,7 @@ mod tests {
             .oneshot(get_request("/api/identity"))
             .await
             .unwrap();
-        assert_eq!(
-            to_bytes(identity.into_body(), 32).await.unwrap(),
-            "CP Player"
-        );
+        assert_eq!(to_bytes(identity.into_body(), 32).await.unwrap(), "Luma");
         let send = |id, status| {
             app.inner.lock().events.send(json!({
                 "id":id, "status":status, "user":"listener", "title":"song",
@@ -1608,7 +1615,7 @@ mod tests {
             )
         };
         let mut invalid = ack();
-        invalid.headers_mut().remove("X-CP-Player");
+        invalid.headers_mut().remove("X-Luma");
         assert_eq!(
             router.clone().oneshot(invalid).await.unwrap().status(),
             StatusCode::FORBIDDEN

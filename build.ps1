@@ -8,7 +8,7 @@ try {
     $flags = @()
     if ($oldFlags) { $flags += $oldFlags }
     elseif ($env:RUSTFLAGS) { $flags += $env:RUSTFLAGS.Trim() -split '\s+' }
-    $flags += "--remap-path-prefix=$PSScriptRoot=cp-player"
+    $flags += "--remap-path-prefix=$PSScriptRoot=luma"
     if ($env:CARGO_HOME) { $flags += "--remap-path-prefix=$env:CARGO_HOME=cargo" }
     $flags += "--remap-path-prefix=$HOME=home"
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
@@ -21,7 +21,7 @@ try {
 $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
 if ($LASTEXITCODE) { throw 'Cannot read Cargo metadata' }
 
-$out = Join-Path $PSScriptRoot 'dist\CP_Player'
+$out = Join-Path $PSScriptRoot 'dist\Luma'
 $helpers = Join-Path $out 'tools'
 $cache = Join-Path $PSScriptRoot 'build\rust-tools'
 New-Item -ItemType Directory -Force -Path $helpers,$cache | Out-Null
@@ -74,7 +74,7 @@ try {
 } finally {
     $bundle.Dispose()
 }
-Copy-Item -LiteralPath (Join-Path $meta.target_directory 'release\cp-player.exe') -Destination (Join-Path $out 'CP_Player.exe') -Force
+Copy-Item -LiteralPath (Join-Path $meta.target_directory 'release\luma.exe') -Destination (Join-Path $out 'luma.exe') -Force
 $guide = 'Гайд.html'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "guide\$guide") -Destination $out -Force
 Write-Host "Portable build in $out"
@@ -82,15 +82,15 @@ Write-Host "Portable build in $out"
 # Archive only distribution files. The portable folder may already contain
 # a user's playlists, settings, log and Twitch token.
 $version = $meta.packages[0].version
-$archive = Join-Path $PSScriptRoot "dist\CP_Player_Portable_$version.zip"
+$archive = Join-Path $PSScriptRoot "dist\Luma_Portable_$version.zip"
 $stream = [IO.File]::Create("$archive.tmp")
 try {
     $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
     try {
-        $files = @('CP_Player.exe',$guide,'tools/ffmpeg.exe','tools/deno.exe') + $ytFiles
+        $files = @('luma.exe',$guide,'tools/ffmpeg.exe','tools/deno.exe') + $ytFiles
         foreach ($file in $files) {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $zip, (Join-Path $out $file), "CP_Player/$file"
+                $zip, (Join-Path $out $file), "Luma/$file"
             ) | Out-Null
         }
     } finally {
@@ -112,5 +112,5 @@ if ($Installer) {
     } | Set-Content -LiteralPath (Join-Path $cache 'yt-dlp-files.iss') -Encoding UTF8
     & $iscc '/Q' "/DAppVersion=$version" installer.iss
     if ($LASTEXITCODE) { throw 'Inno Setup failed' }
-    Write-Host "Installer in dist\CP_Player_Setup_$version.exe"
+    Write-Host "Installer in dist\Luma_Setup_$version.exe"
 }
