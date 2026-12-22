@@ -1613,15 +1613,15 @@ impl Engine {
             let mut view = e.view();
             let track = e.track();
             let live = self.playback.live();
-            let name = match &e.origin {
-                Origin::Playlist(p) => self.lib.get(p).map(|p| p.name.as_str()).unwrap_or_default(),
-                _ => "",
+            let playlist = match &e.origin {
+                Origin::Playlist(p) => self.lib.get(p),
+                _ => None,
             };
             view["elapsed"] = json!(self.elapsed());
             view["playing"] = json!(live);
             view["loading"] = json!(!self.paused && !live);
             view["reconnecting"] = json!(self.reconnecting && !live);
-            view["playlist"] = json!(name);
+            view["playlist"] = json!(playlist.map(|p| p.name.as_str()).unwrap_or_default());
             view["clip"] = json!(track.is_some_and(|t| t.video.is_some()));
             view["session"] = json!(self.session);
             if !panel {
@@ -1632,6 +1632,18 @@ impl Engine {
             }
             if let Origin::Playlist(pid) = &e.origin {
                 view["playlist_id"] = json!(pid);
+                // The cursor follows the playing song even when Smart mix
+                // is toggled mid-track. Never scan the list on each tick.
+                if let Some(p) = playlist.filter(|p| p.smart_mix())
+                    && let Some(i) = p.pos.checked_sub(1)
+                    && let Some(row) = p.tracks.get(i).filter(|t| t["url"] == e.url())
+                {
+                    for field in ["mix_bpm", "mix_key"] {
+                        if let Some(value) = row.get(field) {
+                            view[field] = value.clone();
+                        }
+                    }
+                }
             }
             if !live && !self.paused {
                 view["cached"] = json!(self.cache.file(&e.audio_key()).is_some());

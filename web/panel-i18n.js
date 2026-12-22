@@ -72,6 +72,7 @@ const PanelI18n = (() => {
     "Добавить": "Add",
     "Далее": "Up next",
     "Громкость": "Volume",
+    "Громкость · Себе": "Volume · Monitor",
     "Настройки звука": "Audio settings",
     "Выключить звук · Себе": "Mute · Monitor",
     "Себе": "Monitor",

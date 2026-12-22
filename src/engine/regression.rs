@@ -2,6 +2,29 @@ use super::*;
 use std::fs;
 
 #[test]
+fn dock_shows_measurements_only_for_the_current_mixed_song() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    e.lib.add(&pid, vec![track(1), track(2)]);
+    e.take_next();
+    let url = e.current.as_ref().unwrap().url().to_owned();
+    let mut measured = track(1);
+    measured["mix_bpm"] = json!(113);
+    measured["mix_key"] = json!("8A");
+    e.lib
+        .apply_mix(&pid, vec![track(2), measured], vec![1, 0], &url);
+    let current = e.now(true).unwrap();
+    assert_eq!(current["mix_bpm"], 113);
+    assert_eq!(current["mix_key"], "8A");
+    assert!(e.now(false).unwrap().get("mix_key").is_none());
+    e.lib.restore_order(&pid, &url);
+    assert!(e.now(true).unwrap().get("mix_bpm").is_none());
+    assert_eq!(e.now(true).unwrap()["eid"], current["eid"]);
+}
+
+#[test]
 fn repeated_next_does_not_refund_an_unheard_request() {
     let dir = tempfile::tempdir().unwrap();
     let (app, mut replies) = App::new(dir.path());

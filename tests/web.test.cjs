@@ -934,6 +934,61 @@ test("seek gestures never retarget the next song and ban uses the displayed iden
   assert.deepEqual(posts,[{cmd:"ban",instance:3,eid:9},{cmd:"back",instance:3,eid:9}]);
 });
 
+test("the bottom player shares the timeline and monitor with Now and follows the current entry",async()=>{
+  const state={instance:7,rev:0,queue:[],notices:[],volume_self:.34,volume_stream:.89,stream_device:true,
+    now:{eid:42,title:"Song",artist:"Artist",url:"https://example.test/1",elapsed:75,duration:200,
+      mix_key:"8A",mix_bpm:113,liked:true,playing:true}};
+  let ms=0;
+  const {get,run,tick,posts,timers}=await page("panel",{"/api/state":state,"/api/cmd":{ok:true}},
+    {performance:{now:()=>ms}});
+  const mini=get("mini"),bar=get("np-seek");
+  assert.ok(!mini.classList.contains("show"));
+  run("go('lists');frame()");
+  assert.ok(mini.classList.contains("show"));
+  assert.equal(get("scrub").parentNode,get("mini-middle"));
+  assert.equal(get("mix-self").parentNode,get("mini-tools"));
+  assert.equal(get("mini-bpm").textContent,"113 BPM");
+  assert.equal(get("mini-key").textContent,"8A");
+  assert.equal(get("mini-key").title,"Ля минор");
+  assert.equal(get("mini-like")["aria-pressed"],"true");
+  assert.equal(get("np-dur").textContent,"3:20");
+  assert.equal(get("np-el").textContent,"1:15");
+  assert.ok(timers.has(200));
+  ms=1200;
+  run("frame()");
+  assert.equal(get("np-el").textContent,"1:16");
+  bar.onpointerdown({button:0,clientX:25});
+  bar.onpointerup();
+  assert.deepEqual(posts[0],{cmd:"seek",t:50,eid:42,instance:7});
+  const slider=get("v-self");
+  slider.value=21;await slider.onchange();
+  assert.deepEqual(posts.at(-1),{cmd:"volume",which:"self",value:.21});
+  assert.equal(get("v-stream").value,89);
+  await get("mini-open").onclick();
+  await get("mini-like").onclick();
+  await get("mini-play").onclick();
+  await get("mini-next").onclick();
+  assert.deepEqual(posts.slice(-4),["open_track","like","pause","skip"].map(cmd=>({cmd,instance:7,eid:42})));
+  bar.onpointerdown({button:0,clientX:81});
+  run("go('now');frame()");
+  bar.onpointerup();
+  assert.equal(posts.length,6);
+  assert.equal(get("scrub").parentNode,get("np-hero"));
+  assert.equal(get("mix-self").parentNode,get("mixpanel"));
+  assert.match(get("np-dur").textContent,/^−/);
+  assert.ok(!mini.classList.contains("show"));
+  run("go('lists')");
+  state.now={eid:43,title:"Next",elapsed:0,duration:0};
+  await tick();
+  assert.equal(get("mini-key").textContent,"");
+  assert.equal(get("mini-bpm").textContent,"");
+  assert.equal(get("mini-open").disabled,true);
+  assert.equal(bar["aria-disabled"],"true");
+  state.now=null;
+  await tick();
+  assert.ok(!mini.classList.contains("show"));
+});
+
 test("volume serializes writes and skips queued intermediate values", async () => {
   const {get,run,timers} = await page("panel",{"/api/state":{instance:1,rev:0,notices:[],queue:[]}});
   run("let done, sent=[]; fetch = (path,{body}) => {sent.push(JSON.parse(body).value); return new Promise(resolve => done = () => resolve({ok:true,json:async()=>({ok:true})}))}");

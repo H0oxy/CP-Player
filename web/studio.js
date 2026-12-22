@@ -379,17 +379,19 @@ const Studio = (() => {
     ru:["До","До♯","Ре","Ми♭","Ми","Фа","Фа♯","Соль","Ля♭","Ля","Си♭","Си"],
     en:["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"]
   };
+  function keyName(code){
+    const key=/^(1[0-2]|[1-9])([AB])$/.exec(code);
+    if(!key)return "";
+    const minor=key[2]==="A",index=(7*Number(key[1])+(minor?1:4))%12;
+    const note=notes[PanelI18n.lang][index];
+    return note+(minor?L(" минор"," minor"):L(" мажор"," major"));
+  }
   function mixFacts(t){
     const metric=(label,value,extra,title)=>h("span",{title},h("small",{text:label}),h("span",{},value,extra));
     const tempo=t.mix_bpm?metric(L("Темп","Tempo"),t.mix_bpm+" BPM"):null;
-    const key=/^(1[0-2]|[1-9])([AB])$/.exec(t.mix_key);
-    let pitch;
-    if(key){
-      const minor=key[2]==="A",index=(7*Number(key[1])+(minor?1:4))%12;
-      const note=notes[PanelI18n.lang][index];
-      pitch=metric(L("Тональность","Key"),note+(minor?L(" минор"," minor"):L(" мажор"," major")),
-        h("span",{class:"mix-key",text:t.mix_key,title:L("Код Camelot","Camelot code")}));
-    }
+    const key=keyName(t.mix_key);
+    const pitch=key?metric(L("Тональность","Key"),key,
+      h("span",{class:"mix-key",text:t.mix_key,title:L("Код Camelot","Camelot code")})):null;
     const edge=(label,value,title)=>value>0?metric(label,String(value).replace(".",L(",","."))+L(" с"," s"),null,title):null;
     const intro=edge(L("Начало","Intro"),t.mix_intro,L("Длительность тихого вступления","Quiet intro duration"));
     const outro=edge(L("Конец","Outro"),t.mix_outro,L("Длительность тихой концовки","Quiet outro duration"));
@@ -673,5 +675,5 @@ const Studio = (() => {
     $("users-tab").onclick=$("ban-viewers").onclick=()=>openSheet("viewers");
     for(const name of ["social","fade","duck"])$("open-"+name).onclick=()=>openSheet(name);
   }
-  return {init,settings,state,history,label,open,playlist,leavePlaylist,mixFacts,jam,waits,restrict,viewer,block};
+  return {init,settings,state,history,label,open,playlist,leavePlaylist,mixFacts,keyName,jam,waits,restrict,viewer,block};
 })();

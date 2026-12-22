@@ -14,6 +14,13 @@ uses the loaded library if its revision is current. The dock uses the
 state-only stream outside the visible player and gallery, so its hidden
 meter no longer asks the server for spectrum updates every 17 ms.
 
+The bottom player shares the main timeline and monitor slider. Moving them
+between layouts keeps one seek gesture and one serialized volume writer.
+The bottom progress bar updates every 200 ms during playback and on user
+input. A hidden or paused panel stops its progress timer. The dock reads
+BPM and key from the mixed row immediately before the playlist cursor,
+checks the playing URL and omits the fields from public widget snapshots.
+
 Smart mix keeps one integer per track to restore the original order.
 The animation finds the first visible row by binary search and measures
 at most 40 consecutive rows in each layout. Only visible rows that move
