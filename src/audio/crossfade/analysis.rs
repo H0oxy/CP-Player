@@ -8,6 +8,7 @@ const HOP: usize = RATE / 100; // 10 ms
 struct Rhythm {
     beat: f64,
     hits: Vec<usize>,
+    accents: Vec<f32>,
 }
 
 // Ratios are the same for BPM and for the interval between beats. A
@@ -97,19 +98,27 @@ fn rhythm(rms: &[f32]) -> Option<Rhythm> {
             .collect();
         if hits.len() >= 4 {
             best = weight;
-            choice = Some(Rhythm { beat: period, hits });
+            let peak = hits.iter().map(|&i| onset[i]).fold(1., f32::max);
+            let accents = hits.iter().map(|&i| onset[i] / peak).collect();
+            choice = Some(Rhythm {
+                beat: period,
+                hits,
+                accents,
+            });
         }
     }
     choice
 }
 
-struct Edge {
+struct Edge<'a> {
+    pcm: &'a [[u8; FRAME]],
     levels: Vec<f32>,
+    bass: Vec<f32>,
     quiet: usize,
 }
 
-impl Edge {
-    fn new(pcm: &[u8], head: bool) -> Option<Self> {
+impl<'a> Edge<'a> {
+    fn new(pcm: &'a [u8], head: bool, max: usize, musical: bool) -> Option<Self> {
         // Anchor outgoing blocks at EOF even when the device consumed
         // a fraction of a block before the snapshot.
         let pcm = if head {
@@ -117,11 +126,13 @@ impl Edge {
         } else {
             &pcm[pcm.len() % (HOP * FRAME)..]
         };
-        let mut levels: Vec<f32> = pcm
+        let mut low = [0f32; 2];
+        let (mut levels, mut bass): (Vec<f32>, Vec<f32>) = pcm
             .as_chunks::<{ HOP * FRAME }>()
             .0
             .iter()
             .map(|hop| {
+                let mut bass = 0.;
                 let energy = hop
                     .as_chunks::<FRAME>()
                     .0
@@ -130,12 +141,16 @@ impl Edge {
                     .map(|f| {
                         let left = i16::from_le_bytes([f[0], f[1]]) as f32;
                         let right = i16::from_le_bytes([f[2], f[3]]) as f32;
+                        low[0] += 0.082 * (left - low[0]);
+                        low[1] += 0.082 * (right - low[1]);
+                        bass += low[0] * low[0] + low[1] * low[1];
                         left * left + right * right
                     })
                     .sum::<f32>();
-                (energy / (2 * HOP.div_ceil(4)) as f32).sqrt()
+                let rms = |power: f32| (power / (2 * HOP.div_ceil(4)) as f32).sqrt();
+                (rms(energy), rms(bass))
             })
-            .collect();
+            .unzip();
         // Keep 40 ms on each edge. Only trim sustained near-silence,
         // never the quietest part of an otherwise audible recording.
         let audible = |v: &f32| *v >= 18.;
@@ -144,24 +159,103 @@ impl Edge {
         } else {
             levels.iter().rev().position(audible)?
         };
-        let quiet = if quiet >= 15 { quiet - 4 } else { 0 };
-        if head {
-            levels.drain(..quiet);
-        } else {
-            levels.truncate(levels.len() - quiet);
+        let mut quiet = if quiet >= 15 { quiet - 4 } else { 0 };
+        if musical && max >= 2 * RATE {
+            quiet = quiet.max(soft_edge(&levels, head, max));
         }
+        for signal in [&mut levels, &mut bass] {
+            if head {
+                signal.drain(..quiet);
+            } else {
+                signal.truncate(signal.len() - quiet);
+            }
+        }
+        // Keep the frame grid identical to the measured hops on both sides.
+        let start = if head { quiet * HOP } else { 0 };
         Some(Self {
+            pcm: &pcm.as_chunks::<FRAME>().0[start..start + levels.len() * HOP],
             levels,
+            bass,
             quiet: quiet * HOP,
         })
     }
+
+    fn rhythm(&self) -> Option<Rhythm> {
+        rhythm(&self.levels).or_else(|| rhythm(&self.bass))
+    }
+
+    // Refine only the chosen anchor. Require a clear, fast rise above the
+    // preceding hop in either channel. A lone click or a swell is ambiguous.
+    fn attack(&self, hop: usize) -> Option<usize> {
+        let start = hop * HOP;
+        let level = |f: &[u8; FRAME]| {
+            let left = i16::from_le_bytes([f[0], f[1]]).unsigned_abs();
+            let right = i16::from_le_bytes([f[2], f[3]]).unsigned_abs();
+            u32::from(left.max(right))
+        };
+        let before = &self.pcm[start.checked_sub(HOP)?..start];
+        let block = &self.pcm[start..start + HOP];
+        let floor = before.iter().map(level).max()?.max(128);
+        let peak = block.iter().map(level).max()?;
+        if peak < 3 * floor {
+            return None;
+        }
+        let gate = (peak / 4).max(3 * floor / 2);
+        let offset = block.iter().position(|f| level(f) >= gate)?;
+        let at = start + offset;
+        let rise = self.pcm.get(at..at + RATE / 1000)?;
+        let strong = rise.iter().filter(|f| level(f) * 4 >= 3 * peak).count();
+        (strong >= 10).then_some(offset)
+    }
 }
 
-fn align(a: &Rhythm, b: &Rhythm, tail: usize, frames: usize) -> (usize, bool) {
+// A recording can have hiss, a long reverb or a very soft lead-in above
+// the silence gate. Require a sustained level change and a rhythmic body.
+// Only spend spare buffer, and protect the attack and the last note.
+fn soft_edge(levels: &[f32], head: bool, max: usize) -> usize {
+    let spare = levels.len().saturating_sub(max.div_ceil(HOP) + 10).min(300);
+    if spare < 40 {
+        return 0;
+    }
+    let mut ranked = levels.to_vec();
+    let at = ranked.len() * 9 / 10;
+    let reference = *ranked.select_nth_unstable_by(at, f32::total_cmp).1;
+    let level = |i: usize| levels[if head { i } else { levels.len() - 1 - i }];
+    let Some(cut) = (0..=spare).find(|&i| level(i) >= 0.23 * reference) else {
+        return 0;
+    };
+    if cut < 40 || (0..cut).map(level).sum::<f32>() > 0.12 * reference * cut as f32 {
+        return 0;
+    }
+    let body = if head {
+        &levels[cut..]
+    } else {
+        &levels[..levels.len() - cut]
+    };
+    if (cut..cut + 75)
+        .filter(|&i| level(i) >= 0.45 * reference)
+        .count()
+        < 12
+        || rhythm(body).is_none()
+    {
+        return 0;
+    }
+    cut.saturating_sub(if head { 8 } else { 16 })
+}
+
+fn align(
+    a: &Rhythm,
+    b: &Rhythm,
+    outgoing: &Edge<'_>,
+    incoming: &Edge<'_>,
+    frames: usize,
+    fallback: usize,
+) -> (usize, bool) {
+    let tail = outgoing.levels.len();
     let drift = tempo_distance(a.beat, b.beat);
     if drift > 0.04 {
         // Only shorten for clashing beats if both still play in the short mix.
-        let short = (frames / 2).min(2 * RATE);
+        let short = (frames / 2).min(2 * RATE).max(fallback.min(frames));
         if (tail - a.hits.last().unwrap()) * HOP <= short && b.hits[0] * HOP < short {
             return (short, false);
         }
@@ -175,10 +269,10 @@ fn align(a: &Rhythm, b: &Rhythm, tail: usize, frames: usize) -> (usize, bool) {
         frames
     };
     // To coincide, a measured hit X frames before EOF and one Y frames
-    // after the intro need X + Y frames of overlap. Prefer a central
-    // pair without delaying the entrance by more than one faster beat.
-    let max_delay = (a.beat.min(b.beat) * HOP as f64).ceil() as usize;
-    let mut best = (usize::MAX, frames);
+    // after the intro need X + Y frames of overlap. Search as far as
+    // the next bar when the accents justify waiting a little longer.
+    let beat = (a.beat.min(b.beat) * HOP as f64).ceil() as usize;
+    let mut best = (usize::MAX, frames, 0, 0);
     for &old in &a.hits {
         let x = (tail - old) * HOP;
         for &new in &b.hits {
@@ -187,16 +281,68 @@ fn align(a: &Rhythm, b: &Rhythm, tail: usize, frames: usize) -> (usize, bool) {
             let delay = limit.saturating_sub(overlap);
             let off_center = x.abs_diff(y);
             if overlap >= limit + HOP
-                || delay > max_delay
+                || delay > 3 * beat
                 || delay >= limit / 2
                 || off_center > overlap / 2
             {
                 continue;
             }
-            best = best.min((2 * delay + off_center, overlap.min(limit)));
+            // Matching a kick to a snare can sound off by a full beat.
+            // Compare the entire sequence of accents around this anchor.
+            let mismatch = accent_error(a, b, old, new, tail, overlap);
+            let score = 2 * delay + off_center + (mismatch * 10. * beat as f32) as usize;
+            best = best.min((score, overlap, old, new));
         }
     }
-    (best.1, best.0 != usize::MAX)
+    let (score, overlap, old, new) = best;
+    if score == usize::MAX {
+        return (frames, false);
+    }
+    // A later outgoing hit is closer to EOF, a later incoming one needs
+    // more overlap. Respect the original drift and buffer limits.
+    let refined = match (outgoing.attack(old), incoming.attack(new)) {
+        (Some(x), Some(y)) if overlap + y - x >= RATE / 3 => overlap + y - x,
+        _ => overlap,
+    };
+    (refined.min(limit), true)
+}
+
+fn accent_error(
+    a: &Rhythm,
+    b: &Rhythm,
+    old: usize,
+    new: usize,
+    tail: usize,
+    overlap: usize,
+) -> f32 {
+    let ratio = b.beat / a.beat;
+    let ratio = if ratio > 1.5 {
+        ratio * 0.5
+    } else if ratio < 0.75 {
+        ratio * 2.
+    } else {
+        ratio
+    };
+    let mut count = 0;
+    let mut error = 0.;
+    for (&at, &accent) in a.hits.iter().zip(&a.accents) {
+        if (tail - at) * HOP > overlap {
+            continue;
+        }
+        let near = new as f64 + (at as f64 - old as f64) * ratio;
+        if near < 0. || near * HOP as f64 >= overlap as f64 {
+            continue;
+        }
+        let index = b.hits.partition_point(|&i| (i as f64) < near - 2.);
+        if b.hits
+            .get(index)
+            .is_some_and(|&i| (i as f64 - near).abs() <= 2.)
+        {
+            count += 1;
+            error += (accent - b.accents[index]).abs();
+        }
+    }
+    if count >= 4 { error / count as f32 } else { 0. }
 }
 
 pub(crate) struct Plan {
@@ -226,7 +372,8 @@ impl Plan {
         }
         let curve = (0..=64)
             .map(|i| {
-                let (incoming, outgoing) = (i as f32 / 64. * std::f32::consts::FRAC_PI_2).sin_cos();
+                let (incoming, outgoing) =
+                    (ease(i as f32 / 64.) * std::f32::consts::FRAC_PI_2).sin_cos();
                 [outgoing, incoming, 0., 0.]
             })
             .collect();
@@ -240,17 +387,18 @@ impl Plan {
     }
 
     pub(super) fn new(tail: &[u8], head: &[u8], max: usize, settings: &Value) -> Option<Self> {
-        let old = Edge::new(tail, false)?;
-        let new = Edge::new(head, true)?;
+        let musical = settings["crossfade_beat"] != false;
+        let old = Edge::new(tail, false, max, musical)?;
+        let new = Edge::new(head, true, max, musical)?;
         // Keep a small reserve for device callbacks during preparation and
         // the next decoder read. Never fade away the only available audio.
         let available = (tail.len() / FRAME - old.quiet).min(head.len() / FRAME - new.quiet);
         let frames = max.min(available.saturating_sub(RATE / 10));
-        let beats = (rhythm(&old.levels), rhythm(&new.levels));
-        let (frames, matched) = if settings["crossfade_beat"] != false
-            && let (Some(a), Some(b)) = (&beats.0, &beats.1)
-        {
-            align(a, b, old.levels.len(), frames)
+        let beats = (old.rhythm(), new.rhythm());
+        let fallback =
+            settings["switch_fade_ms"].as_u64().unwrap_or(0).min(5000) as usize * RATE / 1000;
+        let (frames, matched) = if musical && let (Some(a), Some(b)) = (&beats.0, &beats.1) {
+            align(a, b, &old, &new, frames, fallback)
         } else {
             (frames, false)
         };
@@ -275,12 +423,40 @@ impl Plan {
             0.
         };
         let bass = settings["crossfade_bass"] != false;
-        let pivot = 0.5 - bias * 0.7;
+        let mut pivot = 0.5 - bias * 0.7;
+        let mut bass_width = 0.4;
+        if musical
+            && bass
+            && mode == "auto"
+            && let (Some(a), Some(b)) = (&beats.0, &beats.1)
+        {
+            // Trade low frequencies between adjacent kicks. With conflicting
+            // tempos a short bass handoff avoids two kick patterns for seconds
+            // while the upper parts of both tracks can still blend gently.
+            let beat = (a.beat.min(b.beat) as f32 * HOP as f32) / frames as f32;
+            if matched && beat <= 0.25 {
+                let gap = b
+                    .hits
+                    .windows(2)
+                    .filter(|pair| ((pair[1] - pair[0]) as f64 - b.beat).abs() <= 2.)
+                    .map(|pair| ((pair[0] + pair[1]) * HOP) as f32 / (2. * frames as f32))
+                    .filter(|&t| (0.32..=0.68).contains(&t))
+                    .min_by(|x, y| (x - pivot).abs().total_cmp(&(y - pivot).abs()));
+                if let Some(gap) = gap {
+                    pivot = gap;
+                    bass_width = beat * 0.8;
+                }
+            } else if tempo_distance(a.beat, b.beat) > 0.04 {
+                bass_width = (0.65 * RATE as f32 / frames as f32).min(0.4);
+            }
+        }
         let count = frames.div_ceil(HOP);
         let curve = (0..=count)
             .map(|i| {
                 let t = i as f32 / count as f32;
-                let phase = (t + 4. * bias * t * (1. - t)) * std::f32::consts::FRAC_PI_2;
+                let progress = if mode == "auto" { ease(t) } else { t };
+                let phase = (progress + 4. * bias * progress * (1. - progress))
+                    * std::f32::consts::FRAC_PI_2;
                 let (incoming, outgoing) = match mode {
                     "linear" => (t, 1. - t),
                     "fade" => (phase.sin(), 1. - t),
@@ -290,7 +466,7 @@ impl Plan {
                 if !bass {
                     return [outgoing, incoming, 0., 0.];
                 }
-                let x = ((t - pivot + 0.2) * 2.5).clamp(0., 1.);
+                let x = (0.5 + (t - pivot) / bass_width).clamp(0., 1.);
                 let low = x * x * (3. - 2. * x);
                 [
                     outgoing,
@@ -305,7 +481,8 @@ impl Plan {
             "outgoing":waveform(outgoing,peak), "incoming":waveform(incoming,peak),
             "bpm_out":beats.0.as_ref().map(Rhythm::bpm), "bpm_in":beats.1.as_ref().map(Rhythm::bpm),
             "matched":matched, "curve":mode, "bass":bass, "bias":bias, "pivot":pivot,
-            "intro":new.quiet as f64/RATE as f64
+            "bass_width":bass_width,
+            "intro":new.quiet as f64/RATE as f64, "outro":old.quiet as f64/RATE as f64
         });
         Some(Self {
             frames,
@@ -323,4 +500,10 @@ impl Plan {
     pub(crate) fn offset(&self) -> f64 {
         self.leading as f64 / RATE as f64
     }
+}
+
+// Keep constant power, but ease the entrance and departure so the first
+// transient is not suddenly audible. Leave the midpoint near linear.
+fn ease(t: f32) -> f32 {
+    t + 0.65 * t * (1. - t) * (2. * t - 1.)
 }

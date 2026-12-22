@@ -30,7 +30,7 @@ impl Engine {
 
     pub fn reserve_mix(&self) {
         if let Some(item) = &self.current {
-            self.playback.reserve_tail(seconds(item, &self.s));
+            self.playback.reserve_tail(reserve(item, &self.s));
         }
     }
 
@@ -60,6 +60,13 @@ pub(super) fn seconds(item: &Entry, settings: &Value) -> f64 {
             .min(5000) as f64
             / 1000.
     }
+}
+
+// Give a slow standby decoder a head start. In Smart mode also leave
+// space for a quiet lead-in / runout without spending the actual blend.
+pub(super) fn reserve(item: &Entry, settings: &Value) -> f64 {
+    let overlap = seconds(item, settings);
+    if overlap > 0. { overlap + 3. } else { 0. }
 }
 
 fn head(e: &mut Engine, generation: u64, settings: &Value) -> Option<Entry> {
@@ -142,13 +149,13 @@ pub(super) async fn drain(
             e.soften_automatic_end();
         }
     };
+    soften();
     let ready = tokio::select! {
         biased;
         done = out.finish() => return done.map(|()| false),
         prepared = candidate(inner,generation,settings) => prepared,
     };
     let Some((item, mut start, requested)) = ready else {
-        soften();
         return out.finish().await.map(|()| false);
     };
     // Keep an unmodified start available for manual Next and for a
@@ -171,13 +178,15 @@ pub(super) async fn drain(
             let seconds = seconds(&item, settings).min(length / 3.).min(start.expected / 3.);
             let minimum = if settings["crossfade_seconds"] == 0 { 0.05 } else { 0.4 };
             if seconds < minimum {
-                soften();
                 return None;
             }
-            let Some(bytes) = start.pcm.head(seconds).await else {
-                soften();
-                return None;
+            let extra = if settings["crossfade_seconds"] == 0 { 0. } else {
+                (start.expected / 3. - seconds).clamp(0., 3.)
             };
+            let bytes = start.pcm.head(seconds + extra).await?;
+            if !playback.can_overlap() {
+                return None;
+            }
             let Some(plan) = playback.plan_fade(bytes, seconds, settings).await else {
                 soften();
                 return None;
@@ -201,8 +210,6 @@ pub(super) async fn drain(
                 return Ok(true);
             };
             let bytes = start.pcm.take_head();
-            start.seek += plan.offset();
-            start.pcm.skip_intro(plan.offset());
             let incoming = playback.successor();
             if let Some(gain) = &start.live_gain {
                 incoming.normalize_live(gain.clone());
@@ -211,8 +218,10 @@ pub(super) async fn drain(
                 e.s["volume_self"].as_f64().unwrap_or(0.5),
                 e.s["volume_stream"].as_f64().unwrap_or(0.7),
             );
-            let mut info = plan.info.take();
-            if let Some((written, seconds)) = out.transition(incoming.clone(), plan, bytes) {
+            if let Some((written, seconds)) = out.transition(incoming.clone(), &mut plan, bytes) {
+                start.seek += plan.offset();
+                start.pcm.skip_intro(plan.offset());
+                let mut info = plan.info.take();
                 info["seconds"] = json!(seconds);
                 info["title_out"] = json!(string(&e.current.as_ref().unwrap().meta, "title"));
                 info["title_in"] = json!(string(&next.meta, "title"));

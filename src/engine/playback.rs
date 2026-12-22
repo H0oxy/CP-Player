@@ -394,7 +394,7 @@ async fn attempt(
         probed: Default::default(),
     };
     let play = async {
-        let overlap = crossfade::seconds(&item, &settings);
+        let overlap = crossfade::reserve(&item, &settings);
         playback.reserve_tail(overlap);
         let mut out = pcm
             .play(

@@ -14,10 +14,35 @@ async fn plain_transition_keeps_silent_edges_without_measuring_tempo() {
     assert_eq!((plan.leading, plan.trailing), (0, 0));
     assert!(plan.info.get("bpm_in").is_none());
     assert_eq!(plan.info["simple"], true);
+    // Both ends ease in more slowly than a straight sine/cosine sweep.
+    assert!(plan.curve[4][1] < 0.06 && plan.curve[60][0] < 0.06);
     for [outgoing, incoming, x, y] in plan.curve {
         assert!((outgoing * outgoing + incoming * incoming - 1.).abs() < 0.00001);
         assert_eq!((x, y), (0., 0.));
     }
+}
+
+#[test]
+fn standby_decoder_must_be_ready_before_the_release_starts() {
+    let p = Playback::new();
+    p.buffers
+        .lock()
+        .pcm
+        .extend(12000i16.to_le_bytes().repeat(RATE * 2 * 4));
+    p.soften_end(5000);
+    assert!(p.can_overlap());
+    assert!(!p.has_release());
+    p.soften_end(5000);
+    let mut before = vec![0; RATE * 2 * 3];
+    p.buffers.lock().render(&mut before);
+    assert!(!p.can_overlap());
+    // Repeated fallback attempts must not restart at full volume.
+    p.soften_end(5000);
+    let mut end = vec![0; RATE * 2];
+    p.buffers.lock().render(&mut end);
+    assert!(before.last().unwrap().abs_diff(end[0]) <= 1);
+    assert!(end[0] > 0 && end[0] < before[0]);
+    assert_eq!(end.last(), Some(&0));
 }
 
 #[test]
@@ -81,6 +106,66 @@ fn pulse(seconds: usize, every: usize, phase: usize) -> Vec<u8> {
         pcm.extend(level.to_le_bytes().repeat(RATE / 100 * 2));
     }
     pcm
+}
+
+#[test]
+fn incompatible_drums_use_the_requested_smooth_switch_duration() {
+    let a = pulse(11, 50, 12);
+    let b = pulse(11, 75, 31);
+    let plan = Plan::new(&a, &b, RATE * 10, &json!({"switch_fade_ms":5000})).unwrap();
+    assert_eq!(plan.info["matched"], false);
+    assert_eq!(plan.frames, RATE * 5);
+    assert!((plan.info["bass_width"].as_f64().unwrap() * 5. - 0.65).abs() < 0.001);
+}
+
+#[test]
+fn strong_downbeats_land_together_even_if_the_nearest_beat_is_weak() {
+    let accented = |offset: usize| {
+        let mut bytes = vec![];
+        for i in 0..800 {
+            let level = if i % 50 != 10 {
+                350i16
+            } else if (i / 50 + offset).is_multiple_of(4) {
+                20000
+            } else {
+                9200
+            };
+            bytes.extend(level.to_le_bytes().repeat(RATE / 100 * 2));
+        }
+        bytes
+    };
+    let plan = Plan::new(&accented(0), &accented(1), 6 * RATE, &json!({})).unwrap();
+    assert_eq!(plan.info["matched"], true);
+    // Starting at beat 4 would land a downbeat against a weak beat.
+    assert_eq!((8 * RATE - plan.frames) % (RATE * 2), RATE / 2);
+    let pivot = plan.info["pivot"].as_f64().unwrap() * plan.frames as f64 / RATE as f64;
+    assert!(((pivot - 0.1).rem_euclid(0.5) - 0.25).abs() < 0.001);
+}
+
+#[test]
+fn soft_background_is_trimmed_on_both_sides_only_with_a_rhythmic_body() {
+    let mut dance = Vec::new();
+    for i in 0..700 {
+        let sample = if i % 50 < 8 { 20000i16 } else { 9700 };
+        dance.extend(sample.to_le_bytes().repeat(RATE / 100 * 2));
+    }
+    let hiss = 310i16.to_le_bytes().repeat(RATE * 2);
+    let a = [dance.clone(), hiss.clone()].concat();
+    let b = [hiss.clone(), dance].concat();
+    let plan = Plan::new(&a, &b, 5 * RATE, &json!({})).unwrap();
+    assert_eq!(plan.info["matched"], true);
+    assert_eq!(plan.info["outro"], 0.84);
+    assert_eq!(plan.info["intro"], 0.92);
+    assert!((4 * RATE..=5 * RATE).contains(&plan.frames));
+    let disabled = Plan::new(&a, &b, 5 * RATE, &json!({"crossfade_beat":false})).unwrap();
+    assert_eq!((disabled.trailing, disabled.leading), (0, 0));
+    let sustained = [hiss, 12000i16.to_le_bytes().repeat(RATE * 2 * 7)].concat();
+    assert_eq!(
+        Plan::new(&a, &sustained, 5 * RATE, &json!({}))
+            .unwrap()
+            .leading,
+        0
+    );
 }
 
 #[test]

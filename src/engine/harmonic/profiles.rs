@@ -41,22 +41,14 @@ impl Profiles {
         let mut rows: Rows = path
             .metadata()
             .ok()
-            .filter(|m| m.len() <= 3_000_000)
+            .filter(|m| m.len() <= 4_000_000)
             .and_then(|_| std::fs::read(&path).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         if rows.len() > LIMIT {
             rows.clear();
         }
-        rows.retain(|key, (_, p)| {
-            key.len() == 43
-                && p.valid()
-                && p.key
-                    .is_none_or(|(n, m)| (1..=12).contains(&n) && matches!(m, 'A' | 'B'))
-                && p.bpm.is_none_or(|v| (1..=400).contains(&v))
-                && p.intro.is_none_or(|v| v <= 240)
-                && p.outro.is_none_or(|v| v <= 240)
-        });
+        rows.retain(|key, (_, p)| key.len() == 43 && p.valid_values());
         Arc::new(Self {
             path,
             data: Mutex::new(State {
@@ -140,7 +132,8 @@ impl Profiles {
         key: &str,
         seconds: f64,
     ) -> Option<super::samples::Capture> {
-        (seconds > 0. && self.get(key, seconds).is_none()).then(super::samples::Capture::new)
+        (seconds > 0. && !self.get(key, seconds).is_some_and(Profile::detailed))
+            .then(super::samples::Capture::new)
     }
 
     pub(in crate::engine) fn learn(
@@ -149,7 +142,7 @@ impl Profiles {
         seconds: f64,
         pcm: super::samples::Capture,
     ) {
-        if !pcm.complete(seconds) || self.get(&key, seconds).is_some() {
+        if !pcm.complete(seconds) || self.get(&key, seconds).is_some_and(Profile::detailed) {
             return;
         }
         let Ok(permit) = self.learning.clone().try_acquire_owned() else {
@@ -160,7 +153,9 @@ impl Profiles {
             let _permit = permit;
             let (head, tail) = pcm.windows();
             let profile = measure(&head, tail.as_deref(), tail.is_none());
-            db.insert(&key, seconds, profile);
+            if profile.detailed() || db.get(&key, seconds).is_none() {
+                db.insert(&key, seconds, profile);
+            }
         });
     }
 }

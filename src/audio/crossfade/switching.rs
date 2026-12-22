@@ -86,10 +86,24 @@ impl Playback {
         self.buffers.lock().edges.release > 0
     }
 
+    // A cold decoder can take the entire tail to open. Arm a normal release
+    // first. Never jump back to full volume once the audience has heard it.
+    pub(crate) fn can_overlap(&self) -> bool {
+        let mut b = self.buffers.lock();
+        if b.edges.release > b.edges.end.saturating_sub(b.frames) {
+            return false;
+        }
+        b.edges.release = 0;
+        true
+    }
+
     pub(crate) fn soften_end(&self, ms: u64) {
         let mut b = self.buffers.lock();
         let pending = (b.pcm.len() / FRAME) as u64;
         let end = b.frames + pending;
+        if b.edges.end == end && b.edges.release > 0 {
+            return;
+        }
         // Preserve the middle of short clips.
         b.edges.attack = b.edges.attack.min(end / 3);
         b.edges.release = (frames(ms) / 2).min(pending).min(end / 3);

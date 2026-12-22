@@ -38,7 +38,8 @@ struct State {
     start: Instant,
     voice_until: AtomicU64,
     hold_ms: AtomicU64,
-    release_step: AtomicU32,
+    release_frames: AtomicU32,
+    remaining: [AtomicU32; 2],
     threshold: AtomicU32,
     reduction: AtomicU32,
     monitor: AtomicBool,
@@ -57,7 +58,8 @@ impl Default for Ducker {
             start: Instant::now(),
             voice_until: AtomicU64::new(0),
             hold_ms: AtomicU64::new(1200),
-            release_step: AtomicU32::new(0),
+            release_frames: AtomicU32::new(0),
+            remaining: [const { AtomicU32::new(0) }; 2],
             threshold: AtomicU32::new(0),
             reduction: AtomicU32::new(1f32.to_bits()),
             monitor: AtomicBool::new(false),
@@ -79,11 +81,13 @@ impl Ducker {
         self.0
             .hold_ms
             .store(s["ducking_hold_ms"].as_u64().unwrap_or(1200), Relaxed);
-        let release = s["ducking_release_ms"].as_u64().unwrap_or(900) as f32;
-        self.0.release_step.store(
-            ((1. - floor) * 1000. / (RATE as f32 * release)).to_bits(),
-            Relaxed,
-        );
+        let release = s["ducking_release_ms"]
+            .as_u64()
+            .unwrap_or(900)
+            .clamp(100, 3000);
+        self.0
+            .release_frames
+            .store((RATE as u64 * release / 1000) as u32, Relaxed);
         self.0.monitor.store(s["ducking_monitor"] == true, Relaxed);
         let selected = (s["ducking"] == true)
             .then(|| s["ducking_device"].as_str().unwrap_or_default().to_owned());
@@ -241,7 +245,10 @@ impl Ducker {
             bypass: target == 1. && gains == [1., 1.],
             gains,
             targets: [own, target],
-            release_step: f32::from_bits(self.0.release_step.load(Relaxed)),
+            release_frames: self.0.release_frames.load(Relaxed),
+            remaining: self.0.remaining.each_ref().map(|n| n.load(Relaxed)),
+            steps: [0.; 2],
+            span: [0; 2],
         }
     }
 }
@@ -304,7 +311,10 @@ pub(super) struct Block<'a> {
     bypass: bool,
     gains: [f32; 2],
     targets: [f32; 2],
-    release_step: f32,
+    release_frames: u32,
+    remaining: [u32; 2],
+    steps: [f32; 2],
+    span: [u32; 2],
 }
 
 impl Block<'_> {
@@ -312,11 +322,37 @@ impl Block<'_> {
         if self.bypass {
             return (frame, frame);
         }
-        for (gain, target) in self.gains.iter_mut().zip(self.targets) {
-            *gain = if target < *gain {
-                (*gain - 1. / (RATE as f32 * 0.030)).max(target)
+        for i in 0..2 {
+            let target = self.targets[i];
+            let gain = &mut self.gains[i];
+            if target <= *gain {
+                *gain = (*gain - 1. / (RATE as f32 * 0.030)).max(target);
+                self.remaining[i] = 0;
+                continue;
+            }
+            // Interpolate in dB with zero slope at both ends. Recompute
+            // at most every 128 frames (~3 ms), never per-sample powf.
+            let left = &mut self.remaining[i];
+            if *left == 0 || *left > self.release_frames {
+                *left = self.release_frames.max(1);
+            }
+            if self.span[i] == 0 {
+                let n = (*left).min(128);
+                let residual = |frames| {
+                    let t = frames as f64 / self.release_frames.max(1) as f64;
+                    t * t * (3. - 2. * t)
+                };
+                let phase = 1. - residual(*left - n) / residual(*left);
+                let next = *gain * (target / *gain).powf(phase as f32);
+                self.steps[i] = (next - *gain) / n as f32;
+                self.span[i] = n;
+            }
+            *left -= 1;
+            self.span[i] -= 1;
+            *gain = if *left == 0 {
+                target
             } else {
-                (*gain + self.release_step).min(target)
+                (*gain + self.steps[i]).min(target)
             };
         }
         (scale(frame, self.gains[0]), scale(frame, self.gains[1]))
@@ -328,6 +364,9 @@ impl Drop for Block<'_> {
         if !self.bypass {
             for (saved, value) in self.state.gains.iter().zip(self.gains) {
                 saved.store(value.to_bits(), Relaxed);
+            }
+            for (saved, left) in self.state.remaining.iter().zip(self.remaining) {
+                saved.store(left, Relaxed);
             }
         }
     }

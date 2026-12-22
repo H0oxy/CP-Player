@@ -1081,7 +1081,7 @@ test("chat vote threshold, follower ages and point access save independently",as
 });
 
 test("the last transition keeps its recorded curves and a shared amplitude scale",async()=>{
-  const preview={curve:"linear",bass:false,seconds:4,incoming:[.2],outgoing:[.8]};
+  const preview={curve:"linear",bass:false,seconds:4,incoming:[.2],outgoing:[.8],intro:1.26,outro:.8};
   const {run,get}=await page("panel",{"/api/state":{instance:22,rev:3,queue:[],notices:[]},
     "/api/cmd":{ok:true,preview}});
   run(`const create=document.createElement, bars=[], lines=[];
@@ -1121,6 +1121,7 @@ test("the last transition keeps its recorded curves and a shared amplitude scale
   host.children[7].children[1].onclick();
   assert.deepEqual(graph(),recorded);
   assert.doesNotMatch(host.children[6].textContent,/Жёлтая/);
+  assert.match(host.children[6].textContent,/конец −0.8 с · начало −1.3 с/);
 });
 
 test("a completed mix offers a one-click crossfade without changing any other setting",async()=>{

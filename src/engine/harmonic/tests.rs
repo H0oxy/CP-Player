@@ -54,6 +54,27 @@ fn recognizes_synthetic_tempo_relative_keys_and_soft_sections() {
 }
 
 #[test]
+fn smart_neighbors_follow_the_actual_ending_even_if_track_summaries_agree() {
+    let opening = synthetic([261.63, 329.63, 392.], 120, 0, 0);
+    let ending = synthetic([196., 246.94, 293.66], 150, 0, 0);
+    let bridge = measure(&opening, Some(&ending), false);
+    let same_start = measure(&opening, Some(&opening), false);
+    let matching = measure(&ending, Some(&opening), false);
+    let tracks: Vec<_> = (0..3).map(|i| json!({"id":i})).collect();
+    let mut profiles = [bridge, same_start, matching];
+    for p in &mut profiles {
+        p.bpm = Some(120);
+        p.key = Some((8, 'B'));
+        p.intro = Some(0);
+        p.outro = Some(0);
+    }
+    let result = arrange(&tracks, &profiles, Mode::Smart).unwrap();
+    assert_eq!(result[1]["id"], 2);
+    assert!(result[1].get("head").is_none());
+    assert_eq!(arrange(&tracks, &profiles, Mode::Bpm).unwrap()[1]["id"], 1);
+}
+
+#[test]
 fn smart_order_uses_tempo_camelot_and_energy_and_keeps_unknown_songs() {
     let tracks: Vec<_> = (0..6).map(|id| json!({"title":id})).collect();
     let first = Profile {
@@ -61,6 +82,7 @@ fn smart_order_uses_tempo_camelot_and_energy_and_keeps_unknown_songs() {
         key: Some((12, 'A')),
         intro: Some(0),
         outro: Some(40),
+        ..Default::default()
     };
     let profiles = [
         first,

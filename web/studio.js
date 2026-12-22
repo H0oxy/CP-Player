@@ -109,14 +109,17 @@ const Studio = (() => {
         ctx.strokeStyle=color;ctx.lineWidth=4;ctx.stroke();
       }
       function volume(t) {
-        if(curve==="auto")t+=(report?.bias||0)*4*t*(1-t);
+        if(curve==="auto"){
+          t+=.65*t*(1-t)*(2*t-1);
+          t+=(report?.bias||0)*4*t*(1-t);
+        }
         if(curve==="linear")return i?t:1-t;
         if(curve==="rise" && i)return 1-(1-t)**2;
         if(curve==="fade" && !i)return 1-t;
         return i?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);
       }
       if(bass) line("#f6c650",t=>{
-        const x=Math.max(0,Math.min(1,(t-(report?.pivot??.5)+.2)*2.5)),s=x*x*(3-2*x);
+        const x=Math.max(0,Math.min(1,.5+(t-(report?.pivot??.5))/(report?.bass_width??.4))),s=x*x*(3-2*x);
         return Math.min(volume(t),i?s:1-s);
       });
       line("#7bcbff",volume);
@@ -135,7 +138,8 @@ const Studio = (() => {
         (bass?L(" Жёлтая — бас."," Yellow shows bass."):"")+" "+
         (report ? L("Последний переход","Last transition")+" · "+Number(report.seconds).toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+L(" с"," s")+
           (report.matched ? L(" · ритм совпал"," · beats aligned"):"")+
-          (report.intro>0 ? L(" · тишина −"," · silence −")+report.intro.toFixed(1)+L(" с"," s"):"")
+          (report.outro>=.05 ? L(" · конец −"," · outro −")+report.outro.toFixed(1)+L(" с"," s"):"")+
+          (report.intro>=.05 ? L(" · начало −"," · intro −")+report.intro.toFixed(1)+L(" с"," s"):"")
           :L("Схема перехода. После первого сведения здесь появятся реальные волны.","Preview. Actual waveforms appear after the first mix."));
     };
     for(const [key,name] of [["auto",tr("Авто")],["fade",L("Затухание","Fade")],["rise",L("Нарастание","Rise")],["linear",L("Линейно","Linear")]]){

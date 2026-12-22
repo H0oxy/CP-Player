@@ -57,11 +57,40 @@ fn pauses_renew_the_hold_and_recovery_uses_the_configured_duration() {
     for _ in 0..RATE * 7 / 10 {
         block.split([10000; 2]);
     }
-    assert!((6210..6300).contains(&block.split([10000; 2]).0[0]));
+    // At halfway the attenuation is 6 dB, half of 12 dB.
+    assert!((4990..5040).contains(&block.split([10000; 2]).0[0]));
     for _ in 0..RATE * 71 / 100 {
         block.split([10000; 2]);
     }
     assert_eq!(block.split([10000; 2]).0[0], 10000);
+}
+
+#[test]
+fn release_eases_in_and_out_across_callbacks_and_speech_can_interrupt_it() {
+    let d = Ducker::default();
+    d.configure(&json!({"ducking":true,"ducking_reduction":14,"ducking_release_ms":1000}));
+    d.0.status.store(LISTENING, Relaxed);
+    d.0.voice_until.store(u64::MAX, Relaxed);
+    let render = |n: usize| {
+        let mut sample = 0;
+        for _ in 0..n {
+            let mut b = d.block(false);
+            for _ in 0..RATE / 100 {
+                sample = b.split([10000; 2]).1[0];
+            }
+        }
+        sample
+    };
+    let floor = render(5);
+    d.0.voice_until.store(0, Relaxed);
+    let early = render(10);
+    assert!((floor..floor + 110).contains(&early));
+    d.0.voice_until.store(u64::MAX, Relaxed);
+    assert_eq!(render(4), floor);
+    d.0.voice_until.store(0, Relaxed);
+    assert!((4420..4510).contains(&render(50)));
+    assert!((9980..=10000).contains(&render(49)));
+    assert_eq!(render(1), 10000);
 }
 
 #[test]

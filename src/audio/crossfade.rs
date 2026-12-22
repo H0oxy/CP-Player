@@ -8,9 +8,11 @@ pub(crate) use analysis::{Plan, bpm, tempo_distance};
 pub(super) use switching::Edges;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timing;
 
 pub(crate) fn head_bytes(seconds: f64) -> usize {
-    ((seconds.min(10.) + 1.) * RATE as f64) as usize * FRAME
+    ((seconds.min(13.) + 1.) * RATE as f64) as usize * FRAME
 }
 
 impl Playback {
@@ -96,62 +98,84 @@ impl Output {
     pub(crate) fn transition(
         &mut self,
         next: Playback,
-        plan: Plan,
+        plan: &mut Plan,
         head: Vec<u8>,
     ) -> Option<(usize, f64)> {
         let devices = self.devices.as_ref()?;
-        let mut head = VecDeque::from(head);
-        head.drain(..plan.leading * FRAME);
-        let written = head.len();
-        let mut seconds = 0.;
+        let mut result = None;
         let swapped = devices.transition(&self.playback, &next, |old, new| {
-            let frames = (old.pcm.len() / FRAME).saturating_sub(plan.trailing);
-            let minimum = if plan.frames < RATE / 3 {
-                RATE / 25
-            } else {
-                RATE / 4
-            };
-            if frames < minimum
-                || frames * FRAME > head.len()
-                || old.stream_required
-                || old.failure.is_some()
-                || old.warning.is_some()
-                || old.fade.as_ref().is_some_and(|f| !f.done())
-                || old
-                    .live_gain
-                    .as_ref()
-                    .zip(new.live_gain.as_ref())
-                    .is_some_and(|(a, b)| Arc::ptr_eq(&a.0, &b.0))
-            {
-                return false;
-            }
-            if old.bridge.is_some() {
-                let Some(fresh) = crate::bridge::Sender::open() else {
-                    return false;
-                };
-                new.bridge = Some(fresh);
-            }
-            new.broadcast_stream = old.broadcast_stream;
-            new.reconnect_bridge = old.reconnect_bridge;
-            new.mirror = old.mirror.take();
-            new.limit = new.limit.max(head.len());
-            new.pcm = head;
-            seconds = frames as f64 / RATE as f64;
-            new.fade = Some(Fade {
-                pcm: std::mem::take(&mut old.pcm),
-                gain: old.live_gain.take(),
-                index: 0,
-                frames,
-                curve: plan.curve,
-                low: [[0.; 2]; 2],
-                limit: 1.,
-            });
-            true
+            result = plan.transfer(old, new, head.into());
+            result.is_some()
         });
-        if swapped {
-            self.playback = next;
+        if !swapped {
+            return None;
         }
-        swapped.then_some((written, seconds))
+        self.playback = next;
+        result
+    }
+}
+
+impl Plan {
+    // Both device callbacks are locked here. The old cursor may have moved
+    // since plan_fade woke up or while the engine revalidated the queue.
+    fn transfer(
+        &mut self,
+        old: &mut Buffers,
+        new: &mut Buffers,
+        mut head: VecDeque<u8>,
+    ) -> Option<(usize, f64)> {
+        let frames = (old.pcm.len() / FRAME).checked_sub(self.trailing)?;
+        let late = self.frames.checked_sub(frames)?;
+        let available = (head.len() / FRAME).checked_sub(self.leading)?;
+        let minimum = if self.frames < RATE / 3 {
+            RATE / 25
+        } else {
+            RATE / 4
+        };
+        if frames < minimum
+            || frames > available
+            || !old.pcm.len().is_multiple_of(FRAME)
+            || old.stream_required
+            || old.failure.is_some()
+            || old.warning.is_some()
+            || old.fade.as_ref().is_some_and(|f| !f.done())
+            || old
+                .live_gain
+                .as_ref()
+                .zip(new.live_gain.as_ref())
+                .is_some_and(|(a, b)| Arc::ptr_eq(&a.0, &b.0))
+        {
+            return None;
+        }
+        if old.bridge.is_some() {
+            new.bridge = Some(crate::bridge::Sender::open()?);
+        }
+        // Advance the incoming beat by exactly the rendered frame count.
+        // Never sacrifice a long opening to compensate for a stalled task.
+        if late > 0 && self.info["matched"] == true {
+            if late <= RATE / 25 && self.frames <= available {
+                self.leading += late;
+                self.info["intro"] = self.offset().into();
+            } else {
+                self.info["matched"] = false.into();
+            }
+        }
+        head.drain(..self.leading * FRAME);
+        new.broadcast_stream = old.broadcast_stream;
+        new.reconnect_bridge = old.reconnect_bridge;
+        new.mirror = old.mirror.take();
+        new.limit = new.limit.max(head.len());
+        new.pcm = head;
+        new.fade = Some(Fade {
+            pcm: std::mem::take(&mut old.pcm),
+            gain: old.live_gain.take(),
+            index: 0,
+            frames,
+            curve: std::mem::take(&mut self.curve),
+            low: [[0.; 2]; 2],
+            limit: 1.,
+        });
+        Some((new.pcm.len(), frames as f64 / RATE as f64))
     }
 }
 

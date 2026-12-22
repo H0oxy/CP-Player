@@ -6,6 +6,8 @@ use crate::{
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
 
+mod ordering;
+
 const RATE: usize = 8000;
 const FRAME: usize = RATE / 100;
 
@@ -48,6 +50,20 @@ pub(super) struct Profile {
     // Tenths of a second of low-energy material on each edge.
     pub intro: Option<u16>,
     pub outro: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) head: Option<EdgeProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tail: Option<EdgeProfile>,
+}
+
+// Keep edge measurements in the private index. Playlists only carry the
+// original, portable summary. Levels are relative to the track, not its gain.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct EdgeProfile {
+    bpm: Option<u32>,
+    key: Option<(u8, char)>,
+    level: u8,
+    bass: u8,
 }
 
 impl Profile {
@@ -84,11 +100,31 @@ impl Profile {
             key,
             intro,
             outro,
+            ..Self::default()
         })
     }
 
     pub fn valid(self) -> bool {
         self.intro.is_some() || self.outro.is_some()
+    }
+
+    pub(super) fn detailed(self) -> bool {
+        self.head.is_some() && self.tail.is_some()
+    }
+
+    pub(super) fn valid_values(self) -> bool {
+        let valid = |bpm: Option<u32>, key: Option<(u8, char)>| {
+            bpm.is_none_or(|v| (1..=400).contains(&v))
+                && key.is_none_or(|(n, m)| (1..=12).contains(&n) && matches!(m, 'A' | 'B'))
+        };
+        self.valid()
+            && valid(self.bpm, self.key)
+            && self.intro.is_none_or(|v| v <= 240)
+            && self.outro.is_none_or(|v| v <= 240)
+            && [self.head, self.tail]
+                .into_iter()
+                .flatten()
+                .all(|edge| valid(edge.bpm, edge.key) && edge.level <= 40 && edge.bass <= 100)
     }
 
     pub fn useful(self, mode: Mode) -> bool {
@@ -130,10 +166,24 @@ impl Profile {
     fn penalty(self, next: Self) -> f32 {
         // Support half/double time. Relative major/minor and adjacent
         // fifths are closer than more distant keys on the Camelot wheel.
-        let tempo = self.bpm.zip(next.bpm).map_or(2., |(a, b)| {
-            16. * tempo_distance(f64::from(a), f64::from(b)) as f32
+        let pair = self.tail.zip(next.head);
+        let tempo = self
+            .tail
+            .and_then(|e| e.bpm)
+            .or(self.bpm)
+            .zip(next.head.and_then(|e| e.bpm).or(next.bpm));
+        let tempo = tempo.map_or(2., |(a, b)| {
+            let drift = tempo_distance(f64::from(a), f64::from(b)) as f32;
+            // The player can sustain a blend at small offsets. Beyond
+            // four percent even a short overlap can produce double kicks.
+            16. * drift + ((drift - 0.02) * 32.).clamp(0., 1.25)
         });
-        let harmony = self.key.zip(next.key).map_or(1.8, |((a, am), (b, bm))| {
+        let keys = self
+            .tail
+            .and_then(|e| e.key)
+            .or(self.key)
+            .zip(next.head.and_then(|e| e.key).or(next.key));
+        let harmony = keys.map_or(1.8, |((a, am), (b, bm))| {
             let distance = a.abs_diff(b);
             let steps = distance.min(12 - distance);
             match (steps, am == bm) {
@@ -147,7 +197,14 @@ impl Profile {
             .outro
             .zip(next.intro)
             .map_or(0.7, |(a, b)| f32::from(a.abs_diff(b).min(100)) / 50.);
-        tempo + harmony + edges
+        let texture = pair.map_or(edges, |(a, b)| {
+            // Intro/outro lengths matter less once we know the sound at
+            // the actual join. A 10 dB step costs about one Camelot detour.
+            edges * 0.25
+                + a.level.abs_diff(b.level) as f32 * 0.14
+                + a.bass.abs_diff(b.bass) as f32 * 0.012
+        });
+        tempo + harmony + texture
     }
 }
 
@@ -162,31 +219,7 @@ pub(super) fn arrange(tracks: &[Value], profiles: &[Profile], mode: Mode) -> Opt
         Mode::Key => order.sort_by_key(|&i| profiles[i].key),
         Mode::Intro => order.sort_by_key(|&i| profiles[i].intro),
         Mode::Outro => order.sort_by_key(|&i| profiles[i].outro),
-        Mode::Smart => {
-            // Anchor on the first recognized track. Even the last song
-            // can be an exact match, so only stop at the best possible
-            // score (including fixed penalties for missing measurements).
-            for at in 1..order.len() {
-                let from = profiles[order[at - 1]];
-                let minimum = from.penalty(Profile {
-                    intro: from.outro,
-                    ..from
-                });
-                let mut best = at;
-                let mut score = f32::INFINITY;
-                for (i, &id) in order.iter().enumerate().skip(at) {
-                    let penalty = from.penalty(profiles[id]);
-                    if penalty < score {
-                        best = i;
-                        score = penalty;
-                        if score == minimum {
-                            break;
-                        }
-                    }
-                }
-                order[at..=best].rotate_right(1);
-            }
-        }
+        Mode::Smart => ordering::optimize(&mut order, profiles),
     }
     Some(
         order
@@ -239,9 +272,16 @@ fn edge(rms: &[f32], tail: bool) -> Option<u16> {
     ticks.map(|n| n as u16)
 }
 
-// Goertzel power for C2..B5 on half-second Hann windows. Keep only the
-// cumulative pitch-class distribution, never a copy of the input recording.
-fn chroma(bytes: &[u8], totals: &mut [f64; 12]) {
+// Reuse each half-second Goertzel calculation for the whole track and
+// the corresponding edge. Never decode or transform the same audio twice.
+#[derive(Default)]
+struct Chroma {
+    all: [f64; 12],
+    head: [f64; 12],
+    tail: [f64; 12],
+}
+
+fn chroma(bytes: &[u8], totals: &mut Chroma, start: Option<usize>, end: Option<usize>) {
     const N: usize = RATE / 2;
     let coefficients: [f64; 48] = std::array::from_fn(|i| {
         let hz = 440. * 2f64.powf((i as f64 - 33.) / 12.);
@@ -251,7 +291,10 @@ fn chroma(bytes: &[u8], totals: &mut [f64; 12]) {
         .map(|i| 0.5 - 0.5 * (TAU * i as f64 / N as f64).cos())
         .collect();
     let mut window = vec![0.; N];
-    for chunk in bytes.as_chunks::<{ N * 2 }>().0 {
+    for (n, chunk) in bytes.as_chunks::<{ N * 2 }>().0.iter().enumerate() {
+        let center = n * 50 + 25;
+        let opening = start.is_some_and(|s| (s..s + 1000).contains(&center));
+        let closing = end.is_some_and(|e| (e.saturating_sub(1000)..e).contains(&center));
         for ((item, s), w) in window.iter_mut().zip(chunk.as_chunks::<2>().0).zip(&gain) {
             *item = f64::from(i16::from_le_bytes([s[0], s[1]])) * w;
         }
@@ -263,7 +306,14 @@ fn chroma(bytes: &[u8], totals: &mut [f64; 12]) {
             let power = a * a + b * b - k * a * b;
             // Integrate power to favor sustained notes over the dispersed
             // sidebands of strong rhythmic attacks.
-            totals[index % 12] += power.max(0.);
+            let power = power.max(0.);
+            totals.all[index % 12] += power;
+            if opening {
+                totals.head[index % 12] += power;
+            }
+            if closing {
+                totals.tail[index % 12] += power;
+            }
         }
     }
 }
@@ -318,6 +368,44 @@ fn key(pitches: [f64; 12]) -> Option<(u8, char)> {
     }
 }
 
+fn describe(
+    bytes: &[u8],
+    levels: &[f32],
+    reference: f32,
+    notes: [f64; 12],
+    tail: bool,
+) -> EdgeProfile {
+    // Measure rhythmic support over ten seconds and energy over the five
+    // nearest the handoff. A low-pass envelope can expose a kick pattern
+    // hidden in a loud sustained vocal or guitar.
+    let mut low = 0f32;
+    let bass: Vec<_> = bytes
+        .as_chunks::<{ FRAME * 2 }>()
+        .0
+        .iter()
+        .map(|block| {
+            let mut power = 0.;
+            for &sample in block.as_chunks::<2>().0 {
+                low += 0.111 * (i16::from_le_bytes(sample) as f32 - low);
+                power += low * low;
+            }
+            (power / FRAME as f32).sqrt()
+        })
+        .collect();
+    let rms = |v: &[f32]| {
+        let n = v.len().min(500);
+        let slice = if tail { &v[v.len() - n..] } else { &v[..n] };
+        (slice.iter().map(|x| x * x).sum::<f32>() / n.max(1) as f32).sqrt()
+    };
+    let volume = rms(levels).max(1.);
+    EdgeProfile {
+        bpm: bpm(levels).or_else(|| bpm(&bass)),
+        key: key(notes),
+        level: (20. * (reference / volume).log10()).round().clamp(0., 40.) as u8,
+        bass: (100. * rms(&bass) / volume).round().min(100.) as u8,
+    }
+}
+
 pub(super) fn measure(first: &[u8], last: Option<&[u8]>, complete: bool) -> Profile {
     let head = levels(first);
     let tail = last.map(levels);
@@ -337,15 +425,48 @@ pub(super) fn measure(first: &[u8], last: Option<&[u8]>, complete: bool) -> Prof
         .collect();
     votes.sort_unstable();
     let tempo = votes.get(votes.len() / 2).copied();
-    let mut pitches = [0.; 12];
-    chroma(first, &mut pitches);
-    if let Some(end) = last {
-        chroma(end, &mut pitches);
+    let mut pitches = Chroma::default();
+    let closing = tail.as_deref().unwrap_or(&head);
+    let start = intro.map(|v| usize::from(v) * 10);
+    let end = outro.map(|v| closing.len().saturating_sub(usize::from(v) * 10));
+    chroma(
+        first,
+        &mut pitches,
+        start,
+        if complete { end } else { None },
+    );
+    if let Some(bytes) = last {
+        chroma(bytes, &mut pitches, None, end);
     }
+    let reference = head.iter().chain(closing).copied().fold(1., f32::max);
+    let head = start.map(|start| {
+        let stop = head.len().min(start + 1000);
+        describe(
+            &first[start * FRAME * 2..stop * FRAME * 2],
+            &head[start..stop],
+            reference,
+            pitches.head,
+            false,
+        )
+    });
+    let tail = end.map(|end| {
+        let start = end.saturating_sub(1000);
+        describe(
+            &last.unwrap_or(first)[start * FRAME * 2..end * FRAME * 2],
+            &closing[start..end],
+            reference,
+            pitches.tail,
+            true,
+        )
+    });
     Profile {
-        bpm: tempo,
-        key: key(pitches),
+        bpm: tempo
+            .or_else(|| head.and_then(|e| e.bpm))
+            .or_else(|| tail.and_then(|e| e.bpm)),
+        key: key(pitches.all),
         intro,
         outro,
+        head,
+        tail,
     }
 }

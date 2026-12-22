@@ -29,10 +29,20 @@ order at the end. Fewer than two suitable tracks means no copy is created.
   Count 100 ms blocks until the first block reaches 45% of that edge's
   90th-percentile amplitude. These measurements do not identify verse,
   chorus or vocal boundaries. Loud openings can have zero intro.
-- Smart mode starts with the first measurable track. Pick each following
-  track by tempo proximity (including half/double time), key compatibility
-  and how closely its intro matches the preceding outro. Search all remaining
-  tracks until the best possible score is found. Original order breaks ties.
+- Smart mode starts with the first measurable track. Compare the ending
+  of one track to the opening of the next. Use up to ten active seconds
+  at each end for tempo and key, and five for relative level and bass.
+  Reuse the Goertzel windows, with no additional downloads. Compare tempo
+  including half/double time, Camelot keys, energy, bass and quiet sections.
+  Missing local estimates fall back to track-wide estimates.
+- A nearest neighbor search alone could strand a poor match at the end.
+  Keep the first track and a strong opening pair. Try earlier insertions
+  for the last 24 songs. Find the cheapest directed path in overlapping
+  windows of up to seven tracks, counting both outside neighbors. Equal
+  paths favor the existing order. The cost table is bounded at 128 by
+  seven entries regardless of playlist size.
+  On 424 deterministic synthetic profiles, total transition cost decreased
+  from 511.67 to 476.40. This is a scoring test, not a listening score.
   The single-attribute modes sort ascending with stable ties. No audio
   is time-stretched.
 
@@ -64,7 +74,9 @@ The worker now checks `mix-profiles-v1.json` before scanning saved mixes
 or resolving a recording. Missing entries can still be imported from old
 mix annotations. A SHA-256 digest of the canonical key identifies a row.
 Each value contains the rounded duration and numeric measurements with a
-Camelot mode. Known durations must agree within one second. There are no
+Camelot mode. Optional head and tail profiles keep old cache entries
+readable. A full play enriches legacy rows without a network rescan.
+Known durations must agree within one second. There are no
 media links, titles, user identities, listening timestamps or audio samples
 in this file. It holds up to 10,000 rows. At capacity, 250 entries are
 evicted at once. Deleting the index while the player is closed resets it.
@@ -72,7 +84,7 @@ evicted at once. Deleting the index while the player is closed resets it.
 The playback producer samples the existing 44.1 kHz stereo data before
 mixing, including the untrimmed incoming crossfade head. It keeps an
 opening window and a circular tail, each up to 384,000 bytes of 8 kHz
-mono PCM. Seeking, incomplete decoding and known measurements skip the
+mono PCM. Seeking, incomplete decoding and detailed measurements skip the
 background job. A single blocking worker computes the measurements after
 the decoder reaches the expected end. Playback never waits for this job.
 Dirty snapshots are saved atomically, at most once per 15 seconds during

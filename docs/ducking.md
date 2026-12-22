@@ -21,8 +21,13 @@ Input samples are never stored, played back, logged or sent over the network.
   Only fresh above-threshold speech renews that 250 ms window. Persistent
   lower room noise therefore cannot lock the music at low volume.
 - The primary output applies a stereo gain ramp to the combined track mix.
-  Attack takes up to 30 ms. The release step depends on the selected
-  attenuation and recovery time. The hardware mirror
+  Attack takes up to 30 ms. A linear amplitude ramp used to raise the
+  perceived level abruptly just after a pause. Release now follows a
+  smoothstep curve in decibels with a flat slope at each end. Interpolate
+  the gain in spans of up to 128 frames. Retain the remaining time on
+  both outputs across callbacks and track changes. Speech during the
+  ramp lowers the music from its current gain and resets the release.
+  The hardware mirror
   receives the attenuated stream mix once. Bridge uses the same stream mix.
   Existing user volume controls stay independent. The visualizer samples
   the music before this attenuation.
@@ -51,5 +56,6 @@ The settings test checks validation, persistence and widget isolation.
 
 The old 300 ms hold allowed the volume to rise in ordinary short speech
 pauses. Synthetic tests now renew the deadline across a one-second pause,
-check the midpoint and end of a 1.4 second release, and verify that
+check the midpoint and end of a 1.4 second release, interrupt a second
+release with renewed speech and verify that
 sub-threshold audio alone can neither trigger nor sustain the detector.
