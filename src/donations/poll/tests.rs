@@ -1,0 +1,316 @@
+use super::*;
+use crate::{App, donations::Payment};
+use serde_json::json;
+
+fn pay(id: u64) -> Value {
+    json!({"id":id,"status":"success","type":"donation","what":"Alex",
+        "sum":"2.50","currency":"EUR","comment":"!трек Song"})
+}
+
+fn tello(id: &str) -> Value {
+    json!({"pubId":id,"isPublished":true,"clientName":"Lesia",
+        "amount":125,"currency":"UAH","message":"!трек Song"})
+}
+
+fn sink(app: &App, provider: &'static str) -> Sink {
+    app.inner.lock().s["donation_rules"] = json!({"enabled":true,"priority":true,
+        "mode":"link_or_command","command":"!трек","ranges":[
+            {"currency":"EUR","min":"2.50","max":""},{"currency":"UAH","min":"100","max":"150"}]});
+    Sink {
+        hub: app.donations.clone(),
+        provider,
+    }
+}
+
+#[test]
+fn providers_keep_separate_keys_and_never_publish_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    for name in ["donatepay_eu", "donatello"] {
+        let token = format!("fixture-{name}");
+        let hub = &app.donations;
+        assert_eq!(hub.summary()["sources"][name]["status"], "off");
+        hub.configure(&json!({"action":"connect","provider":name,"token":token}))
+            .unwrap();
+        let state = hub.summary();
+        assert_eq!(state["sources"][name]["status"], "paused");
+        assert!(!state.to_string().contains(&token));
+        assert!(!app.inner.lock().s.to_string().contains(&token));
+    }
+    let (restored, _) = App::new(dir.path());
+    let hub = &restored.donations;
+    for name in ["donatepay_eu", "donatello"] {
+        assert_eq!(
+            hub.links[name].key.borrow().as_ref().unwrap(),
+            &format!("fixture-{name}")
+        );
+        hub.configure(&json!({"action":"disconnect","provider":name}))
+            .unwrap();
+        assert_eq!(hub.summary()["sources"][name]["saved"], false);
+    }
+}
+
+#[test]
+fn ids_and_amounts_are_provider_specific_and_history_is_never_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let dp = sink(&app, "donatepay_eu");
+    let dt = sink(&app, "donatello");
+    let mut donations = app.donations.rx.lock().take().unwrap();
+    let mut a = Cursor::DonatePay(None);
+    let mut b = Cursor::Donatello(None);
+    let old = json!({"status":"success","data":[pay(10)]});
+    let previous = json!({"success":true,"total":2,"content":[tello("old"),tello("older")]});
+    a.accept(&old, &dp).unwrap();
+    b.accept(&previous, &dt).unwrap();
+    assert_eq!(
+        b.accept(&json!({"success":true,"content":[]}), &dt),
+        Err(Failure::Retry)
+    );
+    b.accept(&previous, &dt).unwrap();
+    assert!(donations.try_recv().is_err());
+    assert!(!app.donations.path.exists());
+
+    let mut low = pay(11);
+    low["sum"] = json!("2.49");
+    let mut hidden = tello("private");
+    hidden["isPublished"] = json!(false);
+    let mut too_much = tello("expensive");
+    too_much["amount"] = json!("150.01");
+    let added = json!({"status":"success","data":[pay(12),low,pay(10)]});
+    let recent = json!({"success":true,"total":6,"content":[tello("z"),hidden,too_much,tello("12"),tello("old")]});
+    assert_eq!(
+        a.accept(&json!({"status":"error","message":"Incorrect token"}), &dp),
+        Err(Failure::Key)
+    );
+    assert_eq!(
+        b.accept(&json!({"success":false,"content":[]}), &dt),
+        Err(Failure::Retry)
+    );
+    for _ in 0..2 {
+        a.accept(&added, &dp).unwrap();
+        b.accept(&recent, &dt).unwrap();
+    }
+    for (label, user) in [
+        ("DonatePay.eu · 2.50 EUR", "Alex"),
+        ("Donatello · 125 UAH", "Lesia"),
+        ("Donatello · 125 UAH", "Lesia"),
+    ] {
+        let item = donations.try_recv().unwrap();
+        assert_eq!(item.label, label);
+        assert_eq!(item.user, user);
+        assert_eq!(item.query, "Song");
+        assert!(!item.test);
+    }
+    assert!(donations.try_recv().is_err());
+    let receipts: Value =
+        serde_json::from_slice(&std::fs::read(&app.donations.path).unwrap()).unwrap();
+    assert_eq!(
+        receipts,
+        json!(["donatepay_eu/12", "donatello/12", "donatello/z"])
+    );
+    // Removing the head can reveal older records at the end of the page.
+    b.accept(
+        &json!({"total":5,"content":[tello("12"),tello("old"),tello("ancient")]}),
+        &dt,
+    )
+    .unwrap();
+    assert!(donations.try_recv().is_err());
+}
+
+#[test]
+fn empty_feeds_and_blocked_storage_recover_without_losing_the_first_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("donation-receipts.json");
+    std::fs::write(&file, "broken").unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut donations = app.donations.rx.lock().take().unwrap();
+    for (name, mut cursor, baseline, first) in [
+        (
+            "donatepay_eu",
+            Cursor::DonatePay(None),
+            json!({"status":"success","data":[]}),
+            json!({"status":"success","data":[pay(1)]}),
+        ),
+        (
+            "donatello",
+            Cursor::Donatello(None),
+            json!({"success":true,"content":[]}),
+            json!({"success":true,"content":[tello("1")]}),
+        ),
+    ] {
+        let target = sink(&app, name);
+        cursor.accept(&baseline, &target).unwrap();
+        *app.donations.receipts.lock() = None;
+        std::fs::write(&file, "broken").unwrap();
+        cursor.accept(&first, &target).unwrap();
+        assert!(donations.try_recv().is_err());
+        std::fs::write(&file, "[]").unwrap();
+        cursor.accept(&first, &target).unwrap();
+        assert_eq!(donations.try_recv().unwrap().query, "Song");
+    }
+}
+
+#[test]
+fn tests_replays_unpublished_and_unsuccessful_payments_are_ignored() {
+    for (provider, row, fields) in [
+        (
+            "donatepay_eu",
+            pay(1),
+            vec![
+                ("type", json!("cashout")),
+                ("status", json!("wait")),
+                ("status", json!("user")),
+                ("status", json!("cancel")),
+                ("id", json!(0)),
+            ],
+        ),
+        (
+            "donatello",
+            tello("one"),
+            vec![
+                ("isPublished", json!(false)),
+                ("isPublished", Value::Null),
+                ("isSubscription", json!(true)),
+                ("pubId", Value::Null),
+                ("ban", json!(true)),
+            ],
+        ),
+    ] {
+        for (field, value) in fields.into_iter().chain([
+            ("isTest", json!(true)),
+            ("is_replay", json!(1)),
+            ("currency", Value::Null),
+        ]) {
+            let mut item = row.clone();
+            item[field] = value;
+            assert!(
+                Payment::read(provider, &item).is_none(),
+                "{provider} {field}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn both_feeds_send_requests_through_the_viewer_queue_and_hide_amounts_in_obs() {
+    for (provider, mut cursor, baseline, rows, user, label) in [
+        (
+            "donatepay_eu",
+            Cursor::DonatePay(None),
+            json!({"status":"success","data":[pay(10)]}),
+            json!({"status":"success","data":[pay(11)]}),
+            "Alex",
+            "DonatePay.eu · 2.50 EUR",
+        ),
+        (
+            "donatello",
+            Cursor::Donatello(None),
+            json!({"success":true,"content":[tello("old")]}),
+            json!({"success":true,"content":[tello("next"),tello("old")]}),
+            "Lesia",
+            "Donatello · 125 UAH",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, mut replies) = App::new(dir.path());
+        crate::donations::tests::seed_song(&app);
+        let feed = sink(&app, provider);
+        let worker = app.donations.start();
+        cursor.accept(&baseline, &feed).unwrap();
+        cursor.accept(&rows, &feed).unwrap();
+        cursor.accept(&rows, &feed).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !app.donations.last.lock().contains("Трек в очереди") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        {
+            let mut engine = app.inner.lock();
+            let state = engine.snapshot();
+            let queue = state["queue"].as_array().unwrap();
+            assert_eq!(queue.len(), 2);
+            assert_eq!(queue[0]["kind"], "donation");
+            assert_eq!(queue[1]["kind"], "order");
+            let instance = engine.instance;
+            engine.command(&json!({"cmd":"play_now","instance":instance,"eid":queue[0]["eid"]}));
+            let widget = engine.widget_snapshot();
+            assert_eq!(widget["now"]["user"], user);
+            assert_eq!(widget["now"]["kind"], "order");
+            assert!(!widget.to_string().contains("EUR"));
+            assert!(!widget.to_string().contains("UAH"));
+            engine.command(&json!({"cmd":"skip","instance":instance,"eid":widget["now"]["eid"]}));
+            assert_eq!(engine.history()["items"][0]["donation"], label);
+        }
+        app.donations.shutdown(worker).await.unwrap();
+        assert!(replies.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn read_only_requests_use_separate_auth_and_handle_rate_limits_and_bad_responses() {
+    use axum::{Json, Router, routing::get};
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let key = "fixture+with&special=chars";
+    for (after, order) in [(None, "DESC"), (Some(91), "ASC")] {
+        let req = Cursor::DonatePay(after)
+            .request(&client, key)
+            .build()
+            .unwrap();
+        assert_eq!(req.url().host_str(), Some("donatepay.eu"));
+        assert_eq!(req.url().path(), "/api/v1/transactions");
+        let params = req
+            .url()
+            .query_pairs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(params["order"], order);
+        assert_eq!(params["type"], "donation");
+        assert_eq!(params["status"], "success");
+        assert_eq!(params["access_token"], key);
+        assert_eq!(params.get("after").map(|v| v.as_ref()), after.map(|_| "91"));
+        assert!(req.headers().get("X-Token").is_none());
+    }
+    let req = Cursor::Donatello(None)
+        .request(&client, key)
+        .build()
+        .unwrap();
+    assert_eq!(
+        req.url().as_str(),
+        "https://donatello.to/api/v1/donates?page=0&size=50"
+    );
+    assert_eq!(req.headers()["X-Token"], key);
+    let server = Router::new()
+        .route(
+            "/ok",
+            get(|| async { Json(json!({"success":true,"content":[]})) }),
+        )
+        .route(
+            "/bad",
+            get(|| async { (StatusCode::UNAUTHORIZED, "private error") }),
+        )
+        .route(
+            "/limit",
+            get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "81")]) }),
+        )
+        .route(
+            "/redirect",
+            get(|| async { axum::response::Redirect::temporary("/ok") }),
+        )
+        .route("/large", get(|| async { " ".repeat(MAX_BYTES + 1) + "{}" }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
+    let get = |path: &str| client.get(format!("http://{addr}/{path}"));
+    assert_eq!(fetch(get("ok")).await.unwrap()["success"], true);
+    assert_eq!(fetch(get("bad")).await, Err(Failure::Key));
+    assert_eq!(fetch(get("limit")).await, Err(Failure::Limited(81)));
+    assert_eq!(fetch(get("redirect")).await, Err(Failure::Retry));
+    assert_eq!(fetch(get("large")).await, Err(Failure::Retry));
+    task.abort();
+}

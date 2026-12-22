@@ -234,7 +234,24 @@ impl Payment {
         {
             return None;
         }
-        let (user, money) = match provider {
+        let (id, user, amount, message) = match provider {
+            "donatepay_eu" => {
+                if data["type"] != "donation" || data["status"] != "success" {
+                    return None;
+                }
+                (&data["id"], &data["what"], &data["sum"], &data["comment"])
+            }
+            "donatello" => {
+                if data["isPublished"] != true || flagged("isSubscription") || flagged("ban") {
+                    return None;
+                }
+                (
+                    &data["pubId"],
+                    &data["clientName"],
+                    &data["amount"],
+                    &data["message"],
+                )
+            }
             "donatty" => {
                 // A Donatty account can also relay DonationAlerts. Only use native payments.
                 if data["source"] != "DONATTY"
@@ -245,7 +262,12 @@ impl Payment {
                 {
                     return None;
                 }
-                (&data["donorName"], &data["amount"])
+                (
+                    &data["id"],
+                    &data["donorName"],
+                    &data["amount"]["value"],
+                    &data["message"],
+                )
             }
             // The API example uses "donation", live publications also use "Donations".
             "donationalerts"
@@ -254,9 +276,14 @@ impl Payment {
                 return None;
             }
             "donatex" if !data["isTest"].is_boolean() => return None,
-            _ => (&data["username"], data),
+            _ => (
+                &data["id"],
+                &data["username"],
+                &data["amount"],
+                &data["message"],
+            ),
         };
-        let id = scalar(&data["id"])?;
+        let id = scalar(id)?;
         if id.trim().is_empty() || id.len() > 128 || id == "0" {
             return None;
         }
@@ -269,13 +296,15 @@ impl Payment {
             } else {
                 name.chars().filter(|c| !c.is_control()).take(60).collect()
             },
-            message: data["message"].as_str().unwrap_or("").trim().to_owned(),
-            currency: money["currency"].as_str()?.to_ascii_uppercase(),
-            amount: scalar(if provider == "donatty" {
-                &money["value"]
+            message: message.as_str().unwrap_or("").trim().to_owned(),
+            currency: if provider == "donatty" {
+                &data["amount"]["currency"]
             } else {
-                &money["amount"]
-            })?,
+                &data["currency"]
+            }
+            .as_str()?
+            .to_ascii_uppercase(),
+            amount: scalar(amount)?,
             link: match provider {
                 "donatex" => data["musicLink"].as_str(),
                 "donatty"

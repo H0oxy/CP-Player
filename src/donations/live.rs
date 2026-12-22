@@ -22,6 +22,7 @@ pub(super) async fn listen(sink: &Sink, token: &str) -> Result<()> {
         "donationalerts" => alerts(&client, sink, token).await,
         "donatex" => donatex(sink, token).await,
         "donatty" => donatty(&client, sink, token).await,
+        "donatepay_eu" | "donatello" => super::poll::listen(&client, sink, token).await,
         _ => unreachable!(),
     }
 }

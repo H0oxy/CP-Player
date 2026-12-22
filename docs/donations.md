@@ -64,6 +64,12 @@ accepting requests.
   importing a linked DonationAlerts feed twice. Pending moderation is held
   in memory for up to 128 events per connection. Only approved or unmoderated
   content is eligible. See [event formats](https://developers.donatty.com/structures/donation-events/).
+- [DonatePay.eu](https://donatepay.eu/page/api) uses the API key from the
+  EU dashboard. Luma reads successful donation transactions every 16 seconds.
+  Put the link or command in the comment. The key goes only to the EU endpoint.
+- [Donatello](https://donatello.to/panel/doc-api) requires an active API key.
+  Luma checks published donations every 15 seconds. Put the link or command
+  in the message. Add UAH under Rules for hryvnia donations.
 - Other platforms require a trusted local forwarding bot. Confirm the
   payment directly with the platform before forwarding it. Do not expose
   the local player port to the internet.
@@ -74,6 +80,30 @@ The player stages the new pair separately and updates its index last.
 Disconnecting removes both active and staged entries. Existing single-entry
 credentials remain readable. Use the same folder for upgrades. A moved folder, expired grant or revoked
 credential can require reconnection. There is no shared application secret.
+
+## Polling and recovery
+
+Wait for **Connected** before accepting orders. The first successful response
+after startup, enabling reception or replacing a key sets the starting point.
+Earlier donations stay out of the queue. Subsequent requests retry with the
+same position after a temporary network or storage failure. HTTP 429 pauses
+the feed using the retry delay. Errors never include provider responses or
+request URLs. Disconnecting cancels any in-flight request or delay.
+
+DonatePay.eu reads `/api/v1/transactions` with the `access_token` query
+parameter and automatic redirects disabled. The initial request gets the
+newest successful donation ID. Later requests use `after` in ascending ID
+order. Only transactions with type `donation` and status `success` qualify.
+The amount is `sum`, the sender is `what` and the request is `comment`.
+
+Donatello reads `/api/v1/donates` with the `X-Token` header. The first page
+is newest first. The reader matches overlapping `pubId` values between
+polls, then submits new records oldest first. If the pages no longer overlap,
+growth in the reported total bounds the new records. Only the most recent
+page (up to 50 records) is available after a long interruption or a burst.
+Unpublished, banned and subscription records do not trigger requests.
+The sender is `clientName` and the request is `message`. Both feeds keep
+the reported currency and share the dock's limits and receipt history.
 
 ## Local bot
 
@@ -159,3 +189,11 @@ history. A cached track fixture exercises the complete local submission path.
 A loopback token server checks the DonateX redirect, PKCE verifier,
 refresh rotation and restart. Stale or repeated callbacks cannot restore a
 disconnected account. Live provider sign-in and payments require an account owner.
+
+DonatePay.eu and Donatello fixtures check first connection, duplicate IDs
+across providers, currency limits, unpublished content, receipt recovery,
+queue order, private amounts in history and public widget data. Local HTTP
+tests cover rate limits, rejected credentials, redirects and response size.
+An isolated Windows Portable run saved two synthetic keys while intake
+was off. Both connections remained paused after restart. Neither key
+appeared in panel responses or player.json. Disconnect removed both keys.

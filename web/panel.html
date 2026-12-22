@@ -3191,11 +3191,14 @@ const providers=[
   ["donationalerts","DonationAlerts","#ff9855",tr("Создайте приложение в DonationAlerts. Скопируйте адрес возврата ниже в Redirect URI и введите только Client ID. Подтвердите доступ в браузере."),"https://www.donationalerts.com/application/clients"],
   ["donatex","DonateX","#9f8bff",tr("Создайте публичное приложение в DonateX."),"https://donatex.gg/streamer/settings#oauth-apps"],
   ["donatty","Donatty","#78dcbd",tr("Выпустите секретный ключ для чтения донатов и потока событий. Донаты из DonationAlerts повторно не обрабатываются."),"https://developers.donatty.com/tokens/secret-key/"],
+  ["donatepay_eu","DonatePay.eu","#75d792",tr("Скопируйте ключ API из кабинета DonatePay.eu. Luma проверяет новые успешные донаты каждые 16 секунд. Добавьте валюту доната в «Правилах»."),"https://donatepay.eu/page/api"],
+  ["donatello","Donatello","#ffbb73",tr("Включите API в Donatello и скопируйте ключ. Luma проверяет новые опубликованные донаты каждые 15 секунд. Для гривен добавьте UAH в «Правилах»."),"https://donatello.to/panel/doc-api"],
   ["local",tr("Другой сервис"),"#9abbfc",tr("Для бота на этом компьютере. Задайте один и тот же случайный ключ от 32 символов здесь и в боте. Формат запроса есть в гайде.")]
 ];
 const providerFields=new Map();
 for (const [provider,name,color,help,url] of providers){
   const da=provider==="donationalerts", dx=provider==="donatex", local=provider==="local";
+  const apiKey=provider==="donatepay_eu" || provider==="donatello";
   let oauth=da||dx;
   const status=h("small",{text:tr("Не подключено")});
   const result=h("p",{class:"hint",role:"status"});
@@ -3211,7 +3214,7 @@ for (const [provider,name,color,help,url] of providers){
   const disconnect=h("button",{class:"gbtn hidden",text:tr("Отключить и удалить ключ")});
   const instructions=h("div",{class:"auth-instructions"},
     dx?h("p",{class:"hint"},h("a",{href:url,target:"_blank",rel:"noreferrer",text:tr("Создайте приложение в DonateX")}),tr(" и выберите "),h("b",{text:tr("«Публичное (PKCE)»")}),tr(". Разрешите только "),h("b",{text:tr("«Оповещения и вебхуки»")}),".")
-      :h("p",{class:"hint"},help," ",url?h("a",{href:url,target:"_blank",rel:"noreferrer",text:da?tr("Приложения"):tr("Инструкция")}):null),
+      :h("p",{class:"hint"},help," ",url?h("a",{href:url,target:"_blank",rel:"noreferrer",text:da?tr("Приложения"):apiKey?tr("Получить ключ"):tr("Инструкция")}):null),
     oauth?h("span",{class:"auth-caption",text:tr("Адрес возврата (Redirect URI)")}):null,
     oauth||local?h("div",{class:"url"},address,copy):null,
     dx?h("p",{class:"hint",text:tr("Скопируйте адрес в DonateX, нажмите «Создать» и вставьте полученный Client ID ниже.")}):null);
@@ -3219,7 +3222,7 @@ for (const [provider,name,color,help,url] of providers){
   const alternate=dx?h("button",{class:"auth-alt"}):null;
   const form=h("div",{},instructions,external,label,field,connect,alternate);
   function showMethod(){
-    const caption=oauth?"Client ID":local?tr("Ключ бота"):dx?"External token":tr("Секретный ключ");
+    const caption=oauth?"Client ID":local?tr("Ключ бота"):dx?"External token":apiKey?tr("Ключ API"):tr("Секретный ключ");
     label.textContent=caption;
     field.placeholder=tr("Вставьте ")+caption;
     field.setAttribute("aria-label",tr(name)+" · "+caption);
@@ -3288,7 +3291,8 @@ async function refreshFeeds(){
     : data.history_blocked ? tr("Приём заказов приостановлен. Проверьте файлы истории заказов.") : "";
   text("feed-warning",warning);
   $("feed-warning").classList.toggle("hidden",!warning);
-  const labels={renew:tr("Нужен вход"),paused:tr("Приём выключен"),waiting:tr("Ключ сохранён"),online:tr("Подключено"),connecting:tr("Подключаю…"),off:tr("Не подключено"),retry:tr("Повторяю…"),vault:tr("Проверьте доступ")};
+  const labels={renew:tr("Нужен вход"),paused:tr("Приём выключен"),waiting:tr("Ключ сохранён"),online:tr("Подключено"),connecting:tr("Подключаю…"),off:tr("Не подключено"),retry:tr("Повторяю…"),vault:tr("Проверьте доступ"),
+    invalid_key:tr("Проверьте ключ"),limited:tr("Пауза по лимиту")};
   for(const [name,controls] of providerFields){
     const src=data.sources[name];
     if(!src) continue;
@@ -3304,6 +3308,8 @@ async function refreshFeeds(){
     if(name==="local")address.textContent=data.endpoint;
     if(src.saved)statusText(result,() => src.unsaved
       ? tr("Новый ключ DonateX работает до выхода из плеера. Повторю сохранение в Windows автоматически.")
+      : src.status==="invalid_key"?tr("Сервис отклонил доступ. Проверьте, включён ли API. Чтобы заменить ключ, отключите сервис и подключите его заново.")
+      : src.status==="limited"?tr("Сервис ограничил частоту запросов. Продолжу автоматически.")
       : src.status==="renew"?tr("Не удалось обновить доступ DonateX. Проверьте сеть. Если ошибка повторится, отключите сервис и войдите заново."):src.status==="retry"?tr("Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически."):"");
   }
   text("feed-last",data.last||"");

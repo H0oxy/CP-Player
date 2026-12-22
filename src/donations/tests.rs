@@ -188,7 +188,7 @@ async fn authenticated_donation_reuses_checked_track_without_exposing_money_to_w
     assert!(hub.local(&auth, &d).is_err());
 }
 
-fn seed_song(app: &App) {
+pub(super) fn seed_song(app: &App) {
     let url = "https://www.youtube.com/watch?v=abcdef12345";
     let meta = json!({"title":"Song","url":url,"duration":30.0,"repeatable":true});
     {

@@ -29,7 +29,7 @@ Click the current cover to open the track. **Jam** finds up to 50 similar songs.
 
 ![Luma's wide dock with a donation request, a Twitch request, the next songs and separate volume controls](docs/media/luma-dock.png)
 
-**Let chat pick the next song.** Take requests through Twitch Channel Points, DonationAlerts, DonateX or Donatty. Set your own limits and let paid requests go next without cutting off the current viewer's song.
+**Let chat pick the next song.** Take requests through Twitch Channel Points, DonationAlerts, DonateX, Donatty, DonatePay.eu or Donatello. Set your own limits and let paid requests go next without cutting off the current viewer's song.
 
 ## What your viewers see
 

@@ -4,6 +4,7 @@ mod auth_tests;
 mod credentials;
 mod donatex;
 mod live;
+mod poll;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -22,11 +23,13 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
-fn services() -> [(&'static str, &'static str); 4] {
+fn services() -> [(&'static str, &'static str); 6] {
     [
         ("donationalerts", "DonationAlerts"),
         ("donatex", "DonateX"),
         ("donatty", "Donatty"),
+        ("donatepay_eu", "DonatePay.eu"),
+        ("donatello", "Donatello"),
         ("local", crate::i18n::text("Бот", "Bot")),
     ]
 }
@@ -68,13 +71,16 @@ impl Sink {
     fn connected(&self) {
         *self.hub.links[self.provider].status.lock() = "online";
     }
-    fn event(&self, data: &Value) {
+    // A polled feed can retry a local failure before advancing its cursor.
+    fn event(&self, data: &Value) -> bool {
         if let Some(payment) = Payment::read(self.provider, data)
             && let Err(err) = self.hub.submit(self.provider, payment)
         {
             *self.hub.last.lock() =
                 crate::tr!("Донат не принят · {err}", "Donation rejected · {err}");
+            return false;
         }
+        true
     }
 }
 

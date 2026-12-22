@@ -401,6 +401,14 @@ const PanelI18n = (() => {
     "Не пройдёт · ": "Rejected · ",
 
     // Donation services
+    "Скопируйте ключ API из кабинета DonatePay.eu. Luma проверяет новые успешные донаты каждые 16 секунд. Добавьте валюту доната в «Правилах».": "Copy your API key from DonatePay.eu. Luma checks for new successful donations every 16 seconds. Add the donation currency under Rules.",
+    "Включите API в Donatello и скопируйте ключ. Luma проверяет новые опубликованные донаты каждые 15 секунд. Для гривен добавьте UAH в «Правилах».": "Enable the Donatello API and copy your key. Luma checks for new published donations every 15 seconds. Add UAH under Rules for payments in hryvnias.",
+    "Ключ API": "API key",
+    "Получить ключ": "Get API key",
+    "Проверьте ключ": "Check API key",
+    "Пауза по лимиту": "Rate limited",
+    "Сервис отклонил доступ. Проверьте, включён ли API. Чтобы заменить ключ, отключите сервис и подключите его заново.": "Access denied. Check that the API is enabled. To replace the key, disconnect and reconnect the service.",
+    "Сервис ограничил частоту запросов. Продолжу автоматически.": "The service has limited requests. Luma will retry automatically.",
     "Создайте приложение в DonationAlerts. Скопируйте адрес возврата ниже в Redirect URI и введите только Client ID. Подтвердите доступ в браузере.": "Create a DonationAlerts app. Paste the URL below into Redirect URI, then enter only the Client ID here. Approve access in your browser.",
     "Создайте публичное приложение в DonateX.": "Create a public DonateX app.",
     "Выпустите секретный ключ для чтения донатов и потока событий. Донаты из DonationAlerts повторно не обрабатываются.": "Generate a secret key with permission to read donations and the event stream. Donations forwarded from DonationAlerts are processed only once.",

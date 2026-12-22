@@ -1794,6 +1794,50 @@ test("donation storage failures and recovery are visible in both dock languages"
   }
 });
 
+test("DonatePay.eu and Donatello keep keys separate and explain rejected keys and rate limits",async()=>{
+  for (const lang of ["ru","en"]) {
+    const sources={donatepay_eu:{status:"off",saved:false},donatello:{status:"off",saved:false}};
+    const {get,run,posts}=await page("panel",{
+      "/api/state":{instance:5,lang,language:lang,rev:0,queue:[],notices:[]},
+      "/api/settings":{instance:5,lang,language:lang,music_sites:[],devices:[]},
+      "/api/donations":{instance:5,ok:true,sources}
+    });
+    await run("loadSettings()");
+    get("open-donations").onclick();get("feed-tab").onclick();
+    await run("refreshFeeds()");
+    for (const [provider,url] of [["donatepay_eu","https://donatepay.eu/page/api"],["donatello","https://donatello.to/panel/doc-api"]]) {
+      const source=sources[provider], controls=run("providerFields.get('"+provider+"')");
+      const {field,connect,status,result,disconnect,form}=controls;
+      assert.equal(field.type,"password");
+      assert.match(field.placeholder,lang==="en"?/API key/:/Ключ API/);
+      assert.equal(run("providers.find(row=>row[0]==='"+provider+"')[4]"),url);
+      const token="test-"+provider;
+      field.value=" "+token+" ";
+      await connect.onclick();
+      assert.deepEqual(posts.at(-1),{instance:5,action:"connect",provider,token});
+      assert.equal(field.value,"");
+      source.saved=true;
+      source.status="invalid_key";
+      await run("refreshFeeds()");
+      assert.ok(form.classList.contains("hidden"));
+      assert.match(result.textContent,lang==="en"?/Access denied/:/отклонил доступ/);
+      source.status="limited";
+      await run("refreshFeeds()");
+      assert.match(result.textContent,lang==="en"?/retry automatically/:/автоматически/);
+      assert.ok(!status.classList.contains("online"));
+      source.status="online";
+      await run("refreshFeeds()");
+      assert.ok(status.classList.contains("online"));
+      assert.equal(result.textContent,"");
+      source.saved=false;
+      source.status="off";
+      await disconnect.onclick();
+      assert.deepEqual(posts.at(-1),{instance:5,action:"disconnect",provider});
+      assert.ok(!form.classList.contains("hidden"));
+    }
+  }
+});
+
 test("DonateX shows the player's own callback and keeps OAuth and personal keys separate", async()=>{
   const url="http://127.0.0.1:6166/donations/donatex";
   const {run,get,posts}=await page("panel",{
