@@ -481,7 +481,8 @@ async fn lookup_one(q: &str, proxy: &str, light: bool, analysis: bool) -> Result
             "youtube:player_skip=js;skip=dash,hls",
         ]);
     } else if analysis {
-        opts.extend(["-f", "ba/b"]);
+        // Prefer an indexed audio-only rendition for two bounded HTTP reads.
+        opts.extend(["-f", "ba[ext=m4a][protocol=https]/ba/b"]);
     } else {
         opts.extend(["-f", FORMAT]);
     }
@@ -728,7 +729,13 @@ pub async fn resolve(page: &str, proxy: &str) -> Result<Track> {
 
 pub(crate) async fn analysis_track(page: &str, proxy: &str) -> Result<Track> {
     ensure!(http(page), "invalid track link");
-    parse_track(&lookup_one(page, proxy, false, true).await?, proxy)
+    let info = lookup_one(page, proxy, false, true).await?;
+    let mut track = parse_track(&info, proxy)?;
+    if matches!(string(&info, "protocol"), "http" | "https") && track.audio.url == info["url"] {
+        track.meta["analysis_http"] = json!(true);
+        track.meta["analysis_size"] = json!(info["filesize"].as_u64());
+    }
+    Ok(track)
 }
 
 #[cfg(test)]

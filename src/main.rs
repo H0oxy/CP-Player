@@ -183,6 +183,7 @@ async fn start(dir: &Path) -> Result<()> {
         store::ensure_settings(dir, &settings)?;
     }
     let (app, mut answers) = App::with_settings(dir, settings);
+    let profiles = app.inner.lock().profiles.clone();
     let router = server::router(app.clone());
     let http = tokio::spawn(async move { axum::serve(listener, router).await });
     let canvas = tokio::spawn(obs::run(app.inner.clone()));
@@ -207,6 +208,7 @@ async fn start(dir: &Path) -> Result<()> {
             tokio::time::sleep(Duration::from_secs(1)).await;
             store::Library::flush_pending(&app.inner).await;
             engine::Engine::flush_airtime(&app.inner).await;
+            profiles.flush(false).await;
         }
     };
     tokio::pin!(positions);
@@ -225,6 +227,7 @@ async fn start(dir: &Path) -> Result<()> {
     app.inner.lock().stop_harmonic();
     worker.abort();
     let _ = worker.await;
+    profiles.shutdown().await;
     app.inner.lock().save_airtime_on_exit();
     let donation_result = app.donations.shutdown(donations).await;
     while let Ok((oid, ok)) = answers.try_recv() {

@@ -1,4 +1,5 @@
 use super::*;
+mod fast;
 use std::f64::consts::TAU;
 
 fn synthetic(hz: [f64; 3], bpm: usize, lead: usize, tail: usize) -> Vec<u8> {
@@ -282,7 +283,7 @@ fn wav(pcm: &[u8]) -> Vec<u8> {
 }
 
 #[tokio::test]
-#[ignore = "Measures concurrent playlist analysis using FFmpeg and delayed loopback WAV responses."]
+#[ignore = "Measures concurrent playlist analysis using delayed loopback WAV responses."]
 async fn bounded_analysis_keeps_track_order_and_reuses_finished_work() {
     use axum::{Router, routing::get};
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -370,7 +371,14 @@ async fn bounded_analysis_keeps_track_order_and_reuses_finished_work() {
     assert_eq!(finished(inner).await["analyzed"], count);
     eprintln!("repeat: {:?}", started.elapsed());
     assert_eq!(hits.load(SeqCst), requests);
-    // No original Job object or server is needed to reuse saved measurements.
+    // Drop both annotated copies. Only the original rows and independent index remain.
+    {
+        let mut e = inner.lock();
+        let second = e.harmonic.result_pid.clone();
+        e.lib.delete(&second);
+        e.lib.delete(output);
+        assert_eq!(e.lib.lists.len(), 1);
+    }
     task.abort();
     let (fresh, _) = crate::App::new(dir.path());
     let started = Instant::now();
@@ -385,8 +393,8 @@ async fn bounded_analysis_keeps_track_order_and_reuses_finished_work() {
 }
 
 #[tokio::test]
-#[ignore = "Uses bundled FFmpeg on two synthetic loopback WAV files."]
-async fn ffmpeg_analyzes_synthetic_files_and_creates_a_separate_playlist() {
+#[ignore = "Uses two synthetic loopback WAV files."]
+async fn analyzes_synthetic_files_and_creates_a_separate_playlist() {
     use axum::{Router, routing::get};
     let c = wav(&synthetic([261.63, 329.63, 392.00], 120, 2, 3));
     let a = wav(&synthetic([220., 261.63, 329.63], 100, 1, 0));
@@ -513,9 +521,14 @@ async fn offline_cache_analyzes_separate_head_and_tail_windows() {
         .await
         .unwrap();
     task.abort();
-    let profile = scan(&cache, &json!({"url":page}), &json!({}))
-        .await
-        .unwrap();
+    let profile = scan(
+        &cache,
+        &ranges::Pool::default(),
+        &json!({"url":page}),
+        &json!({}),
+    )
+    .await
+    .unwrap();
     assert_eq!(profile.bpm, Some(120));
     assert_eq!(profile.key, Some((8, 'B')));
     assert_eq!(profile.intro, Some(20));

@@ -535,6 +535,7 @@ impl Prepared {
         notice: impl Fn(String) + Send + 'static,
         backup: &Backup<'_>,
         continuation: Option<(Output, usize)>,
+        mut observe: impl FnMut(&[u8]),
     ) -> Result<Output> {
         // Once playback starts, a later repeat may need its own decoder.
         self.claim = None;
@@ -576,6 +577,7 @@ impl Prepared {
         };
         let stream = loop {
             out.write(&self.bytes).await?;
+            observe(&self.bytes);
             written += self.bytes.len();
             // The replacement starts after the last complete frame queued,
             // not after the last audible frame. Never replay the buffer.
@@ -646,6 +648,10 @@ pub struct CacheFile {
 }
 
 impl CacheFile {
+    pub(crate) fn open(&self) -> std::io::Result<std::fs::File> {
+        std::fs::File::open(&self.path)
+    }
+
     pub fn is_file(&self) -> bool {
         self.path.is_file()
     }
@@ -951,10 +957,10 @@ impl Cache {
         self.data.lock().gains[key].as_f64()
     }
 
-    // Both loudness and harmonic analysis share one background decoder.
+    // Both loudness and harmonic analysis share a background decoder budget.
     // Playback and prefetch do not need this slot.
-    pub(crate) async fn analysis_slot(&self) -> SemaphorePermit<'_> {
-        self.analysis.acquire().await.unwrap()
+    pub(crate) async fn analysis_slot(&self) -> OwnedSemaphorePermit {
+        self.analysis.clone().acquire_owned().await.unwrap()
     }
 
     fn reserve(&self, size: usize) -> Result<OwnedSemaphorePermit> {
@@ -1743,7 +1749,7 @@ mod tests {
         };
         timeout(Duration::from_secs(5), async {
             let mut out = pcm
-                .play(playback.clone(), &json!({}), |_| {}, &backup, None)
+                .play(playback.clone(), &json!({}), |_| {}, &backup, None, |_| {})
                 .await?;
             out.finish().await
         })

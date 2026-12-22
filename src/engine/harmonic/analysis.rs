@@ -41,7 +41,7 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Profile {
     pub bpm: Option<u32>,
     pub key: Option<(u8, char)>,

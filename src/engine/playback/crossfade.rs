@@ -148,7 +148,9 @@ pub(super) async fn drain(
                 return None;
             }
             let bytes = start.pcm.head(seconds).await?;
-            playback.plan_fade(bytes, seconds, settings).await
+            let plan = playback.plan_fade(bytes, seconds, settings).await?;
+            if let Some(tap) = &mut start.capture { tap.feed(bytes); }
+            Some(plan)
         } => Some(plan),
     };
     let finished = plan.is_none();

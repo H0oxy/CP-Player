@@ -45,25 +45,68 @@ equal and double tempo while preserving the order of tied tracks.
 
 One playlist job runs per player. A serial scan used to wait for each
 lookup, both FFmpeg reads and CPU measurement before starting the next
-song. Up to five tracks can now be in flight, with two to four concurrent
-FFmpeg sampling operations depending on available processors. The
-loudness writer takes all permits so gain
-snapshots stay serialized. Playback does not take these permits. Each
-track has a 40 second budget.
+song. Up to five tracks can now be in flight. Two to four slots cover
+sampling, including HTTP bodies and native decoding. A blocking decoder
+keeps its slot until it exits even after cancellation. The loudness writer
+takes all permits so gain snapshots stay serialized. Playback does not take
+these permits. Each scan has a 40 second budget.
 
 The job updates profiles by original index as each scan completes. A
 restart of the same unchanged playlist reuses successful measurements
 even after cancellation. Invalid profiles are retried. The last job's
 profiles stay in memory until a different playlist runs or the player
-closes. Luma retains no analysis recording and writes no analysis database.
+closes.
 
-Previously, starting another playlist or restarting Luma caused a repeat
-scan even when mixes in the library already held the measurements. The
-worker now matches canonical recording URLs against saved mixes, rejecting
-malformed keys and known durations that differ by more than one second.
-Deleting all copies with annotations discards that persistent reuse.
-Direct audio uses the first decoder for both duration and opening samples.
-YouTube analysis accepts an audio-only result without a second video lookup.
+## Reuse across playlists
+
+Previously deleting all annotated playlists also lost their measurements.
+The worker now checks `mix-profiles-v1.json` before scanning saved mixes
+or resolving a recording. Missing entries can still be imported from old
+mix annotations. A SHA-256 digest of the canonical key identifies a row.
+Each value contains the rounded duration and numeric measurements with a
+Camelot mode. Known durations must agree within one second. There are no
+media links, titles, user identities, listening timestamps or audio samples
+in this file. It holds up to 10,000 rows. At capacity, 250 entries are
+evicted at once. Deleting the index while the player is closed resets it.
+
+The playback producer samples the existing 44.1 kHz stereo data before
+mixing, including the untrimmed incoming crossfade head. It keeps an
+opening window and a circular tail, each up to 384,000 bytes of 8 kHz
+mono PCM. Seeking, incomplete decoding and known measurements skip the
+background job. A single blocking worker computes the measurements after
+the decoder reaches the expected end. Playback never waits for this job.
+Dirty snapshots are saved atomically, at most once per 15 seconds during
+scanning and on completion or orderly exit. A failed write is retried.
+
+## Reading remote recordings
+
+The native path uses Symphonia and a Rust Opus decoder. Direct files
+still require an allowed site. YouTube still uses yt-dlp for extraction,
+preferring an indexed HTTPS audio-only M4A rendition. Extraction can
+dominate the first scan, especially on slower connections.
+
+The job reuses HTTP connections on the configured route. Known long
+recordings can fetch both ends concurrently. Each edge is capped at
+768 KiB for compressed audio or 5 MiB for a direct WAV with a known
+duration. Short recordings use one request up to twice that size.
+Unknown lengths can require a second request after the first response.
+Validate response ranges, size, available validators and any overlap.
+Reject redirects, reads in the missing middle and inconsistent endings.
+No temporary audio file is written for these reads.
+
+On a fragmented YouTube M4A, seeking through a gap originally failed
+because the reader visited every movie fragment. For a flat segment
+index with adjacent media, validate the total duration, keep complete
+fragments covering at least 24 seconds on each side and shorten the
+in-memory index to these fragments. If a WebM seek lands in the following
+cluster it can skip almost five seconds. Start six seconds early and trim
+by presentation timestamp. Check EOF within 250 ms of the predicted
+ending to catch imprecise variable-bitrate MP3 seeks.
+
+If the native path cannot sample a source, use the existing FFmpeg
+decoder with the same route and playback restrictions. Direct FFmpeg
+probing returns opening samples. Other long recordings can sample both
+ends concurrently within the shared decoder budget.
 
 ## Progress and cancellation
 
@@ -78,7 +121,7 @@ work. The dock counts down between completions and shows an estimating
 message until a sample arrives or if the estimate expires. The final
 ordering and save phases have separate labels.
 
-Cancellation and shutdown abort the task and release its decoder. Once
+Cancellation and shutdown abort outstanding requests and discard late results. Once
 the complete playlist has entered the library, the regular asynchronous
 library writer publishes it. A write failure keeps the mix available for
 the normal retry action and appears in analysis status.
@@ -96,8 +139,33 @@ seconds with two slots and separate probes. With four slots and one
 request per file it took 17.56 seconds in BPM mode and 17.35 seconds in
 Smart mode. Reordering the same snapshot took about 15 ms. A new player
 sorted the original playlist in Smart mode in 38–39 ms with the HTTP
-server stopped. These short synthetic WAV
-files and simulated network delay do not predict provider latency.
+server stopped. The native debug build took 15.86 seconds on the same
+fixture, 15 ms for another ordering and 18 ms after restarting with both
+annotated playlists deleted. The native release build measured 12.87 s,
+16 ms and 15 ms respectively. These short synthetic WAV files and simulated
+network delays do not predict provider latency.
+
+Range tests use a barrier to prove both reads overlap, reject a changed
+entity tag and check that the missing middle is inaccessible. A separate
+fixture rejects finite ranges and requires the FFmpeg fallback. To time
+one public YouTube recording longer than 48 seconds, set
+`CP_PLAYER_MIX_PROBE` to its URL and run the ignored `time_public_recording`
+test with `--nocapture`. The timing separates lookup, native reads and
+sequential FFmpeg reads of the same stream.
+
+One public 213-second YouTube recording took 9.86 seconds to resolve.
+The release build then read and analyzed its edges in 175 ms. Sequential
+FFmpeg reads plus measurement took 390 ms. Both measured 114 BPM, 4A
+and 0.6 s of quiet opening. The ending estimates were 10.4 and 10.9 s.
+Other runs timed out on individual media requests. This comparison
+measures one successful request pair, not typical end-to-end throughput.
+
+The codec comparison generates a 149-second stereo recording in AAC
+(ordinary and fragmented MP4), WebM Opus and MP3. It tests a local file
+and separated byte ranges. Both paths must agree with the FFmpeg tempo
+and key and place quiet boundaries within a tenth of a second on this
+fixture. Real material and rounded catalogue durations can differ.
+
 The cancellation test blocks one file until another is analyzed, then
 restarts without publishing an incomplete playlist. The browser check
 covered narrow and wide layouts, both languages and a simulated 424-song job.

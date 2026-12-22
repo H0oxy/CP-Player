@@ -216,8 +216,10 @@ footer { margin-top: 32px; font-size: 15px }
   <h2><span lang="ru">Микс, переходы и голос</span><span lang="en">Mixes, transitions and your voice</span></h2>
   <p lang="ru">Откройте плейлист с двумя или более треками. Выберите <b>«Умный микс» → «Создать»</b>. Luma проанализирует начало и конец каждого трека и подберёт соседей по темпу, тональности и звучанию на стыке. Можно отсортировать и только по BPM. Результат появится в отдельном плейлисте. Темп и тональность определяются приблизительно.</p>
   <p lang="en">Open a playlist with at least two songs. Select <b>Smart mix → Create</b>. Luma samples each opening and ending to find neighbors with compatible tempo, key and transitions. You can also sort just by BPM. The result is a separate playlist. Tempo and key are estimates.</p>
-  <p lang="ru">Во время анализа Luma показывает, сколько треков обработано и примерно когда будет готов микс. Прогноз уточняется по мере работы. Если нажать <b>«Отмена»</b> и снова запустить анализ того же плейлиста, Luma использует готовые замеры. Незавершённый анализ можно продолжить до изменения списка, анализа другого плейлиста или закрытия плеера. Замеры из сохранённых миксов Luma использует и в других плейлистах, даже после перезапуска.</p>
-  <p lang="en">During analysis, Luma shows the number of tracks processed and an estimated finish time. The estimate updates as tracks finish. After you select <b>Cancel</b>, starting the same playlist again reuses completed measurements until you edit the tracks, analyze another playlist or close Luma. Luma also reuses measurements from saved mixes across playlists and restarts.</p>
+  <p lang="ru">Luma запоминает темп, тональность и особенности начала и конца треков при обычном воспроизведении от начала до конца. Во время анализа вы увидите число обработанных треков и примерное время окончания. Если нажать <b>«Отмена»</b>, готовые замеры можно использовать при следующем запуске. Они доступны и в других плейлистах после перезапуска плеера, даже если удалить микс.</p>
+  <p lang="en">Luma learns the tempo, key and transitions of tracks played from start to finish. During analysis you can see how many tracks are ready and when the mix should finish. Select <b>Cancel</b> to stop and reuse completed measurements next time. Other playlists can use the measurements after a restart, even if you delete the mix.</p>
+  <p lang="ru">В файле <code>mix-profiles-v1.json</code> хранится до 10 000 замеров без аудио и ссылок. Чтобы сбросить их, закройте Luma и удалите этот файл. Плеер также может взять замеры из сохранённых миксов.</p>
+  <p lang="en">The <code>mix-profiles-v1.json</code> file stores up to 10,000 measurements without audio or links. To clear it, close Luma and delete the file. Luma can also recover measurements from saved mixes.</p>
   <p lang="ru">По умолчанию переход между личными треками длится до 5 секунд. В разделе <b>«Настройки» → «Воспроизведение» → «Умный кроссфейд»</b> можно изменить длительность, кривую громкости, смену баса и совмещение ударов или отключить переходы. Luma может пропустить тишину на стыке и совместить каждый второй удар при удвоенном темпе. Скорость и высота звука сохраняются. Заказы зрителей звучат целиком.</p>
   <p lang="en">By default, personal tracks overlap for up to 5 seconds. Go to <b>Settings → Playback → Smart crossfade</b> to change the duration, volume curve, bass swap and beat alignment or turn transitions off. Luma can skip quiet gaps and align every other beat at double tempo. Speed and pitch stay the same. Viewer requests play in full.</p>
   <p lang="ru">В окне <b>«Джем»</b> включите бесконечный джем, чтобы пополнять личную очередь похожими треками. Кнопка «Стоп» уберёт из очереди оставшиеся рекомендации этого джема.</p>
@@ -502,13 +504,16 @@ footer { margin-top: 32px; font-size: 15px }
   </details>
   <details>
     <summary><span lang="ru">Как обновить Portable и сохранить плейлисты?</span><span lang="en">How do I update the portable version and keep my playlists?</span></summary>
-    <p lang="ru">Закройте приложение через «Выход» в трее. Сохраните резервную копию папки. Распакуйте новую версию, заменив программу, гайд и папку <code>tools</code> в старой папке. Оставьте рядом с EXE файлы <code>player.json</code>, <code>playlists.json</code>, <code>history.json</code>, <code>loudness.json</code> и <code>player_token.json</code>, если они есть.</p>
-    <p lang="en">Choose Quit in the tray menu and back up the folder. Extract the new version into the existing folder, replacing the executable, guide and <code>tools</code> folder. Keep any existing <code>player.json</code>, <code>playlists.json</code>, <code>history.json</code>, <code>loudness.json</code> and <code>player_token.json</code> files next to the executable.</p>
+    <p lang="ru">Закройте приложение через «Выход» в трее. Сохраните резервную копию папки. Распакуйте новую версию, заменив программу, гайд и папку <code>tools</code> в старой папке. Оставьте рядом с EXE файлы <code>player.json</code>, <code>playlists.json</code>, <code>history.json</code>, <code>loudness.json</code>, <code>mix-profiles-v1.json</code> и <code>player_token.json</code>, если они есть.</p>
+    <p lang="en">Choose Quit in the tray menu and back up the folder. Extract the new version into the existing folder, replacing the executable, guide and <code>tools</code> folder. Keep any existing <code>player.json</code>, <code>playlists.json</code>, <code>history.json</code>, <code>loudness.json</code>, <code>mix-profiles-v1.json</code> and <code>player_token.json</code> files next to the executable.</p>
     <p lang="ru">Файл <b>player_token.json</b> содержит данные входа Twitch. Если хотите поделиться программой, отправляйте исходный ZIP.</p>
     <p lang="en">The <b>player_token.json</b> file can contain Twitch credentials. To share the program, send the original ZIP file.</p>
   </details>
 </section>
-<footer><a href="#top"><span lang="ru">Вернуться к схеме звука</span><span lang="en">Back to the audio diagram</span></a></footer>
+<footer>
+  <p><span lang="ru">Исходный код аудиодекодеров</span><span lang="en">Audio decoder source code</span> · <a href="https://docs.rs/crate/symphonia/0.6.1/source/">Symphonia 0.6.1</a> · <a href="https://docs.rs/crate/symphonia-opus/0.1.3/source/">symphonia-opus 0.1.3</a> · <a href="https://www.mozilla.org/MPL/2.0/">MPL 2.0</a></p>
+  <a href="#top"><span lang="ru">Вернуться к схеме звука</span><span lang="en">Back to the audio diagram</span></a>
+</footer>
 </main>
 </div>
 <script>

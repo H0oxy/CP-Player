@@ -5,6 +5,7 @@ mod crossfade;
 pub(super) use crossfade::PendingMix;
 
 pub(super) struct Start {
+    capture: Option<super::harmonic::Capture>,
     pcm: crate::media::Prepared,
     continuation: Option<(crate::audio::Output, usize)>,
     track: Arc<Track>,
@@ -158,6 +159,11 @@ async fn prepare(
         })?;
         timing(item.trace(), "first_pcm");
         return Ok(Start {
+            capture: if requested == 0. {
+                inner.lock().profiles.capture(&key, expected)
+            } else {
+                None
+            },
             pcm,
             continuation: None,
             track,
@@ -315,6 +321,7 @@ async fn attempt(
         (e.prepared.take(), e.position)
     };
     let Start {
+        mut capture,
         pcm,
         continuation,
         track,
@@ -394,8 +401,17 @@ async fn attempt(
                 },
                 &backup,
                 continuation,
+                |bytes| {
+                    if let Some(tap) = &mut capture {
+                        tap.feed(bytes)
+                    }
+                },
             )
             .await?;
+        if let Some(tap) = capture.take() {
+            let db = inner.lock().profiles.clone();
+            db.learn(key.clone(), expected, tap);
+        }
         let mix_settings = if expected > 0. {
             let mut e = inner.lock();
             if e.generation != generation {

@@ -1,6 +1,13 @@
 //! Explicit, cancellable analysis of a personal playlist. The source,
 //! playback cursor and viewer queue never move.
 mod analysis;
+mod native;
+mod profiles;
+mod ranges;
+mod samples;
+mod segments;
+pub(crate) use profiles::Profiles;
+pub(super) use samples::Capture;
 #[cfg(test)]
 mod tests;
 
@@ -224,6 +231,9 @@ async fn analyze(
     tracks: Arc<Vec<Value>>,
     mut pending: Vec<usize>,
 ) {
+    let Some(db) = owner.upgrade().map(|inner| inner.lock().profiles.clone()) else {
+        return;
+    };
     if !pending.is_empty() {
         let lists = {
             let Some(inner) = owner.upgrade() else {
@@ -234,9 +244,32 @@ async fn analyze(
         };
         let source = tracks.clone();
         let indices = pending.clone();
-        let saved = tokio::task::spawn_blocking(move || reuse(lists, &source, &indices))
-            .await
-            .unwrap_or_default();
+        let store = db.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            let mut found = Vec::new();
+            let mut missing = Vec::new();
+            for i in indices {
+                let row = &source[i];
+                if let Some(profile) = store.get(&url_key(string(row, "url")), duration(row)) {
+                    found.push((i, profile));
+                } else {
+                    missing.push(i);
+                }
+            }
+            if !missing.is_empty() {
+                for (i, profile) in reuse(lists, &source, &missing) {
+                    store.insert(
+                        &url_key(string(&source[i], "url")),
+                        duration(&source[i]),
+                        profile,
+                    );
+                    found.push((i, profile));
+                }
+            }
+            found
+        })
+        .await
+        .unwrap_or_default();
         if !saved.is_empty() {
             let Some(inner) = owner.upgrade() else {
                 return;
@@ -257,6 +290,7 @@ async fn analyze(
     }
     let started = Instant::now();
     let cached = tracks.len() - pending.len();
+    let pool = ranges::Pool::default();
     let scans = stream::iter(pending)
         .map(|index| {
             let inputs = owner.upgrade().and_then(|inner| {
@@ -269,13 +303,26 @@ async fn analyze(
                 Some((e.cache.clone(), settings))
             });
             let track = &tracks[index];
+            let db = &db;
+            let pool = &pool;
             async move {
                 let (cache, settings) = inputs?;
-                let profile = timeout(Duration::from_secs(40), scan(&cache, track, &settings))
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
+                let key = url_key(string(track, "url"));
+                let seconds = duration(track);
+                if let Some(profile) = db.get(&key, seconds) {
+                    return Some((index, profile));
+                }
+                let profile = timeout(
+                    Duration::from_secs(40),
+                    scan(&cache, pool, track, &settings),
+                )
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+                if profile.outro.is_some() {
+                    db.insert(&key, seconds, profile);
+                }
                 Some((index, profile))
             }
         })
@@ -298,6 +345,7 @@ async fn analyze(
         job.analyzed += usize::from(profile.useful(mode));
         job.estimate(started, Instant::now(), job.processed - cached);
     }
+    db.flush(true).await;
     let data = {
         let Some(inner) = owner.upgrade() else { return };
         let mut e = inner.lock();
@@ -354,10 +402,53 @@ async fn analyze(
     }
 }
 
-async fn scan(cache: &Cache, meta: &Value, settings: &Value) -> Option<Profile> {
+fn duration(row: &Value) -> f64 {
+    row["duration"].as_f64().unwrap_or_default()
+}
+
+async fn remote_profile(
+    cache: &Cache,
+    pool: &ranges::Pool,
+    audio: &music::Stream,
+    proxy: &str,
+    seconds: f64,
+    size: Option<u64>,
+    wav: bool,
+) -> Option<Profile> {
+    let slot = cache.analysis_slot().await;
+    let mut input = pool
+        .fetch(&audio.url, &audio.headers, proxy, seconds, size, wav)
+        .await?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let seconds = segments::compact(&mut input, seconds).unwrap_or(seconds);
+        native::analyze(input, seconds)
+    })
+    .await
+    .ok()?
+}
+
+async fn scan(
+    cache: &Cache,
+    pool: &ranges::Pool,
+    meta: &Value,
+    settings: &Value,
+) -> Option<Profile> {
     let page = string(meta, "url");
     let mut first = None;
     let source = if let Some(file) = cache.file(&url_key(page)) {
+        {
+            let slot = cache.analysis_slot().await;
+            let cached = file.clone();
+            if let Ok(Some(profile)) = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                native::analyze(cached.path.open().ok()?, cached.seconds)
+            })
+            .await
+            {
+                return Some(profile);
+            }
+        }
         Source {
             local: Some(file.path),
             track: file.track,
@@ -368,6 +459,24 @@ async fn scan(cache: &Cache, meta: &Value, settings: &Value) -> Option<Profile> 
         music::allow(page, settings).ok()?;
         let proxy = string(settings, "music_proxy");
         let direct = if let Some(format) = music::direct::format(page) {
+            let stream = music::Stream {
+                url: page.to_owned(),
+                headers: String::new(),
+            };
+            if format != "aiff"
+                && let Some(profile) = remote_profile(
+                    cache,
+                    pool,
+                    &stream,
+                    proxy,
+                    duration(meta),
+                    None,
+                    format == "wav",
+                )
+                .await
+            {
+                return Some(profile);
+            }
             let _slot = cache.analysis_slot().await;
             music::direct::sample(page, proxy, format).await
         } else {
@@ -385,6 +494,21 @@ async fn scan(cache: &Cache, meta: &Value, settings: &Value) -> Option<Profile> 
             .filter(|n| *n > 0.)
             .or_else(|| meta["duration"].as_f64())
             .unwrap_or_default();
+        if first.is_none()
+            && track.meta["analysis_http"] == true
+            && let Some(profile) = remote_profile(
+                cache,
+                pool,
+                &track.audio,
+                proxy,
+                expected,
+                track.meta["analysis_size"].as_u64(),
+                false,
+            )
+            .await
+        {
+            return Some(profile);
+        }
         Source {
             local: None,
             track: Arc::new(track),
@@ -394,19 +518,25 @@ async fn scan(cache: &Cache, meta: &Value, settings: &Value) -> Option<Profile> 
     };
     let duration = source.expected;
     let short = duration > 0. && duration <= 48.;
-    let head = if let Some(head) = first {
-        head
-    } else {
-        source
-            .analysis_window(cache, 0., if short { 48 } else { 24 })
-            .await
-            .ok()?
-    };
-    let tail = if duration > 48. {
-        source.analysis_window(cache, duration - 24., 24).await.ok()
-    } else {
-        None
-    };
+    let (head, tail) = tokio::join!(
+        async {
+            match first {
+                Some(head) => Some(head),
+                None => source
+                    .analysis_window(cache, 0., if short { 48 } else { 24 })
+                    .await
+                    .ok(),
+            }
+        },
+        async {
+            if duration > 48. {
+                source.analysis_window(cache, duration - 24., 24).await.ok()
+            } else {
+                None
+            }
+        }
+    );
+    let head = head?;
     tokio::task::spawn_blocking(move || measure(&head, tail.as_deref(), short))
         .await
         .ok()
