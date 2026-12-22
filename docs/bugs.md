@@ -16,6 +16,8 @@
 
 [Widget transitions and seeking](bugs-widgets-082.md)
 
+[Widget motion and request removal](bugs-settings.md#removed-requests-and-widget-motion)
+
 [0.8.12 automatic clip selection](bugs-0.8.12.md)
 
 [0.8.11 compact island backdrop](bugs-0.8.11.md)

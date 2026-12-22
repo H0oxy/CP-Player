@@ -1,6 +1,7 @@
 "use strict";
 // Extra controls share Luma's dock, keyboard handling and settings writer.
 const Studio = (() => {
+  const DEFAULT_FADE_SECONDS = 5;
   const L = (ru,en) => PanelI18n.lang==="en" ? en : ru;
   const label = name => ({social:tr("Чат и рулетка"),viewers:tr("Блокировки зрителей"),fade:tr("Умный кроссфейд"),duck:tr("Приглушение при речи")})[name];
   const api = (cmd,extra={}) => post("/api/cmd",{cmd,instance:S?.instance,...extra});
@@ -84,9 +85,9 @@ const Studio = (() => {
       const y=height*(i?.736:.264), a=report?.[i?"incoming":"outgoing"];
       ctx.fillStyle="#ffffff27";ctx.fillRect(0,y,w,1);
       if (a?.length) {
-        const max=Math.max(.01,...a);
+        // The analyzer already scaled both waveforms to their shared peak.
         for(let n=0;n<a.length;n++){
-          const level=Math.min(1,a[n]/max)*height*.115;
+          const level=Math.min(1,a[n])*height*.115;
           ctx.fillStyle=i?"#91e5c992":"#ffb16d95";
           ctx.fillRect(left+n*W/a.length,y-level,W/a.length-2,Math.max(1,level*2));
         }
@@ -99,17 +100,18 @@ const Studio = (() => {
         }
         ctx.strokeStyle=color;ctx.lineWidth=4;ctx.stroke();
       }
-      if(bass) line("#f6c650",t=>{
-        const x=Math.max(0,Math.min(1,(t-(report?.pivot??.5)+.2)*2.5)),s=x*x*(3-2*x);
-        return i?s:1-s;
-      });
-      line("#7bcbff",t=>{
+      function volume(t) {
         if(curve==="auto")t+=(report?.bias||0)*4*t*(1-t);
         if(curve==="linear")return i?t:1-t;
         if(curve==="rise" && i)return 1-(1-t)**2;
         if(curve==="fade" && !i)return 1-t;
         return i?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);
+      }
+      if(bass) line("#f6c650",t=>{
+        const x=Math.max(0,Math.min(1,(t-(report?.pivot??.5)+.2)*2.5)),s=x*x*(3-2*x);
+        return Math.min(volume(t),i?s:1-s);
       });
+      line("#7bcbff",volume);
     }
   }
   function fadeTools(host,report) {
@@ -119,8 +121,10 @@ const Studio = (() => {
     const redraw=()=>{
       const curve=prefs.crossfade_curve||"auto";
       for(const b of presets.children)b.setAttribute("aria-pressed",String(curve===b.dataset.curve));
-      plot(canvas,report,curve,prefs.crossfade_bass!==false);
-      note.textContent=L("Голубая линия — громкость. Жёлтая — бас.","Blue shows volume. Yellow shows bass.")+" "+
+      const bass=report?.bass ?? (prefs.crossfade_bass!==false);
+      plot(canvas,report,report?.curve??curve,bass);
+      note.textContent=L("Голубая линия — громкость.","Blue shows volume.")+
+        (bass?L(" Жёлтая — бас."," Yellow shows bass."):"")+" "+
         (report ? L("Последний переход","Last transition")+" · "+Number(report.seconds).toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+L(" с"," s")+
           (report.matched ? L(" · ритм совпал"," · beats aligned"):"")+
           (report.intro>0 ? L(" · тишина −"," · silence −")+report.intro.toFixed(1)+L(" с"," s"):"")
@@ -132,9 +136,9 @@ const Studio = (() => {
     }
     const song=(name,bpm)=>h("div",{class:"mix-caption"},h("span",{class:"cut",text:name}),bpm?h("b",{text:bpm+" BPM"}):null);
     const toggle=box(!!prefs.crossfade_seconds,L("Плавные переходы","Smooth transitions"),(v,el)=>{
-      change("crossfade_seconds",v?6:0,el);fadeTools(host,report);
+      change("crossfade_seconds",v?DEFAULT_FADE_SECONDS:0,el);fadeTools(host,report);
     });
-    host.replaceChildren(section(toggle,prefs.crossfade_seconds?slider(L("Максимум","Maximum"),"crossfade_seconds",1,10,6,L(" с"," s")):null),
+    host.replaceChildren(section(toggle,prefs.crossfade_seconds?slider(L("Максимум","Maximum"),"crossfade_seconds",1,10,DEFAULT_FADE_SECONDS,L(" с"," s")):null),
       song(report?.title_out || L("Конец трека","Outgoing"),report?.bpm_out),canvas,
       song(report?.title_in || L("Следующий трек","Incoming"),report?.bpm_in),note,presets,
       section(box(prefs.crossfade_bass!==false,L("Плавная смена баса","Bass swap"),(v,e)=>{change("crossfade_bass",v,e);redraw();}),
@@ -359,10 +363,10 @@ const Studio = (() => {
         status.replaceChildren(L("Распознано ","Analyzed ")+res.analyzed+" / "+res.total+" · ",
           button(L("Открыть микс","Open mix"),()=>openPlaylist(id),"tint"));
         if(!S.crossfade_seconds&&!edits.has("crossfade_seconds")){
-          const enable=button(L("Включить кроссфейд · 6 с","Enable crossfade · 6 s"),async()=>{
+          const enable=button(L("Включить кроссфейд · ","Enable crossfade · ")+DEFAULT_FADE_SECONDS+L(" с"," s"),async()=>{
             if(!ready()||enable.disabled)return;
             enable.disabled=true;
-            const result=await post("/api/settings",{instance,crossfade_seconds:6});
+            const result=await post("/api/settings",{instance,crossfade_seconds:DEFAULT_FADE_SECONDS});
             if(!result.ok){enable.disabled=false;toast(result.error);return;}
             enable.remove();
             toast(L("Кроссфейд включён","Crossfade enabled"));

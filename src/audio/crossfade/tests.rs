@@ -39,6 +39,60 @@ fn confident_beats_shift_the_start_and_drifting_beats_shorten_the_overlap() {
 }
 
 #[test]
+fn mix_levels_ignore_audio_on_both_sides_of_the_overlap() {
+    let constant = |sample: i16, frames| sample.to_le_bytes().repeat(frames * 2);
+    let quiet = constant(400, RATE);
+    let loud = constant(4000, RATE);
+    let reference = Plan::new(&quiet.repeat(4), &loud.repeat(2), RATE, &json!({})).unwrap();
+    // The device cursor doesn't necessarily leave an exact number of 10 ms blocks.
+    let tail = [constant(20000, 3 * RATE + 251), quiet].concat();
+    let head = [loud, constant(15000, RATE)].concat();
+    let actual = Plan::new(&tail, &head, RATE, &json!({})).unwrap();
+    for field in ["bias", "pivot", "outgoing", "incoming"] {
+        assert_eq!(actual.info[field], reference.info[field], "{field}");
+    }
+}
+
+#[test]
+fn beats_outside_the_mix_do_not_change_its_length_or_claim_a_match() {
+    let held_note = 350i16.to_le_bytes().repeat(RATE * 2);
+    let tail = [pulse(3, 50, 5), held_note.clone()].concat();
+    let head = [held_note, pulse(3, 50, 6)].concat();
+    for period in [50, 75] {
+        let drums = pulse(4, period, 6);
+        for (old, new) in [(&tail, &drums), (&drums, &head)] {
+            let plan = Plan::new(old, new, RATE, &json!({})).unwrap();
+            assert_eq!(plan.info["matched"], false);
+            assert_eq!(plan.frames, RATE);
+        }
+    }
+}
+
+#[test]
+fn half_and_double_time_align_actual_attacks_in_both_directions() {
+    const HOP: usize = RATE / 100;
+    for seconds in [5, 6, 10] {
+        for slow in [100, 80, 60] {
+            for (a, b) in [(slow, slow / 2), (slow / 2, slow)] {
+                let tail = pulse(seconds + 1, a, 17);
+                let head = pulse(seconds + 1, b, 6);
+                let plan = Plan::new(&tail, &head, seconds * RATE, &json!({})).unwrap();
+                assert_eq!(plan.info["matched"], true, "{a} -> {b} ({seconds} s)");
+                assert_eq!(plan.info["bpm_out"], 6000 / a);
+                assert_eq!(plan.info["bpm_in"], 6000 / b);
+                assert!(plan.frames > seconds * RATE - slow / 2 * HOP);
+                let start = ((seconds + 1) * RATE - plan.frames) / HOP;
+                // Every slower beat coincides with every other faster beat.
+                let coincidences = (0..plan.frames / HOP)
+                    .filter(|t| (start + t) % a == 17 && t % b == 6)
+                    .count();
+                assert!(coincidences >= (plan.frames / HOP) / slow);
+            }
+        }
+    }
+}
+
+#[test]
 fn realistic_fractional_tempos_keep_their_beat_over_ten_seconds() {
     for tempo in [85, 110, 120, 126, 128, 134, 157, 175] {
         let mut onset = vec![0.; 1000];

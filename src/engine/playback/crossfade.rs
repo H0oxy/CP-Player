@@ -1,9 +1,33 @@
 //! Crossfade only natural transitions between personal tracks. A prepared
 //! candidate is speculative until the exact queue head is revalidated.
 use super::*;
-use crate::audio::{Output, crossfade::Plan};
+use crate::audio::Output;
+use tokio::sync::oneshot;
+
+// A manual Next can select the same recording while we are reading its
+// intro or waiting for the mix point. Hand that decoder to prepare_head.
+pub(in crate::engine) struct PendingMix {
+    item: Entry,
+    proxy: String,
+    normalize: bool,
+    request: oneshot::Sender<oneshot::Sender<Start>>,
+}
 
 impl Engine {
+    pub(super) fn claim_mix(&mut self, item: &Entry) -> Option<oneshot::Receiver<Start>> {
+        let pending = self.pending_mix.take_if(|mix| {
+            same(&mix.item, item)
+                && mix.proxy == self.proxy
+                && mix.normalize == (self.s["normalize"] == true)
+                && item.resume_at == 0.
+                && item.heard == 0.
+                && item.gain == mix.item.gain
+        })?;
+        let (send, receive) = oneshot::channel();
+        pending.request.send(send).ok()?;
+        Some(receive)
+    }
+
     pub fn reserve_mix(&self) {
         if let Some(item) = &self.current {
             self.playback.reserve_tail(seconds(item, &self.s));
@@ -69,24 +93,21 @@ async fn candidate(
     inner: &Shared,
     generation: u64,
     settings: &Value,
-    playback: &Playback,
-    length: f64,
-) -> Option<(Entry, Start, Plan, Vec<u8>)> {
-    let item = head(&mut inner.lock(), generation, settings)?;
-    let mut start = prepare(inner, &item, 0., false).await.ok()?;
-    // Short interludes still have an unblended middle and cannot stack
-    // overlapping transitions on top of each other.
-    let seconds = seconds(&item, settings)
-        .min(length / 3.)
-        .min(start.expected / 3.);
-    if seconds < 0.4 {
-        return None;
-    }
-    let bytes = start.pcm.head(seconds).await?;
-    let plan = playback.plan_fade(&bytes, seconds, settings).await?;
-    start.seek += plan.offset();
-    start.pcm.skip_intro(plan.offset());
-    Some((item, start, plan, bytes))
+) -> Option<(Entry, Start, oneshot::Receiver<oneshot::Sender<Start>>)> {
+    let (request, requested) = oneshot::channel();
+    let item = {
+        let mut e = inner.lock();
+        let item = head(&mut e, generation, settings)?;
+        e.pending_mix = Some(PendingMix {
+            item: item.clone(),
+            proxy: e.proxy.clone(),
+            normalize: settings["normalize"] == true,
+            request,
+        });
+        item
+    };
+    let start = prepare(inner, &item, 0., false).await.ok()?;
+    Some((item, start, requested))
 }
 
 pub(super) async fn drain(
@@ -100,14 +121,53 @@ pub(super) async fn drain(
     let ready = tokio::select! {
         biased;
         done = out.finish() => return done.map(|()| false),
-        prepared = candidate(inner,generation,settings,playback,length) => prepared,
+        prepared = candidate(inner,generation,settings) => prepared,
     };
-    if let Some((item, mut start, mut plan, bytes)) = ready {
+    let Some((item, mut start, requested)) = ready else {
+        return out.finish().await.map(|()| false);
+    };
+    // Keep an unmodified start available for manual Next and for a
+    // normal handoff if silence or a short clip rules out a mix.
+    let plan = tokio::select! {
+        biased;
+        Ok(reply) = requested => {
+            let _ = reply.send(start);
+            return out.finish().await.map(|()| false);
+        }
+        done = out.finish() => {
+            done?;
+            if length > 0. {
+                crate::media::check_duration(playback.played(), length)?;
+            }
+            None
+        }
+        Some(plan) = async {
+            // Leave an unblended middle on short interludes.
+            let seconds = seconds(&item, settings).min(length / 3.).min(start.expected / 3.);
+            if seconds < 0.4 {
+                return None;
+            }
+            let bytes = start.pcm.head(seconds).await?;
+            playback.plan_fade(bytes, seconds, settings).await
+        } => Some(plan),
+    };
+    let finished = plan.is_none();
+    {
         let mut e = inner.lock();
         if let Some(next) = head(&mut e, generation, settings)
             && same(&item, &next)
             && policy(&next, &start.track, start.expected, &e.s).is_ok()
         {
+            let Some(mut plan) = plan else {
+                e.finish(true);
+                e.take_next();
+                e.current.as_mut().unwrap().ready = item.ready;
+                e.prepared = Some(start);
+                return Ok(true);
+            };
+            let bytes = start.pcm.take_head();
+            start.seek += plan.offset();
+            start.pcm.skip_intro(plan.offset());
             let incoming = playback.successor();
             if let Some(gain) = &start.live_gain {
                 incoming.normalize_live(gain.clone());
@@ -133,7 +193,41 @@ pub(super) async fn drain(
             }
         }
     }
-    out.finish().await.map(|()| false)
+    if !finished {
+        out.finish().await?;
+    }
+    Ok(false)
+}
+
+#[test]
+fn only_the_matching_manual_start_can_claim_a_mix() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let mut e = app.inner.lock();
+    let item = e.entry(
+        Origin::Manual,
+        json!({"url":"https://example.test/a"}),
+        String::new(),
+    );
+    let (request, mut requested) = oneshot::channel();
+    e.pending_mix = Some(PendingMix {
+        item: item.clone(),
+        proxy: e.proxy.clone(),
+        normalize: true,
+        request,
+    });
+    let mut other = item.clone();
+    other.id += 1;
+    assert!(e.claim_mix(&other).is_none());
+    other.id = item.id;
+    other.resume_at = 0.5;
+    assert!(e.claim_mix(&other).is_none());
+    e.s["normalize"] = json!(false);
+    assert!(e.claim_mix(&item).is_none());
+    e.s["normalize"] = json!(true);
+    let _waiting = e.claim_mix(&item).unwrap();
+    assert!(requested.try_recv().is_ok());
+    assert!(e.claim_mix(&item).is_none());
 }
 
 #[test]

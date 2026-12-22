@@ -625,6 +625,33 @@ test("widget recovers late order events when push delivery is unavailable", asyn
   assert.equal(get("n-title").textContent,"B");
 });
 
+test("retracting a burst drops queued, visible and grouped cards without affecting newer orders",async()=>{
+  const {get,run,timers,posts}=await page("widget",{"/api/state":{instance:1,widget:"mini",orders_seq:0,
+    now:{eid:80,session:1,playing:true,title:"Song",elapsed:1}}},{performance:{now:()=>0}});
+  const add=id=>run(`receive({seq:cursor+1,id:${id},status:'accepted',title:'Track ${id}'})`);
+  const remove=(...ids)=>run(`receive({seq:cursor+1,status:'removed',ids:[${ids}]})`);
+  for(let id=1;id<=6;id++)add(id);
+  remove(2,4,99);
+  assert.equal(get("n-title").textContent,"Track 1");
+  timers.get(900)();
+  assert.equal(get("n-title").textContent,"Ещё 3 заказа");
+  remove(3);
+  assert.equal(get("n-sub").textContent,"Принято 2");
+  remove(5,6);
+  assert.equal(run("shownNotice"),null);
+  assert.equal(get("island").dataset.state,"compact");
+  assert.deepEqual(posts.map(p=>p.id),[1]);
+  add(7);add(8);add(9);add(10);
+  remove(7,8,9);
+  assert.equal(get("n-title").textContent,"Track 10");
+  run("receive({seq:cursor-1,status:'removed',ids:[10]})");
+  assert.equal(run("shownNotice.id"),10);
+  remove(10);
+  assert.equal(run("notices.length"),0);
+  assert.ok(!timers.has(1800) && !timers.has(900));
+  assert.deepEqual(posts.map(p=>p.id),[1,7,10]);
+});
+
 test("a burst rolls to the next cover and groups the rest without losing decisions", async () => {
   for (const count of [3, 4, 10, 128]) {
     const state = {instance:1,widget:"cover",orders_seq:0};
@@ -1019,6 +1046,37 @@ test("stream history exports the selected OBS session without sending track URLs
   assert.ok(!op.tracks);
 });
 
+test("the last transition keeps its recorded curves and a shared amplitude scale",async()=>{
+  const preview={curve:"linear",bass:false,seconds:4,incoming:[.2],outgoing:[.8]};
+  const {run,get}=await page("panel",{"/api/state":{instance:22,rev:3,queue:[],notices:[]},
+    "/api/cmd":{ok:true,preview}});
+  run(`const create=document.createElement, bars=[], lines=[];
+    document.createElement=tag=>{
+      const el=create(tag);
+      if(tag==="canvas") el.getContext=()=>({
+        clearRect(){bars.length=lines.length=0;},fillRect(x,y,w,h){if(h>1 && h<el.height)bars.push(h);},
+        beginPath(){this.path=[];},lineTo(x,y){this.path.push(y);},
+        stroke(){lines.push({color:this.strokeStyle,mid:this.path[100]});}
+      });
+      return el;
+    };
+    Studio.settings({crossfade_seconds:0,crossfade_curve:'auto',crossfade_bass:true});
+    openSheet("fade")`);
+  await new Promise(resolve=>setImmediate(resolve));
+  const host=get("extra-tools"), enabled=host.firstChild.firstChild.firstChild;
+  assert.equal(run("bars[0]/bars[1]"),4);
+  const graph=()=>JSON.parse(run("JSON.stringify(lines)"));
+  const recorded=graph();
+  assert.deepEqual(recorded.map(l=>l.color),["#7bcbff","#7bcbff"]);
+  assert.ok(Math.abs(recorded[0].mid-448*.264)<1e-6);
+  enabled.checked=true;enabled.onchange();
+  assert.equal(get("fade-badge").textContent,"5 с");
+  assert.equal(host.firstChild.lastChild.lastChild.value,5);
+  host.children[5].children[1].onclick();
+  assert.deepEqual(graph(),recorded);
+  assert.doesNotMatch(host.children[4].textContent,/Жёлтая/);
+});
+
 test("a completed mix offers a one-click crossfade without changing any other setting",async()=>{
   const data={"/api/state":{instance:22,rev:3,queue:[],notices:[],crossfade_seconds:0},
     "/api/library":{rev:3,active:"x",blacklist:[],lists:[{id:"x",name:"Work",tracks:[{url:"a"},{url:"b"}]}]},
@@ -1029,7 +1087,7 @@ test("a completed mix offers a one-click crossfade without changing any other se
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(posts,[]);
   await get("mix-order").lastChild.lastChild.onclick();
-  assert.deepEqual(posts,[{instance:22,crossfade_seconds:6}]);
+  assert.deepEqual(posts,[{instance:22,crossfade_seconds:5}]);
 });
 
 test("smart ordering is opt-in and targets the exact source playlist",async()=>{
@@ -2594,4 +2652,59 @@ test("dock saves language alone and updates on another dock's change without dis
     assert.equal(get("s-proxy").value,"http://draft");
   }
   assert.equal(posts.length,1);
+});
+
+test("island variants distinguish pause from seeking and show an in-place rejection", async () => {
+  for (const widget_theme of ["island","mist","glass"]) {
+    const state = {instance:1,widget_theme,glass_active:true,widget:"mini",orders_seq:0,
+      now:{eid:3,playing:true,title:"Song",duration:90,elapsed:12}};
+    const {get,run,tick,timers} = await page("widget",{"/api/state":state});
+    const island = get("island");
+    const paused = () => island.classList.contains("paused");
+    state.now.playing = false;
+    await tick();
+    assert.ok(!paused(), "a seek has no pause badge");
+    state.paused = true;
+    await tick();
+    assert.ok(paused());
+    assert.equal(island.dataset.state,"compact");
+    state.paused = false;
+    state.now.playing = true;
+    await tick();
+    assert.ok(!paused());
+    const emit = run("receive"), card = get("n-card");
+    emit({seq:1,id:2,status:"received"});
+    assert.equal(card.dataset.status,"received");
+    emit({seq:2,id:2,status:"rejected"});
+    assert.equal(card.dataset.status,"rejected");
+    assert.ok(!island.classList.contains("arrival"));
+    timers.get(1800)();
+    state.cover_transition = false;
+    await tick();
+    emit({seq:3,id:3,status:"accepted",title:"Song"});
+    assert.equal(card.dataset.status,"accepted");
+    assert.ok(!island.classList.contains("cover-motion"));
+    assert.ok(!island.classList.contains("arrival"));
+  }
+});
+
+test("Orbit, Ticket and Cassette animate only visible elements during compact orders", () => {
+  const source = readFileSync(join(__dirname,"../web/widget-motion.js"),"utf8");
+  const motion = vm.runInNewContext(source + "\nWidgetMotion");
+  for (const theme of [2,3,4]) {
+    for (const compact of [false,true]) {
+      const active = [];
+      const part = selector => ({animate(){active.push(selector);}});
+      const root = {...element(),querySelector:part,querySelectorAll:s=>[part(s)]};
+      root.classList.toggle("player",compact);
+      motion.arrival(root,theme,{querySelector:s=>part("card "+s)});
+      const accents = active.filter(s=>!s.startsWith("card "));
+      if (compact) {
+        assert.deepEqual(accents,[]);
+        assert.equal(new Set(active).size,theme===4 ? 3 : 2);
+      } else {
+        assert.deepEqual(accents,[[".radial",".stub",".reel i"][theme-2]]);
+      }
+    }
+  }
 });

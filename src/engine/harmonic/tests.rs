@@ -78,6 +78,25 @@ fn smart_order_uses_tempo_camelot_and_energy_and_keeps_unknown_songs() {
     assert!(tracks[0].get("mix_bpm").is_none());
 }
 
+#[test]
+fn smart_order_keeps_exact_and_double_time_neighbors_beyond_512_candidates() {
+    let tracks: Vec<_> = (0..1000).map(|id| json!({"title":id})).collect();
+    let profile = |bpm| Profile {
+        bpm: Some(bpm),
+        ..Default::default()
+    };
+    for start in [80, 160] {
+        for count in [512, 513, 514, 1000] {
+            let mut profiles = vec![profile(110); count];
+            profiles[0] = profile(start);
+            profiles[count - 1] = profile(160);
+            let sorted = arrange(&tracks[..count], &profiles, Mode::Smart).unwrap();
+            let expected = [0, count - 1].into_iter().chain(1..count - 1);
+            assert!(sorted.iter().zip(expected).all(|(t, i)| t["title"] == i));
+        }
+    }
+}
+
 async fn finished(inner: &Shared) -> Value {
     timeout(Duration::from_secs(12), async {
         loop {

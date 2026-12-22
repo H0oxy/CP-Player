@@ -7,7 +7,14 @@ const HOP: usize = RATE / 100; // 10 ms
 
 struct Rhythm {
     beat: f64,
-    phase: f64,
+    hits: Vec<usize>,
+}
+
+// Ratios are the same for BPM and for the interval between beats. A
+// half-time beat can line up with every other beat on the faster side.
+pub(crate) fn tempo_distance(a: f64, b: f64) -> f64 {
+    let (lo, hi) = (a.min(b), a.max(b));
+    (hi - lo).min((hi * 0.5 - lo).abs()) / lo
 }
 
 impl Rhythm {
@@ -76,21 +83,21 @@ fn rhythm(rms: &[f32]) -> Option<Rhythm> {
         if weight <= best {
             continue;
         }
-        let hits = (0..onset.len())
+        // Compare with the mean support per beat. Using a fraction of
+        // the sum would reject even identical hits after 25 beats.
+        let min_hit = 0.4 * weight / (onset.len() as f64 / period) as f32;
+        let hits: Vec<_> = (0..onset.len())
             .map(|i| (phase as f64 + i as f64 * period).round() as usize)
             .take_while(|i| *i < onset.len())
-            .filter(|i| {
-                onset[i.saturating_sub(1)..(*i + 2).min(onset.len())]
-                    .iter()
-                    .any(|x| *x >= weight * 0.04)
+            .filter_map(|i| {
+                (i.saturating_sub(1)..(i + 2).min(onset.len()))
+                    .max_by(|&a, &b| onset[a].total_cmp(&onset[b]))
+                    .filter(|&j| onset[j] >= min_hit)
             })
-            .count();
-        if hits >= 4 {
+            .collect();
+        if hits.len() >= 4 {
             best = weight;
-            choice = Some(Rhythm {
-                beat: period,
-                phase: phase as f64,
-            });
+            choice = Some(Rhythm { beat: period, hits });
         }
     }
     choice
@@ -99,11 +106,17 @@ fn rhythm(rms: &[f32]) -> Option<Rhythm> {
 struct Edge {
     levels: Vec<f32>,
     quiet: usize,
-    rms: f32,
 }
 
 impl Edge {
     fn new(pcm: &[u8], head: bool) -> Option<Self> {
+        // Anchor outgoing blocks at EOF even when the device consumed
+        // a fraction of a block before the snapshot.
+        let pcm = if head {
+            pcm
+        } else {
+            &pcm[pcm.len() % (HOP * FRAME)..]
+        };
         let mut levels: Vec<f32> = pcm
             .as_chunks::<{ HOP * FRAME }>()
             .0
@@ -137,13 +150,53 @@ impl Edge {
         } else {
             levels.truncate(levels.len() - quiet);
         }
-        let rms = (levels.iter().map(|x| x * x).sum::<f32>() / levels.len() as f32).sqrt();
         Some(Self {
             levels,
             quiet: quiet * HOP,
-            rms,
         })
     }
+}
+
+fn align(a: &Rhythm, b: &Rhythm, tail: usize, frames: usize) -> (usize, bool) {
+    let drift = tempo_distance(a.beat, b.beat);
+    if drift > 0.04 {
+        // Only shorten for clashing beats if both still play in the short mix.
+        let short = (frames / 2).min(2 * RATE);
+        if (tail - a.hits.last().unwrap()) * HOP <= short && b.hits[0] * HOP < short {
+            return (short, false);
+        }
+        return (frames, false);
+    }
+
+    // Keep predicted drift below 50 ms either side of the swap.
+    let limit = if drift > 0.01 {
+        frames.min((0.1 * RATE as f64 / drift) as usize)
+    } else {
+        frames
+    };
+    // To coincide, a measured hit X frames before EOF and one Y frames
+    // after the intro need X + Y frames of overlap. Prefer a central
+    // pair without delaying the entrance by more than one faster beat.
+    let max_delay = (a.beat.min(b.beat) * HOP as f64).ceil() as usize;
+    let mut best = (usize::MAX, frames);
+    for &old in &a.hits {
+        let x = (tail - old) * HOP;
+        for &new in &b.hits {
+            let y = new * HOP;
+            let overlap = x + y;
+            let delay = limit.saturating_sub(overlap);
+            let off_center = x.abs_diff(y);
+            if overlap >= limit + HOP
+                || delay > max_delay
+                || delay >= limit / 2
+                || off_center > overlap / 2
+            {
+                continue;
+            }
+            best = best.min((2 * delay + off_center, overlap.min(limit)));
+        }
+    }
+    (best.1, best.0 != usize::MAX)
 }
 
 pub(crate) struct Plan {
@@ -172,37 +225,15 @@ impl Plan {
         // Keep a small reserve for device callbacks during preparation and
         // the next decoder read. Never fade away the only available audio.
         let available = (tail.len() / FRAME - old.quiet).min(head.len() / FRAME - new.quiet);
-        let mut frames = max.min(available.saturating_sub(RATE / 10));
+        let frames = max.min(available.saturating_sub(RATE / 10));
         let beats = (rhythm(&old.levels), rhythm(&new.levels));
-        let mut matched = false;
-        if settings["crossfade_beat"] != false
+        let (frames, matched) = if settings["crossfade_beat"] != false
             && let (Some(a), Some(b)) = (&beats.0, &beats.1)
         {
-            let drift = (a.beat - b.beat).abs() / a.beat;
-            if drift <= 0.04 {
-                // Align near the middle where both attacks are audible.
-                // Limit predicted drift to 50 ms either side of the swap.
-                if drift > 0.01 {
-                    frames = frames.min((0.1 * RATE as f64 / drift) as usize);
-                }
-                let center = frames as f64 / (2 * HOP) as f64;
-                let attack = b.phase + ((center - b.phase) / b.beat).round() * b.beat;
-                let start = (tail.len() / FRAME - old.quiet - frames) as f64 / HOP as f64;
-                let shift = (a.phase - start - attack).rem_euclid(a.beat);
-                let delay = if a.beat - shift < 1. {
-                    0
-                } else {
-                    (shift * HOP as f64).round() as usize
-                };
-                if delay < frames / 2 {
-                    frames -= delay;
-                    matched = true;
-                }
-            } else {
-                // Avoid a long double beat when the pulses will drift apart.
-                frames = (frames / 2).min(2 * RATE);
-            }
-        }
+            align(a, b, old.levels.len(), frames)
+        } else {
+            (frames, false)
+        };
         if frames < RATE / 3 {
             return None;
         }
@@ -212,8 +243,14 @@ impl Plan {
             .as_str()
             .filter(|s| matches!(*s, "fade" | "rise" | "linear"))
             .unwrap_or("auto");
+        let outgoing = &old.levels[old.levels.len() - frames / HOP..];
+        let incoming = &new.levels[..frames / HOP];
         let bias = if mode == "auto" {
-            0.17 * (old.rms - new.rms) / (old.rms + new.rms)
+            let rms = |levels: &[f32]| {
+                (levels.iter().map(|x| x * x).sum::<f32>() / levels.len() as f32).sqrt()
+            };
+            let (a, b) = (rms(outgoing), rms(incoming));
+            0.17 * (a - b) / (a + b)
         } else {
             0.
         };
@@ -243,8 +280,6 @@ impl Plan {
                 ]
             })
             .collect();
-        let outgoing = &old.levels[old.levels.len() - frames / HOP..];
-        let incoming = &new.levels[..frames / HOP];
         let peak = outgoing.iter().chain(incoming).copied().fold(1., f32::max);
         let info = json!({
             "outgoing":waveform(outgoing,peak), "incoming":waveform(incoming,peak),

@@ -44,22 +44,27 @@ const WidgetMotion = (() => {
 
   function arrival(root,k,box) {
     const q = sel => root.querySelector(sel);
+    // Compact and video cards hide these themes' faces while the request is visible.
+    const compact = root.classList.contains("player");
     if (k===0) {
       play(box.querySelector("img"),[{scale:"1.18",translate:"-10% 0"},{}],520);
       play(box.querySelector("span"),[{translate:"14px 0",opacity:0},{}],380,smooth,60);
     } else if (k===2) {
-      play(q(".radial"),[{}, {rotate:"17deg",scale:"1.09",offset:.45},{rotate:"0deg",scale:"1"}],650);
+      play(compact ? box.querySelector("svg") : q(".radial"),
+        [{}, {rotate:"17deg",scale:"1.09",offset:.45},{rotate:"0deg",scale:"1"}],650);
       play(box.querySelector("img"),[{translate:"-70% 80%",rotate:"-65deg",scale:".5"},
         {translate:"-22% -10%",offset:.5},{}],490,spring);
     } else if (k===3) {
-      play(q(".stub"),[{}, {transform:"perspective(420px) rotateY(-46deg)",offset:.45},{}],530);
+      play(compact ? box.querySelector("small") : q(".stub"),
+        [{}, {transform:"perspective(420px) rotateY(-46deg)",offset:.45},{}],530);
       play(box.querySelector("svg"),[{rotate:"-24deg",scale:"2.3",opacity:0},
         {rotate:"-8deg",scale:".85",opacity:1,offset:.6},{}],320,spring,110);
     } else if (k===5) {
       play(q(".xpHead"),[{}, {filter:"brightness(1.38)",offset:.25},{}],380);
       play(box.querySelector("img"),[{scale:".65",translate:"0 -6px"},{scale:"1.09",offset:.72},{}],300,smooth);
     } else {
-      for (const hub of root.querySelectorAll(".reel i")) play(hub,[{}, {rotate:"360deg"}],680,slide);
+      const hubs = compact ? [box.querySelector("svg")] : root.querySelectorAll(".reel i");
+      for (const hub of hubs) play(hub,[{}, {rotate:"360deg"}],680,slide);
       play(box.querySelector("span"),[{clipPath:"inset(0 100% 0 0)"},{clipPath:"inset(0)"}],390,slide);
       play(box.querySelector("img"),[{transform:"perspective(300px) rotateX(-85deg)"},{}],380,spring);
     }

@@ -57,16 +57,29 @@ impl OrderEvents {
     }
 
     pub fn send(&mut self, data: Value) {
-        let seq = self.cursor() + 1;
         // Never send the raw request, refusal reason or private Twitch IDs.
-        let mut event =
-            json!({"seq":seq,"id":data["id"],"status":data["status"],"user":data["user"]});
+        let mut event = json!({"id":data["id"],"status":data["status"],"user":data["user"]});
         if data["status"] == "accepted" {
             for key in ["title", "artist", "thumbnail"] {
                 event[key] = data[key].clone();
             }
         }
+        self.publish(event);
+    }
+
+    pub fn removed(&mut self, ids: &[u64]) {
+        if !ids.is_empty() {
+            self.publish(json!({"status":"removed","ids":ids}));
+        }
+    }
+
+    fn publish(&mut self, mut event: Value) {
+        event["seq"] = json!(self.cursor() + 1);
         self.orders.send_modify(|events| {
+            // Retract stale cards from reconnects too, without reusing a cursor.
+            if let Some(ids) = event["ids"].as_array() {
+                events.retain(|old| !ids.contains(&old["id"]));
+            }
             // Keep receipt and final decision for an entire queue during reconnect.
             if events.len() == 2 * crate::twitch::MAX_ORDERS {
                 events.pop_front();
@@ -1770,6 +1783,50 @@ mod tests {
         assert_eq!(state["queue"][0]["eid"], events[0]["id"]);
         assert_eq!(events[1]["status"], "rejected");
         assert!(events[1].get("title").is_none());
+        let removed = events[0]["id"].clone();
+        app.inner
+            .lock()
+            .command(&json!({"cmd":"remove","eid":removed}))
+            .unwrap();
+        let replay = json_response(&router, get_request("/api/orders?after=2&poll=true")).await;
+        assert_eq!(
+            replay["events"],
+            json!([{"seq":3,"status":"removed","ids":[removed]}])
+        );
+        assert!(app.inner.lock().snapshot()["added"].is_null());
+    }
+
+    #[tokio::test]
+    async fn clearing_orders_retracts_only_confirmed_cards_in_one_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        let (first, last) = {
+            let mut e = app.inner.lock();
+            for oid in ["a", "b", "c"] {
+                e.received(oid, "Listener", "raw");
+                let track = json!({"title":oid,"url":format!("https://www.youtube.com/watch?v={oid}bcdef12345"),"duration":120});
+                e.commit_order(oid.into(), "raw".into(), Ok((track, None)));
+            }
+            let state = e.snapshot();
+            let first = &state["queue"][0]["eid"];
+            let last = &state["queue"][1]["eid"];
+            let clear = json!({"cmd":"clear_orders","instance":state["instance"],"eids":[first,last,first]});
+            assert_eq!(e.command(&clear).unwrap()["removed"], 2);
+            assert_eq!(e.command(&clear).unwrap()["removed"], 0);
+            assert_eq!(e.snapshot()["added"]["id"], state["queue"][2]["eid"]);
+            (first.clone(), last.clone())
+        };
+        let replay = json_response(&router, get_request("/api/orders?after=3&poll=true")).await;
+        assert_eq!(
+            replay["events"],
+            json!([{"seq":4,"status":"removed","ids":[first,last]}])
+        );
+        // A widget reconnecting from before the burst must never flash old cards.
+        let all = json_response(&router, get_request("/api/orders?after=0&poll=true")).await;
+        assert_eq!(all["events"].as_array().unwrap().len(), 2);
+        assert_eq!(all["events"][0]["seq"], 3);
+        assert_eq!(all["events"][1], replay["events"][0]);
     }
 
     #[tokio::test]
@@ -2650,7 +2707,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mix_settings_are_opt_in_validated_and_private() {
+    async fn mix_settings_default_to_five_seconds_and_keep_microphone_opt_in() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = App::new(dir.path());
         let router = router(app.clone());
@@ -2659,7 +2716,7 @@ mod tests {
         let initial = json_response(&router, get()).await;
         assert_eq!(initial["ducking_status"], "off");
         assert!(initial["input_devices"].is_array());
-        assert_eq!(initial["crossfade_seconds"], 0);
+        assert_eq!(initial["crossfade_seconds"], 5);
         assert_eq!(initial["crossfade_curve"], "auto");
         assert_eq!(initial["crossfade_bass"], true);
         assert_eq!(initial["crossfade_beat"], true);
@@ -2707,10 +2764,15 @@ mod tests {
         assert!(widget.get("ducking_status").is_none());
         assert!(widget.get("ducking_device").is_none());
         assert_eq!(
-            json_response(&router, post(json!({"ducking":false}))).await["ok"],
+            json_response(
+                &router,
+                post(json!({"ducking":false,"crossfade_seconds":0}))
+            )
+            .await["ok"],
             true
         );
         assert_eq!(app.inner.lock().ducker().status(), "off");
+        assert_eq!(store::settings(dir.path())["crossfade_seconds"], 0);
     }
 
     #[tokio::test]

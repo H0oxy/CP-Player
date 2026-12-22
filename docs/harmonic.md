@@ -31,11 +31,17 @@ order at the end. Fewer than two suitable tracks means no copy is created.
   chorus or vocal boundaries. Loud openings can have zero intro.
 - Smart mode starts with the first measurable track. Pick each following
   track by tempo proximity (including half/double time), key compatibility
-  and how closely its intro matches the preceding outro. Beyond 512 songs
-  the search uses a tempo-sorted candidate window. The single-attribute
-  modes sort ascending with stable ties. No audio is time-stretched.
+  and how closely its intro matches the preceding outro. Search all remaining
+  tracks until the best possible score is found. Original order breaks ties.
+  The single-attribute modes sort ascending with stable ties. No audio
+  is time-stretched.
 
 ## Resources and verification
+
+The old 512-candidate window started at the lowest tempo. Adding a 514th
+song could push an exact 160 BPM match to the end of the playlist. Tests
+place the best match last at sizes 512, 513, 514 and 1000 and check both
+equal and double tempo while preserving the order of tied tracks.
 
 One analysis runs per player. FFmpeg sampling and offline loudness analysis
 share a background slot. Playback does not require that slot. Each track

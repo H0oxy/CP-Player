@@ -259,6 +259,7 @@ pub struct Engine {
     position: f64,
     playback: Playback,
     draining: bool,
+    pending_mix: Option<playback::PendingMix>,
     prepared: Option<Start>,
     selection: Option<Selection>,
     reconnecting: bool,
@@ -307,6 +308,7 @@ impl Engine {
             position: 0.,
             playback: Playback::new(),
             draining: false,
+            pending_mix: None,
             prepared: None,
             selection: None,
             reconnecting: false,
@@ -405,6 +407,7 @@ impl Engine {
             item.heard += self.playback.heard();
         }
         self.prepared = None;
+        self.pending_mix = None;
         self.selection = None;
         self.reconnecting = false;
         self.draining = false;
@@ -518,6 +521,7 @@ impl Engine {
 
     pub fn cancel_orders(&mut self) {
         let before = self.log.len();
+        let mut removed = Vec::new();
         // Twitch::stop sends the cancellations. Never enqueue those decisions twice.
         if matches!(
             self.current.as_ref().map(|e| &e.origin),
@@ -525,6 +529,7 @@ impl Engine {
         ) {
             self.close_airtime_segment();
             let item = self.current.take().unwrap();
+            removed.push(item.id);
             self.interrupt(0.);
             self.record(
                 "refund",
@@ -534,6 +539,7 @@ impl Engine {
         }
         for item in std::mem::take(&mut self.orders) {
             if matches!(item.origin, Origin::Order(_)) {
+                removed.push(item.id);
                 self.record(
                     "refund",
                     &item,
@@ -558,13 +564,29 @@ impl Engine {
             self.save_history();
         }
         self.added = Value::Null;
+        self.events.removed(&removed);
         self.wake();
     }
+
     fn answer(&mut self, e: &Entry, accepted: bool, reason: &str) {
         self.answer_batch(std::slice::from_ref(e), accepted, reason);
     }
 
     fn answer_batch(&mut self, entries: &[Entry], accepted: bool, reason: &str) {
+        if !accepted {
+            let ids: Vec<_> = entries
+                .iter()
+                .filter(|e| e.is_request())
+                .map(|e| e.id)
+                .collect();
+            if self.added["id"]
+                .as_u64()
+                .is_some_and(|id| ids.contains(&id))
+            {
+                self.added = Value::Null;
+            }
+            self.events.removed(&ids);
+        }
         // Persist the entire batch before sending the first Twitch decision.
         let before = self.log.len();
         for e in entries {

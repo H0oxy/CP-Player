@@ -3,8 +3,7 @@
 use super::*;
 
 mod analysis;
-pub(crate) use analysis::Plan;
-pub(crate) use analysis::bpm;
+pub(crate) use analysis::{Plan, bpm, tempo_distance};
 #[cfg(test)]
 mod tests;
 

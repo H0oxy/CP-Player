@@ -113,3 +113,21 @@ Rust tests cover legacy settings, disabled search and rejected links before
 network I/O. Node tests cover the two output selectors, confirmation, source
 edits, dialog navigation and scroll retention. An isolated Edge run checked
 the dock at widths from 300 to 1300 pixels with simulated OBS and Twitch data.
+
+## Removed requests and widget motion
+
+- Removing a queued request could still show its acceptance after an earlier
+  card finished. The widget had its own backlog and received no cancellation.
+  Send one sequenced removal per batch with only local entry IDs. Prune
+  obsolete cards from replay, update groups and keep newer requests.
+  Server and browser tests cover single removal, clearing a snapshot, replay,
+  active groups and pending groups.
+- Island, Mist and Glass switched from pending to declined without motion
+  because the order ID stayed the same. In mini mode, pausing also kept the
+  same layout. Animate the status change and show a pause badge only on
+  an actual pause. Orbit, Ticket and Cassette now animate visible request
+  details when their usual artwork is hidden.
+- Checked nine themes in cover, mini and clip layouts in Edge with synthetic
+  events. All 27 combinations showed an acceptance, an in-place decline,
+  pause, resume and a track change. With transitions off no arrival effect
+  ran. This fixture checks browser animations, with no live OBS capture.

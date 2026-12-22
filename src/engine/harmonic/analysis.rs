@@ -1,5 +1,8 @@
 //! Mono s16 at 8 kHz, sampled only at the two ends of the track.
-use crate::{audio::crossfade::bpm, i18n::text};
+use crate::{
+    audio::crossfade::{bpm, tempo_distance},
+    i18n::text,
+};
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
 
@@ -92,8 +95,7 @@ impl Profile {
         // Support half/double time. Relative major/minor and adjacent
         // fifths are closer than more distant keys on the Camelot wheel.
         let tempo = self.bpm.zip(next.bpm).map_or(2., |(a, b)| {
-            let ratio = a.max(b) as f32 / a.min(b) as f32;
-            16. * (ratio - 1.).min((ratio * 0.5 - 1.).abs())
+            16. * tempo_distance(f64::from(a), f64::from(b)) as f32
         });
         let harmony = self.key.zip(next.key).map_or(1.8, |((a, am), (b, bm))| {
             let distance = a.abs_diff(b);
@@ -125,19 +127,27 @@ pub(super) fn arrange(tracks: &[Value], profiles: &[Profile], mode: Mode) -> Opt
         Mode::Intro => order.sort_by_key(|&i| profiles[i].intro),
         Mode::Outro => order.sort_by_key(|&i| profiles[i].outro),
         Mode::Smart => {
-            // Anchor on the first recognized track. Bound the candidate
-            // search on very large collections and keep ties stable.
-            if order.len() > 512 {
-                order[1..].sort_by_key(|&i| profiles[i].bpm);
-            }
+            // Anchor on the first recognized track. Even the last song
+            // can be an exact match, so only stop at the best possible
+            // score (including fixed penalties for missing measurements).
             for at in 1..order.len() {
                 let from = profiles[order[at - 1]];
-                let best = (at..order.len().min(at + 512))
-                    .min_by(|&a, &b| {
-                        from.penalty(profiles[order[a]])
-                            .total_cmp(&from.penalty(profiles[order[b]]))
-                    })
-                    .unwrap();
+                let minimum = from.penalty(Profile {
+                    intro: from.outro,
+                    ..from
+                });
+                let mut best = at;
+                let mut score = f32::INFINITY;
+                for (i, &id) in order.iter().enumerate().skip(at) {
+                    let penalty = from.penalty(profiles[id]);
+                    if penalty < score {
+                        best = i;
+                        score = penalty;
+                        if score == minimum {
+                            break;
+                        }
+                    }
+                }
                 order[at..=best].rotate_right(1);
             }
         }

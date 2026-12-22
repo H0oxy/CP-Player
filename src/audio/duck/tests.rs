@@ -116,6 +116,6 @@ fn malformed_saved_device_never_opens_the_default_microphone() {
     assert_eq!(settings["ducking"], false);
     assert_eq!(settings["ducking_threshold"], -36);
     assert_eq!(settings["ducking_reduction"], 12);
-    assert_eq!(settings["crossfade_seconds"], 0);
+    assert_eq!(settings["crossfade_seconds"], 5);
     assert_eq!(settings["crossfade_curve"], "auto");
 }

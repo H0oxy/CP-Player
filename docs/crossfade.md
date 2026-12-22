@@ -2,8 +2,10 @@
 
 ## Playback
 
-Set `crossfade_seconds` to a maximum of 1–10 seconds. Zero leaves the
-feature off. It applies to natural changes between personal tracks,
+The default maximum overlap is 5 seconds. Set `crossfade_seconds` to
+1–10 seconds or zero to turn it off. Saved values, including zero,
+survive upgrades. The switch and the shortcut on a completed mix both
+enable a five-second maximum. It applies to natural changes between personal tracks,
 including Jam and playlists. A viewer request on either side keeps its
 original start, final frame, priority and refund rules. A manual selection,
 a repeated recording or a track resuming partway through uses the standard
@@ -29,12 +31,15 @@ clock includes the skipped intro.
 - `crossfade_beat` enables beat alignment. Autocorrelation of attacks
   estimates tempo between approximately 60 and 200 BPM. The fit requires
   four or more attacks. For similar tempos the player lines up a beat
-  near the middle of the mix and limits the predicted drift. For
+  near the middle of the mix and limits the predicted drift. A track
+  at double tempo can align every other beat with the slower track.
+  Both attacks must occur inside the overlap. For
   conflicting tempos it shortens the overlap. If tempo is ambiguous,
   only the gain and bass curves apply. Playback speed and pitch stay
   unchanged. A rhythmic match is an estimate, especially with live drums.
 - `crossfade_curve` selects `auto`, `fade`, `rise` or `linear`. Auto uses
-  sine and cosine gains and adjusts their midpoint from the two RMS levels.
+  sine and cosine gains and adjusts their midpoint from the two RMS levels
+  measured inside the chosen overlap.
   Fade lowers the old song earlier. Rise brings up the new one earlier.
 - `crossfade_bass` enables a complementary low-frequency transfer around
   150 Hz. Auto shifts the crossover according to the observed levels.
@@ -47,6 +52,35 @@ place without advancing the new song. Pause saves the outgoing PCM,
 filter state and gain progress. Seek and skip discard the overlap.
 The private transition report contains downsampled levels, titles,
 timing, curve and confident estimates. Luma writes no analysis file.
+
+## Review fixes
+
+- Loud material before a short transition shifted the bass crossover from
+  60% to 43% despite identical audio at the join. Processing the full
+  buffer also let a beat in the preceding verse shorten a beatless ending.
+  Keep the longer tempo estimate, verify hits at the join, and compute
+  gain from the selected blocks only. PCM tests change both surrounding
+  passages and vary the outgoing buffer by a partial block.
+- The playlist paired 75 and 150 BPM but playback shortened the transition
+  to two seconds. Both now use the same tempo comparison. Tests check actual
+  coincidences in both directions for 60/120, 75/150 and 100/200 BPM at
+  5, 6 and 10 seconds. The hit threshold scales with mean support per beat
+  to avoid losing the fast tempo on longer transitions.
+- Refreshing the queue during preparation could open a second decoder for
+  the same recording. The cache now skips starts owned by an opening or
+  prepared decoder until playback or cancellation. Tests exercise both
+  states and cancellation. A 6-second Windows loopback run showed no
+  duplicate decoder across 332 process samples.
+- Manual Next could open a sixth stream in a five-song burst. The mix
+  owned the standby and discarded it when the outgoing recording was
+  silent. Next now claims the same decoder, including any intro already
+  buffered. If no mix is possible, an unchanged queue head can start
+  normally at EOF. The burst test checked the audio fingerprint of each
+  song across 20 streamed and 20 cached switches.
+- Changing a preset redrew the last mix with new settings and stretched
+  each waveform separately. The dock uses the reported envelope, bass
+  setting and shared amplitude scale. The canvas test checks a 4:1
+  amplitude ratio and an unchanged graph after switching presets.
 
 ## Verification
 
@@ -61,8 +95,10 @@ normalization and the maximum overlap.
 
 | Requested | Measured overlap | Time between adjacent device callbacks |
 | --- | --- | --- |
-| 1 s | 0.990 s | 10.09 ms |
-| 10 s | 9.990 s | 10.25 ms |
+| 1 s | 0.990 s | 10.07 ms |
+| 5 s | 4.990 s | 10.09 ms |
+| 6 s | 5.990 s | 10.23 ms |
+| 10 s | 9.990 s | 10.07 ms |
 
 These are single loopback runs. Callback spacing measures scheduling,
 not acoustic latency. A live OBS recording and a remote music catalogue

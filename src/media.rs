@@ -11,7 +11,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 use tempfile::TempPath;
@@ -180,6 +180,7 @@ pub struct Prepared {
     seek: f64,
     expected: f64,
     _local: Option<Arc<CacheFile>>,
+    claim: Option<Arc<str>>,
 }
 
 async fn diagnostics(pipe: impl AsyncRead + Unpin) -> Result<String> {
@@ -337,6 +338,7 @@ impl Source {
                     seek,
                     expected: self.expected,
                     _local: self.local.clone(),
+                    claim: None,
                 });
             }
             timeout(Duration::from_secs(5), child.wait()).await??;
@@ -426,7 +428,7 @@ impl Backup<'_> {
 impl Prepared {
     // Keep reading the existing standby decoder. On a slow source the
     // outgoing track wins the race and this entire preparation is dropped.
-    pub(crate) async fn head(&mut self, seconds: f64) -> Option<Vec<u8>> {
+    pub(crate) async fn head(&mut self, seconds: f64) -> Option<&[u8]> {
         let target = audio::crossfade::head_bytes(seconds);
         self.bytes
             .reserve_exact(target.saturating_sub(self.bytes.len()));
@@ -443,10 +445,11 @@ impl Prepared {
                 return None;
             }
         }
-        Some(std::mem::replace(
-            &mut self.bytes,
-            Vec::with_capacity(16384),
-        ))
+        Some(&self.bytes)
+    }
+
+    pub(crate) fn take_head(&mut self) -> Vec<u8> {
+        std::mem::replace(&mut self.bytes, Vec::with_capacity(16384))
     }
 
     pub(crate) fn skip_intro(&mut self, seconds: f64) {
@@ -492,11 +495,17 @@ impl Prepared {
             seek: 0.,
             expected,
             _local: None,
+            claim: None,
         })
     }
 
     async fn read_block(&mut self, end: f64) -> Result<bool> {
         self.bytes.clear();
+        // A manual skip may have consumed the full analysis window on
+        // the first write. Resume with the usual small pipe buffer.
+        if self.bytes.capacity() > 65536 {
+            self.bytes = Vec::with_capacity(16384);
+        }
         let stdout = self.child.stdout.as_mut().unwrap();
         if timeout(Duration::from_secs(22), stdout.read_buf(&mut self.bytes))
             .await
@@ -527,6 +536,8 @@ impl Prepared {
         backup: &Backup<'_>,
         continuation: Option<(Output, usize)>,
     ) -> Result<Output> {
+        // Once playback starts, a later repeat may need its own decoder.
+        self.claim = None;
         let expected = self.expected;
         // A copy may have completed while a remote start was held for the
         // handoff. If the pipe is already stalled, select the file before
@@ -654,6 +665,7 @@ struct Data {
     gains: Value,
     next: Vec<Next>,
     decoders: HashMap<String, Standby>,
+    claimed: Vec<Weak<str>>,
     openings: Arc<Semaphore>,
 }
 
@@ -744,6 +756,11 @@ impl Data {
     }
 
     fn prime(&mut self) {
+        // A queue refresh can still predict the song being opened or mixed.
+        // A cancelled open or discarded candidate releases its own claim.
+        for key in self.claimed.iter().filter_map(Weak::upgrade) {
+            self.next.retain(|n| n.key != *key);
+        }
         let mut old = std::mem::take(&mut self.decoders);
         for (index, next) in self.next.iter().enumerate() {
             if self.decoders.contains_key(&next.key) {
@@ -824,6 +841,7 @@ impl Cache {
                 gains: levels,
                 next: Vec::new(),
                 decoders: HashMap::new(),
+                claimed: Vec::new(),
                 openings: Arc::new(Semaphore::new(2)),
             }),
             slots: Semaphore::new(music::MAX_PREFETCH),
@@ -899,8 +917,11 @@ impl Cache {
     }
 
     pub async fn prepare(&self, key: &str, source: &Source, seek: f64) -> Result<Prepared> {
+        let claim = Arc::<str>::from(key);
         let pending = {
             let mut d = self.data.lock();
+            d.claimed.retain(|k| k.strong_count() > 0);
+            d.claimed.push(Arc::downgrade(&claim));
             d.next.retain(|n| n.key != key);
             d.decoders
                 .remove(key)
@@ -911,11 +932,14 @@ impl Cache {
             if let Ok(Ok(mut ready)) = (&mut pending.task).await
                 && (!pending.check_stream() || ready.still_readable().await)
             {
+                ready.claim = Some(claim);
                 return Ok(ready);
             }
         }
         // A speculative failure is not a failed playback attempt.
-        source.prepare(seek).await
+        let mut ready = source.prepare(seek).await?;
+        ready.claim = Some(claim);
+        Ok(ready)
     }
     pub fn gain(&self, key: &str) -> Option<f64> {
         self.data.lock().gains[key].as_f64()
@@ -1262,6 +1286,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lookahead_does_not_reopen_the_crossfade_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path());
+        let source = Source {
+            track: track("https://example.test/mix".into(), 18),
+            local: None,
+            gain: 0.,
+            expected: 18.,
+        };
+        let next = |key: &str| Next {
+            key: key.into(),
+            position: 0.,
+            gain: Some(0.),
+            remote: Some((source.track.clone(), source.expected)),
+            draining: true,
+        };
+        cache.prime(vec![next("mix"), next("later")]);
+        let later = cache.data.lock().decoders["later"].task.id();
+        {
+            // Claim the standby without yielding to its FFmpeg worker.
+            let opening = cache.prepare("mix", &source, 0.);
+            tokio::pin!(opening);
+            tokio::select! {
+                biased;
+                _ = &mut opening => panic!("worker has not run yet"),
+                _ = std::future::ready(()) => {}
+            }
+            assert!(!cache.has_start("mix"));
+            cache.prime(vec![next("mix"), next("later")]);
+            assert!(
+                !cache.has_start("mix"),
+                "reopened the candidate during drain"
+            );
+            let mut data = cache.data.lock();
+            data.prime();
+            assert!(!data.decoders.contains_key("mix"));
+            assert_eq!(data.decoders["later"].task.id(), later);
+        }
+        // A cancelled transition must not block a future queue prediction.
+        cache.prime(vec![next("mix")]);
+        assert!(cache.has_start("mix"));
+    }
+
+    #[tokio::test]
     async fn reordering_the_lookahead_reuses_matching_starts_and_drops_other_work() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::new(dir.path());
@@ -1582,6 +1650,8 @@ mod tests {
         }
         cache.prime(vec![next(Some(0.))]);
         let mut prepared = cache.prepare("test", &local, 1.).await.unwrap();
+        // The decoder remains claimed while its intro is being analysed.
+        cache.prime(vec![next(Some(0.))]);
         assert!(cache.data.lock().decoders.is_empty());
         let mut pcm = prepared.bytes;
         prepared
@@ -1648,6 +1718,7 @@ mod tests {
             seek: 0.,
             expected: 1.,
             _local: None,
+            claim: None,
         };
         let playback = Playback::new();
         playback.volume(0., 0.);

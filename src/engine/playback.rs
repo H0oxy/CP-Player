@@ -2,6 +2,7 @@ use super::*;
 use music::timing;
 
 mod crossfade;
+pub(super) use crossfade::PendingMix;
 
 pub(super) struct Start {
     pcm: crate::media::Prepared,
@@ -181,8 +182,8 @@ pub(super) async fn prepare_head(
         if number > 0 {
             wait_retry(inner, generation, number, true).await;
         }
-        let (mut item, proxy) = {
-            let e = inner.lock();
+        let (mut item, proxy, pending_mix) = {
+            let mut e = inner.lock();
             if e.generation != generation || e.target() != Some(id) {
                 return None;
             }
@@ -191,18 +192,26 @@ pub(super) async fn prepare_head(
             } else {
                 e.immediate().unwrap()
             };
-            (head.clone(), e.proxy.clone())
+            let item = head.clone();
+            let pending = e.claim_mix(&item);
+            (item, e.proxy.clone(), pending)
         };
         if number > 0 && !verified_file(&item, &proxy) {
             item.ready = Ready::default();
         }
-        let result = prepare(
-            inner,
-            &item,
-            item.resume_at,
-            number == RETRIES && !transient,
-        )
-        .await;
+        let result = if let Some(pending) = pending_mix
+            && let Ok(start) = pending.await
+        {
+            Ok(start)
+        } else {
+            prepare(
+                inner,
+                &item,
+                item.resume_at,
+                number == RETRIES && !transient,
+            )
+            .await
+        };
         let mut e = inner.lock();
         if proxy != string(&e.s, "music_proxy") {
             return None;

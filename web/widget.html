@@ -121,7 +121,12 @@
   @keyframes mist-sweep{0%{translate:-68%;opacity:0}44%{opacity:1}100%{translate:68%;opacity:0}}
   /* --- компактный вид --- */
   .compact{display:flex;align-items:center;gap:10px;padding:0 14px 0 10px}
+  .mini-art{position:relative;flex:none}
   .c-cover{width:32px;height:32px;border-radius:9px}
+  .pause-mark{position:absolute;inset:0;width:100%;height:100%;border-radius:9px;background:#090914a8;
+    fill:white;opacity:0;transform:scale(.76)}
+  .cover-motion .pause-mark{transition:opacity .2s var(--ease),transform .3s var(--spring)}
+  .paused .pause-mark{opacity:1;transform:none}
   .compact .mq{margin-inline:auto;font-size:14.5px;font-weight:600;letter-spacing:.1px}
 
   /* --- «добавлен трек»: новый заказ --- */
@@ -223,15 +228,21 @@
   .cover-motion.arrival .n-art{animation:lift-art .46s var(--spring)}
   .cover-motion.arrival .n-info{animation:lift-line .36s ease-out}
   .cover-motion.arrival #n-label{animation:catch-beat .46s ease-out}
+  #island .n-card[data-status="rejected"] .n-label{color:#ffa0a0}
+  .cover-motion #n-card[data-status="rejected"] .n-label{transition:color .26s var(--ease)}
+  .cover-motion #n-card[data-status="rejected"] .n-art{animation:decline .36s ease-in-out}
+  @keyframes decline{0%,100%{translate:0}22%{translate:-4px}48%{translate:3px}74%{translate:-1px}}
   @keyframes roll-light{0%{translate:-18%;opacity:0}32%{opacity:.82}100%{translate:65%;opacity:0}}
   @keyframes lift-art{0%{transform:scale(.88) translateX(-6%) rotate(-5deg)}
     62%{transform:scale(1.025) rotate(1deg)}100%{transform:none}}
   @keyframes lift-line{from{translate:0 9px;opacity:.24;filter:blur(2px)}to{translate:0;opacity:1;filter:none}}
   @keyframes open-track{from{transform:scaleX(.82);opacity:.5}to{transform:none;opacity:1}}
   @keyframes catch-beat{0%{scale:1 .72}48%{scale:1 1.12}100%{scale:1}}
+  #island:not(.cover-motion),#island:not(.cover-motion) :is(.layer,.glow),
+  #island:not(.cover-motion) .surface::before{transition:none!important}
   @media (prefers-reduced-motion:reduce){
     *{animation:none!important}
-    .layer,#island{transition:none!important}
+    .layer,#island,.glow,.pause-mark,.n-label{transition:none!important}
     .light{display:none}
     .surface::before,.cover-motion .art::before,.cover-motion .art::after,.cover-motion .glow::after{transition:none}
   }
@@ -247,7 +258,10 @@
     <div class="light" id="melody-light"></div>
     <div class="wash"></div>
     <div class="layer compact">
-      <div class="art c-cover"></div><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
+      <div class="mini-art">
+        <div class="art c-cover"></div><div class="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></div>
+        <svg class="pause-mark" aria-hidden="true" viewBox="0 0 32 32"><rect x="10" y="9" width="4" height="14" rx="1.5"/><rect x="18" y="9" width="4" height="14" rx="1.5"/></svg>
+      </div>
       <div class="mq"><span class="t"></span></div>
       <div class="bars"><i></i><i></i><i></i><i></i><i></i><i></i></div>
     </div>
@@ -666,6 +680,7 @@ function scheduleNotice(ms) {
 }
 
 function noticeContent(a) {
+  $("n-card").dataset.status = a.group ? "group" : a.status;
   if (a.group) showGroup(a.group);
   else {
     const accepted = a.status === "accepted", checking = a.status === "received";
@@ -706,10 +721,39 @@ function preloadNotice(a) {
   img.decoding = "async";
   img.src = a.thumbnail;
 }
+function dismissNotices(ids) {
+  const removed = new Set(ids);
+  function remaining(card) {
+    if (!card.group) return removed.has(card.id) ? null : card;
+    for (const id of removed) card.group.delete(id);
+    if (card.group.size > 1) return card;
+    return card.group.values().next().value || null;
+  }
+  for (let i=notices.length-1;i>=0;i--) {
+    const card = remaining(notices[i]);
+    if (card) notices[i] = card;
+    else notices.splice(i,1);
+  }
+  if (!shownNotice) return;
+  const size = shownNotice.group?.size;
+  const active = remaining(shownNotice);
+  if (active === shownNotice) {
+    if (size !== active.group?.size) {
+      showGroup(active.group);
+      renderTheme();
+    }
+    return;
+  }
+  const next = active || notices.shift();
+  if (next) return notice(next);
+  clearNotices();
+  render();
+}
 function receive(a) {
   if (a.seq <= cursor) return;
   cursor = a.seq;
   if (mode === "off") return;
+  if (a.status === "removed") return dismissNotices(a.ids);
   if (!shownNotice || shownNotice.id === a.id) return notice(a);
   if (shownNotice.group?.has(a.id)) {
     shownNotice.group.set(a.id, a);
@@ -953,6 +997,7 @@ function applyState(s, pushed) {
   }
   if (!pushed && s.orders_seq > cursor) recoverOrders();
   const n = s.now;
+  I.classList.toggle("paused", !!s.paused && !!n && !n.playing);
   if (!n || mode === "off") {
     if (pendingArt) { cancelArtwork(); requestedArt = ""; }
     resetBars();

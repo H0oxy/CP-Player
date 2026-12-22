@@ -182,7 +182,7 @@ pub fn read_settings(dir: &Path) -> Result<(Value, bool)> {
         "music_max_minutes": 10, "music_proxy": "",
         "music_sites": MUSIC_SITES, "donation_rules": crate::donations::Rules::default(),
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
-        "crossfade_seconds": 0, "crossfade_curve": "auto", "crossfade_bass": true, "crossfade_beat": true,
+        "crossfade_seconds": 5, "crossfade_curve": "auto", "crossfade_bass": true, "crossfade_beat": true,
         "ducking": false, "ducking_device": "",
         "ducking_threshold": -36, "ducking_reduction": 12, "ducking_monitor": false,
         "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": true,
