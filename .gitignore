@@ -1,6 +1,8 @@
 player.json
 player_token.json
 playlists.json
+/Playlists/
+/mix-profiles-v1.json
 history.json
 history.pending.json
 loudness.json

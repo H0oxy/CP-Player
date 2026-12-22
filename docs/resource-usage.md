@@ -48,7 +48,37 @@ shares those arrays until serialization outside the engine lock. State
 and history responses take ownership of their completed JSON arrays.
 
 Playlists, history, rescue history and loudness data use compact JSON with
-the same schema and atomic replacement. Settings keep their indentation.
+atomic replacement per file. Settings keep their indentation.
+
+### Playlist files and migration
+
+The original file was read once at startup but a position change rewrote
+every track. Format 2 keeps the active and liked IDs, playlist order,
+file names and positions in `playlists.json`. The `Playlists` directory
+contains a JSON file for each playlist with its ID, original display name,
+optional source and tracks. Copy the index and directory together. Older
+builds cannot read this format.
+
+Loading an inline library prepares the new files, flushes their contents
+and publishes the index last. Invalid Windows filename characters are
+replaced and conflicting names get a numeric suffix. Existing unrelated
+files are never adopted or replaced. Deletion or renaming retires the old
+name only after publishing the new index. A missing, mismatched or
+unreadable indexed playlist blocks saving. Repair the file and restart.
+An interrupted migration before index replacement leaves the original
+library authoritative and may leave unreferenced files.
+
+Only changed playlists need a new track array on disk. Position-only
+updates prepare zero playlist writes. The in-memory library still loads
+all tracks at startup. An isolated migration of eight playlists and 2,336
+tracks preserved the full track values and order, names, sources, IDs,
+positions, active and liked playlists. Position snapshots dropped from
+775,214 to 784 serialized bytes. This excludes filesystem overhead.
+Set `LUMA_TEST_LEGACY_LIBRARY` to an inline library path and run the
+ignored `migrate_private_library_in_an_isolated_directory` test to repeat
+on a temporary copy.
+
+### Earlier compact JSON measurements
 
 A local debug comparison used 10,000 synthetic YouTube tracks, 128 queue
 entries and 200 history matches at the beginning of the playlist. Times
