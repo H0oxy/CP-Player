@@ -43,20 +43,51 @@ song could push an exact 160 BPM match to the end of the playlist. Tests
 place the best match last at sizes 512, 513, 514 and 1000 and check both
 equal and double tempo while preserving the order of tied tracks.
 
-One analysis runs per player. FFmpeg sampling and offline loudness analysis
-share a background slot. Playback does not require that slot. Each track
-has a 40 second budget. Input windows stay in memory only for measurement.
-Repeat sorting of an unchanged source reuses the most recent measurements.
-The player retains no analysis recording and writes no temporary analysis
-database.
+One playlist job runs per player. A serial scan used to wait for each
+lookup, both FFmpeg reads and CPU measurement before starting the next
+song. Up to four tracks can now be in flight, with at most two concurrent
+FFmpeg sampling operations. The loudness writer takes both permits so gain
+snapshots stay serialized. Playback does not take these permits. Each
+track has a 40 second budget.
+
+The job updates profiles by original index as each scan completes. A
+restart of the same unchanged playlist reuses successful measurements
+even after cancellation. Invalid profiles are retried. The last job's
+profiles stay in memory until a different playlist runs or the player
+closes. Luma retains no analysis recording and writes no analysis database.
+
+## Progress and cancellation
+
+The dock used to round 1 of 424 to zero percent and replace the cancel
+button every second. It now updates the counts and native progress value
+in place, with a decimal percentage and a local finish time. A different
+playlist links back to the active job. Late polls cannot undo cancellation.
+
+The server returns `eta_seconds` based on elapsed monotonic time and the
+number of newly scanned tracks. The first batch accounts for overlapping
+work. The dock counts down between completions and shows an estimating
+message until a sample arrives or if the estimate expires. The final
+ordering and save phases have separate labels.
 
 Cancellation and shutdown abort the task and release its decoder. Once
 the complete playlist has entered the library, the regular asynchronous
 library writer publishes it. A write failure keeps the mix available for
 the normal retry action and appears in analysis status.
 
+## Verification
+
 Tests cover recognition on synthetic chords and beats, stable ordering,
 unknown rows, stale edits, cancellation, shutdown and write failure.
 The ignored FFmpeg tests use loopback WAV files and a cached recording
 with separate intro and outro windows. Run them with
 `cargo test --locked engine::harmonic -- --include-ignored`.
+
+The delayed loopback fixture measured 4.35 seconds before and 2.08–2.13
+seconds after the change on 12 short WAV files. With
+`CP_PLAYER_MIX_SAMPLES=424`, the first four completions predicted another
+90 seconds. The full run took 67.87 seconds. Reordering the same snapshot
+took about 15 ms without additional HTTP requests. These measurements
+include a local simulated delay, not real provider or network latency.
+The cancellation test blocks one file until another is analyzed, then
+restarts without publishing an incomplete playlist. The browser check
+covered narrow and wide layouts, both languages and a simulated 424-song job.

@@ -6,8 +6,13 @@ mod tests;
 
 use super::*;
 use analysis::{Mode, Profile, arrange, measure};
+use futures_util::{StreamExt, stream};
 use std::sync::Weak;
 use tokio::{task::AbortHandle, time::timeout};
+
+// Pipeline catalogue lookups, decoding and measurement. The media cache
+// separately limits FFmpeg, and urgent playback retains a lookup slot.
+const IN_FLIGHT: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Job {
@@ -17,6 +22,7 @@ pub(super) struct Job {
     total: usize,
     processed: usize,
     analyzed: usize,
+    estimated_end: Option<Instant>,
     result_pid: String,
     error: Option<&'static str>,
     task: Option<AbortHandle>,
@@ -27,6 +33,25 @@ pub(super) struct Job {
 }
 
 impl Job {
+    fn estimate(&mut self, start: Instant, now: Instant, completed: usize) {
+        let left = self.total - self.processed;
+        // The first completions overlap. Avoid charging the entire startup
+        // delay to each song while the first batch is still in flight.
+        let samples = completed.max(IN_FLIGHT.min(left + completed));
+        if left > 0 && samples > 0 {
+            let seconds = (now - start).as_secs_f64() * left as f64 / samples as f64;
+            self.estimated_end = now.checked_add(Duration::from_secs_f64(seconds));
+        }
+    }
+
+    fn remaining(&self, now: Instant) -> Option<u64> {
+        if self.state != "running" || self.processed >= self.total {
+            return None;
+        }
+        let left = self.estimated_end?.checked_duration_since(now)?;
+        Some(left.as_secs_f64().ceil() as u64)
+    }
+
     fn fail(&mut self, message: &'static str) {
         self.state = "error";
         self.error = Some(message);
@@ -61,6 +86,7 @@ impl Engine {
         };
         let mut status = json!({
             "job": j.id, "pid":j.pid, "state":state,
+            "eta_seconds":j.remaining(Instant::now()),
             "total":j.total,"processed":j.processed,"analyzed":j.analyzed,"result_pid":j.result_pid
         });
         if let Some(reason) = error {
@@ -110,19 +136,28 @@ impl Engine {
             pid: pid.into(),
             total: source.len(),
             source: Arc::downgrade(&source),
+            measurements: if same {
+                self.harmonic.measurements.clone()
+            } else {
+                Arc::new(vec![Profile::default(); source.len()])
+            },
+            estimated_end: None,
             processed: 0,
             analyzed: 0,
             result_pid: String::new(),
             error: None,
             task: None,
-            measurements: if same {
-                self.harmonic.measurements.clone()
-            } else {
-                Arc::default()
-            },
         };
-        let previous = job.measurements.clone();
-        let task = tokio::spawn(analyze(Arc::downgrade(&inner), id, mode, source, previous));
+        let mut pending = Vec::new();
+        for (index, profile) in job.measurements.iter().enumerate() {
+            if profile.valid() {
+                job.processed += 1;
+                job.analyzed += usize::from(profile.useful(mode));
+            } else {
+                pending.push(index);
+            }
+        }
+        let task = tokio::spawn(analyze(Arc::downgrade(&inner), id, mode, source, pending));
         job.task = Some(task.abort_handle());
         self.harmonic = job;
         self.harmonic_status()
@@ -153,46 +188,60 @@ async fn analyze(
     id: u64,
     mode: Mode,
     tracks: Arc<Vec<Value>>,
-    previous: Arc<Vec<Profile>>,
+    pending: Vec<usize>,
 ) {
-    let mut measurements = Vec::with_capacity(tracks.len());
-    for (index, track) in tracks.iter().enumerate() {
-        let (cache, settings) = {
-            let Some(inner) = owner.upgrade() else { return };
-            let mut e = inner.lock();
-            if !e.harmonic_current(id, &tracks) {
-                return;
+    let started = Instant::now();
+    let cached = tracks.len() - pending.len();
+    let scans = stream::iter(pending)
+        .map(|index| {
+            let inputs = owner.upgrade().and_then(|inner| {
+                let mut e = inner.lock();
+                if !e.harmonic_current(id, &tracks) {
+                    return None;
+                }
+                let settings =
+                    json!({"music_sites":e.s["music_sites"],"music_proxy":e.s["music_proxy"]});
+                Some((e.cache.clone(), settings))
+            });
+            let track = &tracks[index];
+            async move {
+                let (cache, settings) = inputs?;
+                let profile = timeout(Duration::from_secs(40), scan(&cache, track, &settings))
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                Some((index, profile))
             }
-            (
-                e.cache.clone(),
-                json!({"music_sites":e.s["music_sites"],"music_proxy":e.s["music_proxy"]}),
-            )
+        })
+        .buffer_unordered(IN_FLIGHT);
+    tokio::pin!(scans);
+    while let Some(result) = scans.next().await {
+        let Some((index, profile)) = result else {
+            return;
         };
-        let profile = match previous.get(index).filter(|p| p.valid()) {
-            Some(profile) => *profile,
-            None => timeout(Duration::from_secs(40), scan(&cache, track, &settings))
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-        };
-        measurements.push(profile);
-        {
-            let Some(inner) = owner.upgrade() else {
-                return;
-            };
-            let mut e = inner.lock();
-            if !e.harmonic_current(id, &tracks) {
-                return;
-            }
-            e.harmonic.processed += 1;
-            e.harmonic.analyzed += usize::from(profile.useful(mode));
+        let Some(inner) = owner.upgrade() else { return };
+        let mut e = inner.lock();
+        if !e.harmonic_current(id, &tracks) {
+            return;
         }
-        tokio::task::yield_now().await;
+        let job = &mut e.harmonic;
+        // Save by source index, never by completion order. Cancelled jobs
+        // retain successful measurements for a restart of the same snapshot.
+        Arc::make_mut(&mut job.measurements)[index] = profile;
+        job.processed += 1;
+        job.analyzed += usize::from(profile.useful(mode));
+        job.estimate(started, Instant::now(), job.processed - cached);
     }
-    let profiles = Arc::new(measurements);
+    let data = {
+        let Some(inner) = owner.upgrade() else { return };
+        let mut e = inner.lock();
+        if !e.harmonic_current(id, &tracks) {
+            return;
+        }
+        e.harmonic.measurements.clone()
+    };
     let list = tracks.clone();
-    let data = profiles.clone();
     let ordered = tokio::task::spawn_blocking(move || arrange(&list, &data, mode)).await;
     let Some(inner) = owner.upgrade() else {
         return;
@@ -202,7 +251,6 @@ async fn analyze(
         if !e.harmonic_current(id, &tracks) {
             return;
         }
-        e.harmonic.measurements = profiles;
         let Ok(Some(tracks)) = ordered else {
             e.harmonic.fail(crate::i18n::text(
                 "Для сортировки нужно распознать параметры хотя бы двух треков.",
@@ -252,9 +300,11 @@ async fn scan(cache: &Cache, meta: &Value, settings: &Value) -> Option<Profile> 
         }
     } else {
         music::allow(page, settings).ok()?;
-        let direct = {
+        let direct = if music::direct::format(page).is_some() {
             let _slot = cache.analysis_slot().await;
             music::direct::playlist(page, settings).await
+        } else {
+            None
         };
         let mut track = match direct {
             Some(track) => track,

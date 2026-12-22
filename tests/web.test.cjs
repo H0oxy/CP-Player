@@ -1090,6 +1090,60 @@ test("a completed mix offers a one-click crossfade without changing any other se
   assert.deepEqual(posts,[{instance:22,crossfade_seconds:5}]);
 });
 
+test("Smart mix shows precise progress, local finish time and a stable cancel button",async()=>{
+  const res={state:"running",pid:"x",job:4,total:424,processed:1,eta_seconds:720};
+  const data={"/api/state":{instance:22,rev:3,queue:[],notices:[]},
+    "/api/library":{rev:3,active:"x",blacklist:[],lists:[{id:"x",name:"Work",tracks:[{url:"a"},{url:"b"}]}]},
+    "/api/harmonic":res,"/api/cmd":{ok:true,state:"cancelled",pid:"x",job:4}};
+  const {get,run,timers,posts}=await page("panel",data);
+  run("Date.now=()=>new Date(2026,1,1,23,55,0).getTime()");
+  await run("openPlaylist('x')");
+  await new Promise(resolve=>setImmediate(resolve));
+  const host=get("mix-order"), controls=host.firstChild, cancel=controls.lastChild;
+  const summary=controls.firstChild.firstChild, bar=controls.firstChild.lastChild;
+  assert.equal(summary.lastChild.textContent,"0,2%");
+  assert.equal(Number(bar.max),424);
+  assert.equal(Number(bar.value),1);
+  assert.match(host.lastChild.lastChild.textContent,/00:07/);
+  assert.match(host.lastChild.lastChild.textContent,/12 мин/);
+  res.processed=423;res.eta_seconds=4;
+  timers.get(1000)();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(controls.lastChild,cancel);
+  assert.equal(summary.lastChild.textContent,"99,8%");
+  assert.equal(Number(bar.value),423);
+  assert.match(host.lastChild.lastChild.textContent,/4 с/);
+  await cancel.onclick();
+  assert.equal(posts.at(-1).cmd,"harmonic_cancel");
+  assert.match(host.lastChild.textContent,/отменён/);
+  assert.ok(!timers.has(1000));
+});
+
+test("a stale mix poll cannot restore a canceled job or cancel another playlist",async()=>{
+  const res={state:"running",pid:"x",job:4,total:424,processed:0,eta_seconds:null};
+  const list=id=>({id,name:id,tracks:[{url:"a"},{url:"b"}]});
+  const data={"/api/state":{instance:22,rev:3,queue:[],notices:[]},
+    "/api/library":{rev:3,active:"x",blacklist:[],lists:[list("x"),list("y")]},
+    "/api/harmonic":res,"/api/cmd":{ok:true,state:"cancelled",pid:"x",job:4}};
+  const {get,run,timers,posts}=await page("panel",data);
+  const wait=()=>new Promise(resolve=>setImmediate(resolve));
+  await run("openPlaylist('y')");await wait();
+  const host=get("mix-order");
+  assert.equal(host.firstChild.lastChild.textContent,"Открыть");
+  await host.firstChild.lastChild.onclick();await wait();
+  assert.equal(run("viewPl"),"x");
+  assert.match(host.lastChild.lastChild.textContent,/Оцениваем/);
+  const cancel=host.firstChild.lastChild;
+  let release;
+  data["/api/harmonic"]=new Promise(resolve=>{release=resolve;});
+  timers.get(1000)();await wait();
+  const pending=cancel.onclick();cancel.onclick();await pending;
+  release(res);await wait();
+  assert.deepEqual(posts.map(p=>p.cmd),["harmonic_cancel"]);
+  assert.match(host.lastChild.textContent,/отменён/);
+  assert.ok(!timers.has(1000));
+});
+
 test("smart ordering is opt-in and targets the exact source playlist",async()=>{
   const data={"/api/state":{instance:22,rev:3,queue:[],notices:[]},
     "/api/library":{rev:3,active:"x",blacklist:[],lists:[{id:"x",name:"Work",tracks:[{url:"a"},{url:"b"}]}]},

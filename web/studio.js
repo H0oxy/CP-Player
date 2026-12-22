@@ -323,10 +323,20 @@ const Studio = (() => {
       button(L("Стоп","Stop"),()=>cmd("mix_stop",{epoch:s.mix.epoch,instance:s.instance}),"tint"));
   }
   let jobSeq=0,jobTimer,jobPid="";
+  function mixTime(seconds){
+    if(!(seconds>0))return L("Оцениваем время…","Estimating time…");
+    const end=new Date(Date.now()+seconds*1000);
+    const clock=end.toLocaleTimeString(PanelI18n.lang,{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+    const minutes=Math.ceil(seconds/60);
+    const left=seconds<60 ? seconds+L(" с"," s") :
+      (minutes>=60?Math.floor(minutes/60)+L(" ч"," h"):"")+
+      (minutes%60?(minutes>=60?" ":"")+minutes%60+L(" мин"," min"):"");
+    return L("Примерно до "+clock+" · ещё "+left,"Around "+clock+" · "+left+" left");
+  }
   function playlist(p){
     const root=$("mix-order");
     root.classList.toggle("hidden",p.tracks.length<2);
-    if(p.tracks.length<2){jobPid="";return;}
+    if(p.tracks.length<2){jobPid="";jobSeq++;clearTimeout(jobTimer);return;}
     const pid=p.id,instance=S?.instance;
     const stamp=JSON.stringify([instance,pid,PanelI18n.lang,p.tracks.length]);
     if(stamp===jobPid)return;
@@ -339,25 +349,57 @@ const Studio = (() => {
     const status=hint(""),controls=h("div",{class:"field"});
     root.replaceChildren(controls,status);
     const ready=()=>seq===jobSeq&&S?.instance===instance&&viewPl===pid;
-    let lastJob=null;
+    let lastJob=null,request=0;
+    const count=h("span"),percent=h("b"),estimate=h("span");
+    const progress=h("progress",{"aria-label":L("Анализ плейлиста","Playlist analysis")});
+    const meter=h("div",{class:"mix-meter"},h("div",{class:"mix-count"},count,percent),progress);
+    const cancel=h("button",{type:"button",class:"gbtn mix-cancel",onclick:()=>{
+      if(cancel.disabled||!ready())return;
+      cancel.disabled=true;
+      return run("harmonic_cancel",lastJob);
+    }},icon("x"),tr("Отмена"));
+    function poll(){
+      jobTimer=setTimeout(()=>{if(ready()&&tab==="lists"&&detail)run("harmonic_status");else jobPid="";},1000);
+    }
     async function run(action,job){
-      const res=action==="harmonic_status"?await read("/api/harmonic").catch(()=>({})):await api(action,{instance,pid,mode:mode.value,job});
-      if(!ready())return;
       clearTimeout(jobTimer);
-      if(res.state==="running") {
-        lastJob=res.job;
-        const percent=Math.round(100*res.processed/Math.max(1,res.total));
-        controls.replaceChildren(h("progress",{max:100,value:percent,"aria-label":L("Анализ","Analysis")}),
-          button(tr("Отмена"),()=>run("harmonic_cancel",res.job)));
-        status.textContent=L("Анализ","Analyzing")+" · "+res.processed+" / "+res.total+" · "+percent+"%";
-        jobTimer=setTimeout(()=>{if(ready()&&tab==="lists"&&detail)run("harmonic_status");else jobPid="";},1000);
+      const current=++request;
+      const res=action==="harmonic_status"?await read("/api/harmonic").catch(()=>null):await api(action,{instance,pid,mode:mode.value,job});
+      if(!ready()||current!==request)return;
+      if(!res || (action==="harmonic_cancel"&&!res.state)){
+        cancel.disabled=false;
+        if(res?.error)toast(res.error);
+        poll();
         return;
       }
+      if(res.state==="running") {
+        const other=res.pid && res.pid!==pid;
+        if(lastJob!==res.job){
+          lastJob=res.job;
+          const action=other?button(L("Открыть","Open"),()=>openPlaylist(res.pid),"gbtn mix-open"):cancel;
+          controls.replaceChildren(meter,action);
+          status.replaceChildren(icon("clock"),estimate);
+          status.classList.add("mix-eta");
+        }
+        const total=Math.max(1,res.total),done=res.processed;
+        const ratio=100*done/total;
+        count.textContent=other?L("Другой плейлист","Other playlist"):L("Анализ","Analysis")+" · "+done+" / "+total;
+        percent.textContent=done>0 && ratio<.1 ? L("<0,1%","<0.1%") :
+          Math.min(done<total?99.9:100,ratio).toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+"%";
+        progress.max=total;
+        if(done)progress.value=done;else progress.removeAttribute("value");
+        cancel.disabled=!!res.result_pid;
+        estimate.textContent=res.result_pid?L("Сохраняем плейлист…","Saving playlist…"):
+          done>=total?L("Собираем микс…","Arranging tracks…"):mixTime(res.eta_seconds);
+        poll();
+        return;
+      }
+      status.classList.remove("mix-eta");
       const make=button(L("Создать","Create"),()=>{
         make.disabled=true;return run("harmonic_start");
       },"pbtn");
       controls.replaceChildren(mode,make);
-      status.textContent=L("Отдельная копия с подбором по темпу, тональности и стыкам. Анализ может занять несколько минут.","A separate copy matched by tempo, key and transitions. Analysis can take several minutes.");
+      status.textContent=L("Отдельная копия с подбором по темпу, тональности и стыкам.","A separate copy matched by tempo, key and transitions.");
       if(res.state==="done"&&res.pid===pid&&res.result_pid){
         const id=res.result_pid;
         status.replaceChildren(L("Распознано ","Analyzed ")+res.analyzed+" / "+res.total+" · ",
@@ -377,6 +419,7 @@ const Studio = (() => {
         if(lastJob===res.job)toast(L("Микс готов","Mix ready"));
       } else if(res.error)status.textContent=res.error;
       else if(res.state==="cancelled"&&res.pid===pid)status.textContent=L("Анализ отменён","Analysis canceled");
+      lastJob=null;
     }
     run("harmonic_status");
   }

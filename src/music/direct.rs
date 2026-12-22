@@ -42,7 +42,7 @@ pub fn restrict(cmd: &mut Command, track: &Track) {
     }
 }
 
-fn format(page: &str) -> Option<&'static str> {
+pub(crate) fn format(page: &str) -> Option<&'static str> {
     if !http(page) || fallback::youtube(page) {
         return None;
     }

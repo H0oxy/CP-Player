@@ -816,6 +816,8 @@ impl Data {
     }
 }
 
+const ANALYSIS_SLOTS: u32 = 2;
+
 pub struct Cache {
     data: Mutex<Data>,
     slots: Semaphore,
@@ -848,7 +850,7 @@ impl Cache {
             priority_slot: Semaphore::new(1),
             priority: watch::channel(String::new()).0,
             downloaded: tokio::sync::Notify::new(),
-            analysis: Arc::new(Semaphore::new(1)),
+            analysis: Arc::new(Semaphore::new(ANALYSIS_SLOTS as usize)),
             bytes: Arc::new(Semaphore::new(CACHE_BYTES)),
             gains,
         })
@@ -1071,7 +1073,14 @@ impl Cache {
                 return;
             }
             let Some(path) = path else { return };
-            let permit = cache.analysis.clone().acquire_owned().await.unwrap();
+            // Gain snapshots must still be written in order. Take both
+            // slots for a single loudness pass and its asynchronous write.
+            let permit = cache
+                .analysis
+                .clone()
+                .acquire_many_owned(ANALYSIS_SLOTS)
+                .await
+                .unwrap();
             let Some(gain) = measure_gain(&path.path).await else {
                 return;
             };

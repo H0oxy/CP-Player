@@ -98,7 +98,8 @@ fn smart_order_keeps_exact_and_double_time_neighbors_beyond_512_candidates() {
 }
 
 async fn finished(inner: &Shared) -> Value {
-    timeout(Duration::from_secs(12), async {
+    let budget = 12 + inner.lock().harmonic.total as u64 / 2;
+    timeout(Duration::from_secs(budget), async {
         loop {
             let status = inner.lock().harmonic_status();
             if status["state"] != "running" {
@@ -198,6 +199,7 @@ async fn shutdown_cancels_analysis_waiting_for_the_shared_ffmpeg_slot() {
     let inner = &app.inner;
     let cache = inner.lock().cache.clone();
     let slot = cache.analysis_slot().await;
+    let other = cache.analysis_slot().await;
     {
         let mut e = inner.lock();
         let pid = e.lib.active.clone();
@@ -215,9 +217,30 @@ async fn shutdown_cancels_analysis_waiting_for_the_shared_ffmpeg_slot() {
     assert_eq!(inner.lock().harmonic_status()["processed"], 0);
     inner.lock().stop_harmonic();
     drop(slot);
+    drop(other);
     tokio::task::yield_now().await;
     assert_eq!(inner.lock().harmonic_status()["state"], "cancelled");
     assert_eq!(inner.lock().lib.lists.len(), 1);
+}
+
+#[test]
+fn estimates_use_only_new_work_and_count_down_between_completions() {
+    let start = Instant::now();
+    let mut job = Job::default();
+    job.state = "running";
+    job.total = 424;
+    job.processed = 24;
+    assert_eq!(job.remaining(start), None);
+    let after = start + Duration::from_secs(8);
+    job.processed += 8;
+    job.estimate(start, after, 8);
+    assert_eq!(job.remaining(after), Some(392));
+    assert_eq!(job.remaining(after + Duration::from_secs(5)), Some(387));
+    job.state = "cancelled";
+    assert_eq!(job.remaining(after), None);
+    job.state = "running";
+    job.processed = job.total;
+    assert_eq!(job.remaining(after), None);
 }
 
 fn wav(pcm: &[u8]) -> Vec<u8> {
@@ -238,13 +261,115 @@ fn wav(pcm: &[u8]) -> Vec<u8> {
 }
 
 #[tokio::test]
+#[ignore = "Measures concurrent playlist analysis using FFmpeg and delayed loopback WAV responses."]
+async fn bounded_analysis_keeps_track_order_and_reuses_finished_work() {
+    use axum::{Router, routing::get};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    let data = wav(&synthetic([261.63, 329.63, 392.], 120, 0, 0));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let server = Router::new().route(
+        "/{name}",
+        get({
+            let (peak, hits) = (peak.clone(), hits.clone());
+            move |axum::extract::Path(name): axum::extract::Path<String>| {
+                let (active, peak, hits) = (active.clone(), peak.clone(), hits.clone());
+                let bytes = data.clone();
+                async move {
+                    hits.fetch_add(1, SeqCst);
+                    peak.fetch_max(active.fetch_add(1, SeqCst) + 1, SeqCst);
+                    sleep(Duration::from_millis(if name == "0.wav" {
+                        180
+                    } else {
+                        100
+                    }))
+                    .await;
+                    active.fetch_sub(1, SeqCst);
+                    bytes
+                }
+            }
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let inner = &app.inner;
+    let pid = inner.lock().lib.active.clone();
+    let count = std::env::var("CP_PLAYER_MIX_SAMPLES")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(12)
+        .clamp(12, 1000);
+    let songs = (0..count)
+        .map(|id| json!({"url":format!("http://{addr}/{id}.wav"),"title":id}))
+        .collect();
+    let started = Instant::now();
+    {
+        let mut e = inner.lock();
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        assert_eq!(e.lib.add(&pid, songs), count);
+        e.harmonic_start(inner.clone(), &pid, "bpm");
+    }
+    let estimate = timeout(Duration::from_secs(12), async {
+        loop {
+            let status = inner.lock().harmonic_status();
+            if status["processed"].as_u64().unwrap() >= 4 {
+                break status;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(estimate["eta_seconds"].as_u64().is_some_and(|s| s > 0));
+    eprintln!(
+        "after {} tracks: predicted {} s remaining",
+        estimate["processed"], estimate["eta_seconds"]
+    );
+    let result = finished(inner).await;
+    eprintln!(
+        "cold {count} tracks: {:?}, peak {}, {} requests",
+        started.elapsed(),
+        peak.load(SeqCst),
+        hits.load(SeqCst)
+    );
+    assert_eq!(result["analyzed"], count, "{result}");
+    let output = result["result_pid"].as_str().unwrap();
+    let tracks = inner.lock().lib.get(output).unwrap().tracks.clone();
+    assert!(tracks.iter().enumerate().all(|(i, t)| t["title"] == i));
+    assert_eq!(peak.load(SeqCst), 2);
+    let requests = hits.load(SeqCst);
+    let started = Instant::now();
+    inner.lock().harmonic_start(inner.clone(), &pid, "key");
+    assert_eq!(finished(inner).await["analyzed"], count);
+    eprintln!("repeat: {:?}", started.elapsed());
+    assert_eq!(hits.load(SeqCst), requests);
+    task.abort();
+}
+
+#[tokio::test]
 #[ignore = "Uses bundled FFmpeg on two synthetic loopback WAV files."]
 async fn ffmpeg_analyzes_synthetic_files_and_creates_a_separate_playlist() {
     use axum::{Router, routing::get};
     let c = wav(&synthetic([261.63, 329.63, 392.00], 120, 2, 3));
     let a = wav(&synthetic([220., 261.63, 329.63], 100, 1, 0));
+    let (release, gate) = tokio::sync::watch::channel(false);
     let server = Router::new()
-        .route("/a.wav", get(move || async move { a }))
+        .route(
+            "/a.wav",
+            get(move || {
+                let mut gate = gate.clone();
+                let a = a.clone();
+                async move {
+                    gate.wait_for(|ready| *ready).await.unwrap();
+                    a
+                }
+            }),
+        )
         .route("/c.wav", get(move || async move { c }));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = socket.local_addr().unwrap();
@@ -273,6 +398,27 @@ async fn ffmpeg_analyzes_synthetic_files_and_creates_a_separate_playlist() {
             "running"
         );
     }
+    // Cancel with one completed track, one unsupported track and one
+    // outstanding request. A restart must reuse only the valid profile.
+    timeout(Duration::from_secs(8), async {
+        while inner.lock().harmonic.analyzed == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    {
+        let mut e = inner.lock();
+        let job = e.harmonic.id;
+        assert_eq!(e.harmonic_cancel(job)["state"], "cancelled");
+        assert_eq!(e.lib.lists.len(), 1);
+        let resumed = e.harmonic_start(inner.clone(), &pid, "bpm");
+        assert_eq!(resumed["processed"], 1);
+        assert_eq!(resumed["analyzed"], 1);
+        assert!(resumed["eta_seconds"].is_null());
+        assert_eq!(e.harmonic_cancel(job)["state"], "running");
+    }
+    release.send_replace(true);
     let result = finished(inner).await;
     task.abort();
     assert_eq!(result["state"], "done", "{result}");

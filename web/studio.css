@@ -46,7 +46,24 @@
 #mix-running small{color:var(--mute);display:block}
 #jam-loop{background:#bc96fe16;width:100%;justify-content:center;color:var(--lilac);font-size:14px;min-height:38px;margin-top:8px}
 #mix-order{margin:12px 0}
-#mix-order select,#mix-order progress{min-width:0;flex:1}
+#mix-order select{min-width:0;flex:1}
 #mix-order .tool-hint{margin-bottom:6px}
+#mix-order .field{align-items:center;gap:12px}
+.mix-meter{min-width:0;flex:1;font-variant-numeric:tabular-nums}
+.mix-count{display:flex;align-items:baseline;justify-content:space-between;gap:4px;flex-wrap:wrap;font-size:13px;font-weight:550;line-height:18px}
+.mix-count b{color:var(--lilac);font-weight:650}
+.mix-meter progress{display:block;width:100%;height:5px;margin:6px 0 0;appearance:none;border:0;border-radius:4px;overflow:hidden;background:#ffffff20}
+.mix-meter progress::-webkit-progress-bar{background:transparent}
+.mix-meter progress::-webkit-progress-value{background:var(--lilac);border-radius:4px;min-width:3px;transition:width .32s ease-out}
+.mix-meter progress:indeterminate{background:linear-gradient(90deg,transparent 25%,var(--lilac) 50%,transparent 75%) right/220% 100% #ffffff20;animation:mix-scan 1.6s ease-in-out infinite alternate}
+@keyframes mix-scan{to{background-position:left}}
+#mix-order :is(.mix-cancel,.mix-open){flex:none;justify-content:center;gap:4px;min-height:34px;padding:0 12px;font-size:13px;line-height:1;color:var(--text);background:#ffffff10;white-space:nowrap;transition:background .16s,color .16s}
+#mix-order .mix-open:hover{background:#ffffff20}
+#mix-order .mix-cancel:hover:enabled{color:var(--bad);background:var(--danger-bg)}
+#mix-order .mix-cancel:active:enabled{background:#ff797936}
+#mix-order .mix-cancel:disabled{opacity:.5}
+#mix-order .mix-eta{display:flex;align-items:center;gap:5px;margin-top:5px;font-size:12px;font-variant-numeric:tabular-nums}
+.mix-eta svg.i{width:14px;height:14px;flex:none}
+@media(prefers-reduced-motion:reduce){.mix-meter progress:indeterminate{animation:none}.mix-meter progress::-webkit-progress-value{transition:none}}
 #ban-viewers{color:var(--lilac);font-size:14px}
 @media(max-width:390px){.tool-field{gap:6px}.tool-field>.inp{max-width:54%}.tool-group{padding-inline:10px}.tool-field,.tool-check{font-size:13px}.tool-save{bottom:-19px}#history-tabs button{font-size:12px;padding-inline:0}}
