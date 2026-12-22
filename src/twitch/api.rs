@@ -36,6 +36,8 @@ pub(super) struct Api {
     pub bid: String,
     pub login: String,
     pub request_chat: bool,
+    pub role_scopes: Vec<&'static str>,
+    pub granted: Vec<String>,
     pub chat: bool,
 }
 
@@ -83,6 +85,8 @@ impl Api {
             bid: String::new(),
             login: String::new(),
             request_chat: false,
+            role_scopes: Vec::new(),
+            granted: Vec::new(),
             chat: false,
         })
     }
@@ -125,7 +129,7 @@ impl Api {
         Ok(())
     }
 
-    async fn identity(&self, access: &str) -> Result<Option<(String, String, bool)>> {
+    async fn identity(&self, access: &str) -> Result<Option<(String, String, Vec<String>)>> {
         if access.is_empty() {
             return Ok(None);
         }
@@ -165,10 +169,12 @@ impl Api {
                 "Twitch did not confirm the channel details"
             )
         );
-        let chat = ["user:read:chat", "user:write:chat"]
+        let granted = scopes
             .iter()
-            .all(|scope| scopes.iter().any(|v| v == scope));
-        Ok(Some((bid.into(), login.into(), chat)))
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        Ok(Some((bid.into(), login.into(), granted)))
     }
 
     async fn validate(&mut self) -> Result<bool> {
@@ -176,8 +182,11 @@ impl Api {
             .as_str()
             .unwrap_or("")
             .to_owned();
-        if let Some((bid, login, chat)) = self.identity(&access).await? {
-            self.chat = chat;
+        if let Some((bid, login, granted)) = self.identity(&access).await? {
+            self.chat = ["user:read:chat", "user:write:chat"]
+                .iter()
+                .all(|scope| granted.iter().any(|v| v == scope));
+            self.granted = granted;
             self.bid = bid;
             self.login = login;
             return Ok(true);
@@ -266,6 +275,10 @@ impl Api {
         let mut scopes = SCOPES.join(" ");
         if self.request_chat {
             scopes.push_str(" user:read:chat user:write:chat");
+        }
+        for scope in &self.role_scopes {
+            scopes.push(' ');
+            scopes.push_str(scope);
         }
         let params = [
             ("client_id", self.client_id.as_str()),

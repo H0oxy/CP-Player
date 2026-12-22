@@ -147,7 +147,7 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
     Ok(settings)
 }
 
-pub const MIX_KEYS: [&str; 9] = [
+pub const MIX_KEYS: [&str; 11] = [
     "crossfade_seconds",
     "crossfade_curve",
     "crossfade_bass",
@@ -156,6 +156,8 @@ pub const MIX_KEYS: [&str; 9] = [
     "ducking_device",
     "ducking_threshold",
     "ducking_reduction",
+    "ducking_hold_ms",
+    "ducking_release_ms",
     "ducking_monitor",
 ];
 
@@ -167,6 +169,8 @@ pub fn valid_mix_option(key: &str, value: &Value) -> bool {
         "crossfade_bass" | "crossfade_beat" | "ducking" | "ducking_monitor" => value.is_boolean(),
         "ducking_threshold" => within(-60, -10),
         "ducking_reduction" => within(3, 30),
+        "ducking_hold_ms" => within(200, 4000),
+        "ducking_release_ms" => within(100, 3000),
         "ducking_device" => value
             .as_str()
             .is_some_and(|name| name.len() <= 1024 && !name.contains(char::is_control)),
@@ -185,6 +189,7 @@ pub fn read_settings(dir: &Path) -> Result<(Value, bool)> {
         "crossfade_seconds": 5, "crossfade_curve": "auto", "crossfade_bass": true, "crossfade_beat": true,
         "ducking": false, "ducking_device": "",
         "ducking_threshold": -36, "ducking_reduction": 12, "ducking_monitor": false,
+        "ducking_hold_ms": 1200, "ducking_release_ms": 900,
         "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": true,
         "obs_bridge": false, "obs_canvas": false, "obs_port": 4455,
         "cover_transition": true, "music_glow": false, "prefetch_count": 5,

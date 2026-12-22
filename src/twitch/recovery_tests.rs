@@ -544,7 +544,7 @@ async fn missing_redemption_only_stops_retry_when_reward_is_gone() -> Result<()>
 }
 
 fn add(tw: &Twitch, id: &str, status: &str) {
-    let (oid, text) = tw
+    let (oid, text, _) = tw
         .redeem(&json!({"id":id,"reward":{"id":"mine"},"status":status,"user_input":"song"}))
         .unwrap();
     let track = json!({"url":"https://youtube.com/watch?v=test","title":"song","duration":120});

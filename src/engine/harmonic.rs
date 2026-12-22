@@ -12,7 +12,7 @@ use tokio::{task::AbortHandle, time::timeout};
 
 // Pipeline catalogue lookups, decoding and measurement. The media cache
 // separately limits FFmpeg, and urgent playback retains a lookup slot.
-const IN_FLIGHT: usize = 4;
+const IN_FLIGHT: usize = 5;
 
 #[derive(Default)]
 pub(super) struct Job {
@@ -26,8 +26,7 @@ pub(super) struct Job {
     result_pid: String,
     error: Option<&'static str>,
     task: Option<AbortHandle>,
-    // At most the last playlist's measurements. Avoid repeat downloads
-    // when the user asks for a different order of the same snapshot.
+    // Also keep incomplete measurements until the next playlist job.
     source: Weak<Vec<Value>>,
     measurements: Arc<Vec<Profile>>,
 }
@@ -183,13 +182,79 @@ impl Engine {
     }
 }
 
+// Index only requested URLs. The queue and the library remain usable while
+// the worker scans shared snapshots, including mixes from older versions.
+fn reuse(
+    lists: Vec<Arc<Vec<Value>>>,
+    tracks: &[Value],
+    pending: &[usize],
+) -> Vec<(usize, Profile)> {
+    let mut needed: HashMap<_, _> = pending
+        .iter()
+        .filter_map(|&i| {
+            let url = string(&tracks[i], "url");
+            (!url.is_empty()).then(|| (url_key(url), i))
+        })
+        .collect();
+    let mut found = Vec::new();
+    for row in lists.iter().rev().flat_map(|list| list.iter()) {
+        if needed.is_empty() {
+            break;
+        }
+        if let Some(profile) = Profile::stored(row)
+            && let std::collections::hash_map::Entry::Occupied(slot) =
+                needed.entry(url_key(string(row, "url")))
+        {
+            let i = *slot.get();
+            let old = row["duration"].as_f64().unwrap_or_default();
+            let new = tracks[i]["duration"].as_f64().unwrap_or_default();
+            if old <= 0. || new <= 0. || (old - new).abs() <= 1. {
+                slot.remove();
+                found.push((i, profile));
+            }
+        }
+    }
+    found
+}
+
 async fn analyze(
     owner: Weak<parking_lot::Mutex<Engine>>,
     id: u64,
     mode: Mode,
     tracks: Arc<Vec<Value>>,
-    pending: Vec<usize>,
+    mut pending: Vec<usize>,
 ) {
+    if !pending.is_empty() {
+        let lists = {
+            let Some(inner) = owner.upgrade() else {
+                return;
+            };
+            let e = inner.lock();
+            e.lib.lists.iter().map(|list| list.tracks.clone()).collect()
+        };
+        let source = tracks.clone();
+        let indices = pending.clone();
+        let saved = tokio::task::spawn_blocking(move || reuse(lists, &source, &indices))
+            .await
+            .unwrap_or_default();
+        if !saved.is_empty() {
+            let Some(inner) = owner.upgrade() else {
+                return;
+            };
+            let mut e = inner.lock();
+            if !e.harmonic_current(id, &tracks) {
+                return;
+            }
+            let job = &mut e.harmonic;
+            let profiles = Arc::make_mut(&mut job.measurements);
+            for (index, profile) in saved {
+                profiles[index] = profile;
+                job.processed += 1;
+                job.analyzed += usize::from(profile.useful(mode));
+            }
+            pending.retain(|&i| !profiles[i].valid());
+        }
+    }
     let started = Instant::now();
     let cached = tracks.len() - pending.len();
     let scans = stream::iter(pending)
@@ -291,6 +356,7 @@ async fn analyze(
 
 async fn scan(cache: &Cache, meta: &Value, settings: &Value) -> Option<Profile> {
     let page = string(meta, "url");
+    let mut first = None;
     let source = if let Some(file) = cache.file(&url_key(page)) {
         Source {
             local: Some(file.path),
@@ -300,20 +366,20 @@ async fn scan(cache: &Cache, meta: &Value, settings: &Value) -> Option<Profile> 
         }
     } else {
         music::allow(page, settings).ok()?;
-        let direct = if music::direct::format(page).is_some() {
+        let proxy = string(settings, "music_proxy");
+        let direct = if let Some(format) = music::direct::format(page) {
             let _slot = cache.analysis_slot().await;
-            music::direct::playlist(page, settings).await
+            music::direct::sample(page, proxy, format).await
         } else {
             None
         };
-        let mut track = match direct {
-            Some(track) => track,
-            None => music::resolve(page, string(settings, "music_proxy"))
-                .await
-                .ok()?,
+        let track = match direct {
+            Some((track, head)) => {
+                first = Some(head);
+                track
+            }
+            None => music::analysis_track(page, proxy).await.ok()?,
         };
-        // Analysis never takes over a probe decoder or promotes a background lookup.
-        track.initial = None;
         let expected = track.meta["duration"]
             .as_f64()
             .filter(|n| *n > 0.)
@@ -328,10 +394,14 @@ async fn scan(cache: &Cache, meta: &Value, settings: &Value) -> Option<Profile> 
     };
     let duration = source.expected;
     let short = duration > 0. && duration <= 48.;
-    let head = source
-        .analysis_window(cache, 0., if short { 48 } else { 24 })
-        .await
-        .ok()?;
+    let head = if let Some(head) = first {
+        head
+    } else {
+        source
+            .analysis_window(cache, 0., if short { 48 } else { 24 })
+            .await
+            .ok()?
+    };
     let tail = if duration > 48. {
         source.analysis_window(cache, duration - 24., 24).await.ok()
     } else {

@@ -44,6 +44,12 @@ only if no other eligible option remains. The winning link goes through
 the standard request pipeline. A missing playlist or an empty eligible
 pool rejects the request.
 
+Channel Points roulette has its own access rule, independent of chat.
+Check the redeeming Twitch ID before looking up the selected link, including
+on recovered purchases. A failed or denied check uses the normal refusal
+and eligible refund path. Donations remain subject to provider rules.
+Their display names cannot establish Twitch identity.
+
 ## Optional Twitch chat
 
 Save the enabled commands before signing in. Finish pending points
@@ -54,16 +60,39 @@ missing chat permissions do not interrupt reward delivery. Responses use
 the broadcaster account and [reply to the triggering message](https://dev.twitch.tv/docs/chat/send-receive-messages/).
 
 Configure up to 24 exact command names, their enabled state, access,
-cooldown and response. The owner can use all enabled commands. Subscriber
-access also admits moderators. Skip defaults to moderators and the owner.
+cooldown and response. The owner can use all enabled commands. Choose
+everyone, followers, VIPs, subscribers, subscribers and moderators (the
+legacy `subs` option), moderators or broadcaster. Skip defaults to
+moderators and the owner.
 Commands can report a track, its public link, the next three request
 titles or the caller's next Twitch points request. They can also skip or
 send a custom response. Available placeholders are `{user}`, `{title}`,
 `{artist}`, `{link}`, `{queue}`, `{count}`, `{position}` and `{eta}`.
 
-Cooldowns apply per command across viewers. A global 1.6 second limit
-and a bounded queue suppress bursts. Other channels' shared-chat events
-and recently handled message IDs are ignored.
+Chat checks badges locally except for followers. A follower rule uses
+[Get Channel Followers](https://dev.twitch.tv/docs/api/reference/channels#get-channel-followers)
+with both IDs and checks full 24-hour periods since the returned follow
+date. Zero days accepts a current follower. Point rewards lack badges,
+so Luma uses the [VIP and moderator endpoints](https://dev.twitch.tv/docs/api/reference/moderation)
+or [subscriber endpoint](https://dev.twitch.tv/docs/api/reference/subscriptions)
+as needed. Save before signing in again to request only the required scopes.
+
+## Voting to skip
+
+Each skip command can switch from instant skip to voting. The first
+eligible vote fixes the [live Twitch audience](https://dev.twitch.tv/docs/api/reference/streams#get-streams)
+for the track. The target is the larger of the configured minimum and
+the percentage of that audience rounded up. The suggested values are 25%
+and two votes. An unavailable or zero viewer count prevents a skip.
+The same rules apply to paid requests. A new play or changed interaction
+settings reset the ballot.
+
+Previously command cooldowns and a busy reply queue would discard rapid
+votes. Distinct Twitch IDs now vote once each, including during cooldown.
+The cooldown limits progress replies. A winning vote triggers a skip even
+when the previous message just went out. Other channels' shared-chat
+events, duplicate message IDs and stale votes are ignored. Tests cover
+three votes with nine viewers, offline status and switching songs.
 
 ## Endless Jam
 

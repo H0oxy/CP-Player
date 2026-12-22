@@ -267,6 +267,7 @@ pub struct Engine {
     fails: u8,
     generation: u64,
     session: u64,
+    track_epoch: u64,
     changed: Arc<Notify>,
     interrupted: Arc<Notify>,
     notices: VecDeque<Value>,
@@ -316,6 +317,7 @@ impl Engine {
             fails: 0,
             generation: 0,
             session: 0,
+            track_epoch: 0,
             changed: Arc::new(Notify::new()),
             interrupted: Arc::new(Notify::new()),
             notices: VecDeque::new(),
@@ -696,6 +698,7 @@ impl Engine {
             self.lib.set_pos(id, i + 1);
         }
         self.interrupt(pos);
+        self.track_epoch += 1;
         self.current = Some(e);
     }
 

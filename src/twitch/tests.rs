@@ -310,7 +310,7 @@ async fn only_own_rewards_and_one_answer_per_order() -> Result<()> {
     for id in ["played", "refused", "pending"] {
         let event =
             json!({"id":id,"user_login":"viewer","user_input":"song","reward":{"id":"own"}});
-        assert_eq!(tw.redeem(&event), Some((id.into(), "song".into())));
+        assert_eq!(tw.redeem(&event), Some((id.into(), "song".into(), None)));
         assert!(tw.redeem(&event).is_none());
     }
     tw.answer("played", true);
@@ -333,7 +333,10 @@ async fn only_own_rewards_and_one_answer_per_order() -> Result<()> {
     Ok(())
 }
 
-async fn mock_twitch(dir: &std::path::Path, routes: Router) -> Result<(Twitch, Arc<Api>)> {
+pub(super) async fn mock_twitch(
+    dir: &std::path::Path,
+    routes: Router,
+) -> Result<(Twitch, Arc<Api>)> {
     let tw = crate::App::new(dir).0.twitch;
     tw.state.lock().rewards.push(json!({"id":"mine"}));
     write_json(&tw.path(), &json!({"access_token":"fake"}))?;

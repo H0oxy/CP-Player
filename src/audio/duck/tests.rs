@@ -25,6 +25,46 @@ fn meter_rejects_clicks_and_respects_channel_count_and_callback_boundaries() {
 }
 
 #[test]
+fn quiet_syllables_extend_speech_but_room_noise_does_not_hold_it_forever() {
+    let mut meter = Meter::new(48000, 1);
+    let quiet = [0.06f32; 480];
+    assert!(!meter.active(&quiet, 0.01));
+    assert!(meter.active(&[0.2f32; 960], 0.01));
+    for _ in 0..25 {
+        assert!(meter.active(&quiet, 0.01));
+    }
+    assert!(!meter.active(&quiet, 0.01));
+    assert!(!meter.active(&[0.2f32; 480], 0.01));
+    assert!(!meter.active(&quiet, 0.01));
+}
+
+#[test]
+fn pauses_renew_the_hold_and_recovery_uses_the_configured_duration() {
+    let duck = Ducker::default();
+    duck.configure(&json!({"ducking":true,"ducking_release_ms":1400}));
+    duck.0.status.store(LISTENING, Relaxed);
+    duck.extend_voice(100);
+    assert_eq!(duck.0.voice_until.load(Relaxed), 1300);
+    duck.extend_voice(1100);
+    assert_eq!(duck.0.voice_until.load(Relaxed), 2300);
+    let mut block = duck.block(false);
+    for _ in 0..RATE / 20 {
+        block.split([10000; 2]);
+    }
+    drop(block);
+    duck.0.voice_until.store(0, Relaxed);
+    let mut block = duck.block(false);
+    for _ in 0..RATE * 7 / 10 {
+        block.split([10000; 2]);
+    }
+    assert!((6210..6300).contains(&block.split([10000; 2]).0[0]));
+    for _ in 0..RATE * 71 / 100 {
+        block.split([10000; 2]);
+    }
+    assert_eq!(block.split([10000; 2]).0[0], 10000);
+}
+
+#[test]
 fn stale_input_cannot_replace_the_new_choice_or_leave_the_mix_ducked() {
     let duck = Ducker::default();
     assert_eq!(duck.status(), "off");

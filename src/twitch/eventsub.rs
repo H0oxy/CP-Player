@@ -17,7 +17,7 @@ const WS_URL: &str = "wss://eventsub.wss.twitch.tv/ws";
 const SUBSCRIPTION: &str = "channel.channel_points_custom_reward_redemption.add";
 const UPDATE: &str = "channel.channel_points_custom_reward_redemption.update";
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-type Order = (String, String);
+type Order = (String, String, Option<(String, super::access::Audience)>);
 type Queue = mpsc::Sender<Order>;
 
 pub(super) fn viewer(event: &Value) -> (String, String) {
@@ -137,14 +137,17 @@ impl Twitch {
             let checks = stream::unfold(rx, |mut rx| async move {
                 rx.recv().await.map(|order| (order, rx))
             })
-            .map(|(id, text)| async move {
+            .map(|(id, text, check)| async move {
                 let canceled = std::sync::Arc::new(tokio::sync::Notify::new());
                 if let Some(p) = self.state.lock().pending.get_mut(&id) {
                     p.cancel = Some(canceled.clone());
                 }
                 tokio::select! {
                     _ = canceled.notified() => None,
-                    result = crate::engine::validate(self.engine.clone(), id.clone(), text.clone()) =>
+                    result = async {
+                        api.check_spin(check).await?;
+                        crate::engine::validate(self.engine.clone(), id.clone(), text.clone()).await
+                    } =>
                         Some((id, text, result)),
                 }
             })
@@ -428,7 +431,7 @@ impl Twitch {
             self.confirm(oid, true);
         }
         match selection {
-            Ok(query) => Some((oid.to_owned(), query)),
+            Ok((query, check)) => Some((oid.to_owned(), query, check)),
             Err(error) => {
                 self.engine.lock().reject_order(oid, &error.to_string());
                 None

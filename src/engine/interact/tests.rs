@@ -94,23 +94,48 @@ fn roulette_uses_playlist_not_a_client_url_and_respects_blocks_and_queue() {
     e.received("oid", "listener", "ignored");
     assert_eq!(
         e.prepare_redemption("oid", None, "abc", "ignored".into())
-            .unwrap(),
+            .unwrap()
+            .0,
         track(1)["url"]
     );
     assert_eq!(
         e.prepare_redemption("oid", None, "another", "!spin".into())
-            .unwrap(),
+            .unwrap()
+            .0,
         "!spin"
     );
     c["roulette"]["reward"] = json!("");
     e.save_interaction(&c).unwrap();
     assert_eq!(
         e.prepare_redemption("oid", None, "another", "!SPIN".into())
-            .unwrap(),
+            .unwrap()
+            .0,
         track(1)["url"]
     );
     assert!(roulette_trigger(&e.s, " !spin ", "donations"));
     assert!(!roulette_trigger(&e.s, "!spin text", "donations"));
+    c["roulette"]["access"] = json!("followers");
+    c["roulette"]["follow_days"] = json!(7);
+    e.save_interaction(&c).unwrap();
+    assert_eq!(
+        e.prepare_redemption("oid", Some("user"), "abc", "!spin".into())
+            .unwrap()
+            .1,
+        Some(("user".into(), Audience::Followers(7)))
+    );
+    assert_eq!(
+        e.prepare_redemption("oid", Some("user"), "abc", "normal".into())
+            .unwrap()
+            .1,
+        None
+    );
+    c["commands"] = json!([{"on":true,"action":"skip","name":"!skip","access":"vip","reply":"","cooldown":10,"vote_percent":25,"vote_min":2}]);
+    e.save_interaction(&c).unwrap();
+    c["commands"][0]["vote_percent"] = json!(101);
+    assert!(e.save_interaction(&c).is_err());
+    c["commands"][0]["vote_percent"] = json!(25);
+    c["commands"][0]["vote_min"] = json!(1);
+    assert!(e.save_interaction(&c).is_err());
     e.lib.delete(&pid);
     assert!(e.spin().is_err());
 }

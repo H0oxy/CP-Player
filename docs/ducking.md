@@ -16,10 +16,13 @@ Input samples are never stored, played back, logged or sent over the network.
 
 - One CPAL input stream only while enabled. The callback computes mean
   square power over consecutive 10 ms windows using the native rate and
-  channel count. Two hot windows trigger a 300 ms hold. Only activity time
-  and detector settings cross between callbacks.
+  channel count. Two hot windows trigger a hold. For the next 250 ms,
+  syllables up to 6 dB below the threshold can also renew the hold.
+  Only fresh above-threshold speech renews that 250 ms window. Persistent
+  lower room noise therefore cannot lock the music at low volume.
 - The primary output applies a stereo gain ramp to the combined track mix.
-  Attack takes up to 30 ms and release up to 500 ms. The hardware mirror
+  Attack takes up to 30 ms. The release step depends on the selected
+  attenuation and recovery time. The hardware mirror
   receives the attenuated stream mix once. Bridge uses the same stream mix.
   Existing user volume controls stay independent. The visualizer samples
   the music before this attenuation.
@@ -36,6 +39,8 @@ Input samples are never stored, played back, logged or sent over the network.
 | `ducking_device` | empty | Default input or an exact input name |
 | `ducking_threshold` | −36 | −60 through −10 dBFS |
 | `ducking_reduction` | 12 | 3 through 30 dB |
+| `ducking_hold_ms` | 1200 | 200 through 4000 ms of silence before recovery |
+| `ducking_release_ms` | 900 | 100 through 3000 ms from ducked to normal |
 | `ducking_monitor` | false | Apply to a separate monitor too |
 
 The private settings endpoint lists input names. Only the private dock
@@ -43,3 +48,8 @@ receives `ducking_status` (off, connecting, listening, speaking, unavailable).
 Unit tests use synthetic samples and callbacks for transient rejection,
 handoff, channel routing, timing, missing input and malformed configuration.
 The settings test checks validation, persistence and widget isolation.
+
+The old 300 ms hold allowed the volume to rise in ordinary short speech
+pauses. Synthetic tests now renew the deadline across a one-second pause,
+check the midpoint and end of a 1.4 second release, and verify that
+sub-threshold audio alone can neither trigger nor sustain the detector.

@@ -816,7 +816,11 @@ impl Data {
     }
 }
 
-const ANALYSIS_SLOTS: u32 = 2;
+// Keep two slots on smaller machines. Each sampling process uses one
+// decoding thread and one filter thread, and playback takes no slots.
+pub(crate) static ANALYSIS_SLOTS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 4))
+});
 
 pub struct Cache {
     data: Mutex<Data>,
@@ -850,7 +854,7 @@ impl Cache {
             priority_slot: Semaphore::new(1),
             priority: watch::channel(String::new()).0,
             downloaded: tokio::sync::Notify::new(),
-            analysis: Arc::new(Semaphore::new(ANALYSIS_SLOTS as usize)),
+            analysis: Arc::new(Semaphore::new(*ANALYSIS_SLOTS)),
             bytes: Arc::new(Semaphore::new(CACHE_BYTES)),
             gains,
         })
@@ -1073,12 +1077,12 @@ impl Cache {
                 return;
             }
             let Some(path) = path else { return };
-            // Gain snapshots must still be written in order. Take both
+            // Gain snapshots must still be written in order. Take all
             // slots for a single loudness pass and its asynchronous write.
             let permit = cache
                 .analysis
                 .clone()
-                .acquire_many_owned(ANALYSIS_SLOTS)
+                .acquire_many_owned(*ANALYSIS_SLOTS as u32)
                 .await
                 .unwrap();
             let Some(gain) = measure_gain(&path.path).await else {

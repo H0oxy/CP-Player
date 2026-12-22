@@ -42,16 +42,17 @@ const Studio = (() => {
     queueEdit(el,key,value,delay);
     badges();
   }
-  function slider(title,key,min,max,defaultValue,suffix,redraw){
+  function slider(title,key,min,max,defaultValue,suffix,redraw,step=1){
     const value=prefs[key]??defaultValue;
-    const out=h("b",{text:value+suffix});
-    const range=h("input",{type:"range",min,max,step:1,"aria-label":title});
+    const format=v=>(step===100?(v/1000).toLocaleString(PanelI18n.lang):v)+suffix;
+    const out=h("b",{text:format(value)});
+    const range=h("input",{type:"range",min,max,step,"aria-label":title});
     range.value=value;
     const fill=()=>range.style.setProperty("--p",(Number(range.value)-min)/(max-min)*100+"%");
     fill();
     range.oninput=()=>{
       fill();
-      out.textContent=range.value+suffix;
+      out.textContent=format(range.value);
       change(key,Number(range.value),range,240);
       redraw?.();
     };
@@ -72,6 +73,10 @@ const Studio = (() => {
       section(slider(L("Порог речи","Speech threshold"),"ducking_threshold",-60,-10,-36,L(" дБ"," dB")),
         slider(L("Приглушить на","Reduce by"),"ducking_reduction",3,30,12,L(" дБ"," dB")),
         box(prefs.ducking_monitor,L("Также в наушниках","Also in headphones"),(v,e)=>change("ducking_monitor",v,e))),
+      heading(L("Паузы в разговоре","Pauses in speech")),
+      section(slider(L("Ждать тишины","Wait for silence"),"ducking_hold_ms",200,4000,1200,L(" с"," s"),null,100),
+        slider(L("Вернуть громкость за","Fade music back in over"),"ducking_release_ms",100,3000,900,L(" с"," s"),null,100)),
+      hint(L("В коротких паузах музыка остаётся тихой. Если вы продолжите говорить, отсчёт начнётся заново.","Music stays low during short pauses. Speaking again restarts the timer.")),
       hint(L("При одном выходе громкость меняется для всех. Luma измеряет уровень микрофона локально и не сохраняет голос.","A shared output affects everyone. Luma measures the microphone level locally without recording your voice.")));
     duckLabel(S?.ducking_status || prefs.ducking_status);
   }
@@ -161,41 +166,72 @@ const Studio = (() => {
       save.disabled=false;
       status.textContent=response.ok?L("Сохранено","Saved"):response.error;
       status.classList.toggle("err",!response.ok);
-      if(response.ok)describe();
+      if(response.ok){
+        data.role_scopes=response.role_scopes;
+        if(describe())status.textContent=L("Сохранено. Войдите в Twitch заново","Saved. Sign in to Twitch again");
+      }
     },"pbtn");
     function describe(){
-      note.textContent=!c.enabled?L("Команды выключены. Рулетка работает независимо от чата.","Chat is off. Roulette works independently.")
+      const missing=data.role_scopes?.some(scope=>!tw?.role_scopes?.includes(scope));
+      note.textContent=missing?L("Для проверки ролей сохраните настройки и войдите в Twitch заново. Сначала завершите заказы за баллы.","Save and sign in to Twitch again for role checks. Finish pending requests first.")
+        : !c.enabled?L("Команды выключены. Рулетка работает независимо от чата.","Chat is off. Roulette works independently.")
         : !tw?.login?L("Сохраните настройки и войдите в Twitch для чтения и отправки сообщений.","Save and sign in to Twitch to read and send chat messages.")
         : !tw.chat_access?L("Сохраните настройки и заново войдите в Twitch, чтобы разрешить чтение и отправку сообщений. Сначала завершите заказы за баллы.","Save, finish pending point requests and sign in to Twitch again for chat access.")
         : tw.chat_online?L("Чат подключён","Chat connected"):L("Подключаю чат Twitch…","Connecting to Twitch chat…");
+      return missing;
     }
     const rewards=[["",L("Команда в тексте заказа","Trigger in the request")],...(tw?.rewards||[]).map(t=>[t.id,t.title])];
     if(r.reward&&!rewards.some(([key])=>key===r.reward))rewards.push([r.reward,L("Награда недоступна","Reward unavailable")]);
     const playlists=[["",L("Выберите плейлист","Choose a playlist")],...data.lists.map(p=>[p.id,p.name+" · "+p.length])];
     const slots=[["track",L("Сейчас играет","Now playing")],["queue",L("Очередь","Queue")],["when",L("Ожидание заказа","My wait time")],
       ["link",L("Ссылка","Track link")],["skip",L("Пропустить","Skip")],["reply",L("Свой текст","Custom reply")]];
-    const access=[["all",L("Все","Everyone")],["subs",L("Сабы и модераторы","Subs & mods")],["mods",L("Модераторы","Moderators")],["owner",L("Только стример","Broadcaster only")]];
+    const access=[["all",L("Все","Everyone")],["followers",L("Фолловеры","Followers")],["vip","VIP"],
+      ["subscribers",L("Сабы","Subscribers")],["subs",L("Сабы и модераторы","Subs & mods")],
+      ["mods",L("Модераторы","Moderators")],["owner",L("Только стример","Broadcaster only")]];
+    function numberField(title,obj,key,fallback,min,max){
+      return field(title,input(obj[key]??fallback,4,v=>obj[key]=v===""||Number(v)<min?null:Number(v),{type:"number",min,max,step:1}));
+    }
+    function audience(row,caption){
+      const days=numberField(L("Минимум дней фолловинга","Minimum days following"),row,"follow_days",0,0,3650);
+      const role=pick(access,row.access||"all",v=>{row.access=v;update();});
+      function update(){days.classList.toggle("hidden",role.value!=="followers");}
+      update();
+      return h("div",{class:"chat-access"},field(caption,role),days);
+    }
+    const spinAccess=audience(r,L("Доступ за баллы","Points access"));
+    spinAccess.classList.toggle("hidden",!r.points);
     function render(){
       list.replaceChildren(...c.commands.map((row,i)=>{
         const title=h("b",{class:"cut",text:row.name}),desc=h("small",{text:slots.find(([v])=>v===row.action)?.[1]});
-        const warn=hint("");
-        const role=pick(access,row.access,v=>{row.access=v;safety();});
-        function safety(){
-          warn.textContent=row.action==="skip"&&!["mods","owner"].includes(row.access)?
-            L("Эта группа сможет пропускать и оплаченные заказы.","This group will be able to skip paid songs too."):"";
-          warn.classList.toggle("hidden",!warn.textContent);
+        const options=h("div");
+        function update(){
+          const skip=row.action==="skip", voting=skip&&row.vote_percent>0;
+          options.replaceChildren(audience(row,L("Доступ","Access")));
+          if(skip){
+            options.append(field(L("Пропуск","Skip mode"),pick([["direct",L("Сразу","Instant")],["vote",L("Голосование","Vote")]],voting?"vote":"direct",v=>{
+              row.vote_percent=v==="vote"?25:0;
+              if(v==="vote")row.vote_min??=2;
+              update();
+            })));
+            if(voting)options.append(
+              numberField(L("Доля зрителей, %","Viewers, %"),row,"vote_percent",25,1,100),
+              numberField(L("Минимум голосов","Minimum votes"),row,"vote_min",2,2,1000),
+              hint(L("Голосуют зрители с выбранным доступом, по одному разу за трек. Порог считаем от всего онлайна Twitch при первом голосе и округляем вверх. Пауза ограничивает только ответы.","Each eligible viewer gets one vote per track. The threshold uses the full Twitch audience at the first vote, rounded up. Cooldown limits replies only.")));
+            options.append(hint(L("Пропуск действует и на оплаченные заказы.","Paid songs can be skipped too.")));
+          }
+          options.append(numberField(voting?L("Пауза ответов, с","Reply interval, s"):L("Пауза, сек","Cooldown, sec"),row,"cooldown",10,0,3600));
         }
-        safety();
+        update();
         const actions=pick(slots,row.action,v=>{
           row.action=v;desc.textContent=slots.find(([k])=>k===v)[1];
-          if(v==="skip"){row.access="mods";role.value="mods";}safety();
+          if(v==="skip")row.access="mods";
+          update();
         });
         return h("details",{class:"chat-rule"},
           h("summary",{},title,desc),
           box(row.on,L("Включена","Enabled"),v=>row.on=v),
           field(L("Команда","Command"),input(row.name,32,v=>{row.name=v.trim();title.textContent=row.name;})),
-          field(L("Действие","Action"),actions),field(L("Доступ","Access"),role),warn,
-          field(L("Пауза, сек","Cooldown, sec"),input(row.cooldown,4,v=>row.cooldown=Number(v),{type:"number",min:0,max:3600})),
+          field(L("Действие","Action"),actions),options,
           input(row.reply,350,v=>row.reply=v,{placeholder:L("Свой ответ или оставить стандартный","Custom reply or use default")}),
           button(L("Удалить команду","Remove command"),()=>{c.commands.splice(i,1);render();},"remove-command"));
       }));
@@ -207,7 +243,7 @@ const Studio = (() => {
       render();list.lastChild.open=true;
     });
     const signIn=button(L("Настроить Twitch","Twitch settings"),async()=>{
-      if(c.enabled){
+      if(c.enabled||r.points){
         const r=await api("interaction_save",{config:c,instance:data.instance});
         if(!r.ok)return toast(r.error);
       }
@@ -216,12 +252,13 @@ const Studio = (() => {
     host.replaceChildren(heading(L("Музыкальная рулетка","Music roulette")),
       hint(L("Случайная песня из вашего плейлиста. Действуют фильтры заказов и суммы из правил донатов.","Pick a random song from a playlist. Request filters and donation amounts apply.")),
       section(pick(playlists,r.playlist,v=>r.playlist=v),
-        box(r.points,L("За баллы Twitch","Channel Points"),v=>r.points=v),
+        box(r.points,L("За баллы Twitch","Channel Points"),v=>{r.points=v;spinAccess.classList.toggle("hidden",!v);}),
+        spinAccess,
         field(L("Награда","Reward"),pick(rewards,r.reward,v=>r.reward=v)),
         box(r.donations,L("За донат","Donations"),v=>r.donations=v),
         field(L("Команда рулетки","Spin command"),input(r.trigger,32,v=>r.trigger=v.trim())),
         field(L("Избегать последних треков","Avoid last tracks"),input(r.avoid,3,v=>r.avoid=Number(v),{type:"number",min:0,max:100}))),
-      hint(L("Для рулетки в один клик создайте награду без ввода текста. Для доната отправьте команду без названия песни.","Create a reward without text input for one-click spins. For a donation, use just the spin command.")),
+      hint(L("Роли Twitch действуют только для баллов. Для доната отправьте команду без названия песни.","Twitch roles apply only to points. For a donation, use just the spin command.")),
       heading(L("Команды чата Twitch","Twitch chat commands")),
       section(box(c.enabled,L("Отвечать в чате от моего имени","Reply in chat as me"),v=>{c.enabled=v;describe();}),note,signIn),
       list,add,hint(L("Подстановки в ответах","Reply placeholders")+" · {user}, {title}, {artist}, {link}, {count}, {queue}, {position}, {eta}"),
@@ -358,8 +395,8 @@ const Studio = (() => {
       cancel.disabled=true;
       return run("harmonic_cancel",lastJob);
     }},icon("x"),tr("Отмена"));
-    function poll(){
-      jobTimer=setTimeout(()=>{if(ready()&&tab==="lists"&&detail)run("harmonic_status");else jobPid="";},1000);
+    function poll(delay=1000){
+      jobTimer=setTimeout(()=>{if(ready()&&tab==="lists"&&detail)run("harmonic_status");else jobPid="";},delay);
     }
     async function run(action,job){
       clearTimeout(jobTimer);
@@ -391,7 +428,7 @@ const Studio = (() => {
         cancel.disabled=!!res.result_pid;
         estimate.textContent=res.result_pid?L("Сохраняем плейлист…","Saving playlist…"):
           done>=total?L("Собираем микс…","Arranging tracks…"):mixTime(res.eta_seconds);
-        poll();
+        poll(action==="harmonic_start"?100:1000);
         return;
       }
       status.classList.remove("mix-eta");

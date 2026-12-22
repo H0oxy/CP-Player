@@ -2,25 +2,35 @@
 //! chat permissions and on channels where chat setup fails.
 use super::*;
 use crate::music::string;
-use std::collections::{HashMap, VecDeque};
+use crate::twitch::access::Audience;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Default)]
 struct Limits {
     seen: VecDeque<String>,
     last: HashMap<String, Instant>,
     sent: Option<Instant>,
+    ballots: HashMap<String, Ballot>,
+    audience: Option<(u64, Instant, Option<u64>)>,
 }
 
-fn has_badge(event: &Value, name: &str) -> bool {
-    event["badges"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|b| b["set_id"] == name)
+struct Ballot {
+    needed: u64,
+    users: HashSet<String>,
 }
 
-impl Limits {
-    fn answer(&mut self, tw: &Twitch, bid: &str, data: &Value) -> Option<(String, String)> {
+struct Command {
+    id: String,
+    uid: String,
+    user: String,
+    badges: Value,
+    trigger: String,
+    rule: Value,
+    track: Option<u64>,
+}
+
+impl Command {
+    fn parse(tw: &Twitch, bid: &str, data: &Value) -> Option<Self> {
         let event = &data["payload"]["event"];
         let id = event["message_id"].as_str()?;
         let uid = event["chatter_user_id"].as_str()?;
@@ -31,57 +41,173 @@ impl Limits {
                 .is_some_and(|s| s != bid)
             || uid.is_empty()
             || id.is_empty()
-            || self.seen.iter().any(|k| k == id)
-            || self
-                .sent
-                .is_some_and(|s| s.elapsed() < Duration::from_millis(1600))
         {
             return None;
         }
         let trigger = event["message"]["text"].as_str()?.trim().to_lowercase();
-        let mut engine = tw.engine.lock();
+        let engine = tw.engine.lock();
         let config = &engine.s["interaction"];
         if config["enabled"] != true {
             return None;
         }
-        let cmd = config["commands"]
+        let rule = config["commands"]
             .as_array()?
             .iter()
             .find(|r| r["on"] == true && string(r, "name").to_lowercase() == trigger)?;
-        let owner = uid == bid;
-        let moderator = has_badge(event, "moderator");
-        let allowed = owner
-            || match string(cmd, "access") {
-                "mods" => moderator,
-                "subs" => {
-                    moderator || has_badge(event, "subscriber") || has_badge(event, "founder")
-                }
-                "all" => true,
-                _ => false,
-            };
-        let interval = Duration::from_secs(cmd["cooldown"].as_u64()?.min(3600));
-        if !allowed
-            || self
-                .last
-                .get(&trigger)
-                .is_some_and(|t| t.elapsed() < interval)
+        Some(Self {
+            id: id.into(),
+            uid: uid.into(),
+            user: string(event, "chatter_user_name").into(),
+            badges: event["badges"].clone(),
+            trigger,
+            rule: rule.clone(),
+            track: engine.chat_track(),
+        })
+    }
+
+    async fn authorize(self, api: &Api) -> Option<Self> {
+        api.allowed(Audience::parse(&self.rule)?, &self.uid, Some(&self.badges))
+            .await
+            .ok()?
+            .then_some(self)
+    }
+}
+
+impl Limits {
+    // Freeze the viewer count on the first eligible vote for this track.
+    // Retry an offline/failed lookup after a short delay, never assume one viewer.
+    async fn viewers(&mut self, api: &Api, track: u64) -> Option<u64> {
+        if let Some((id, at, n)) = self.audience {
+            if id == track && (n.is_some() || at.elapsed() < Duration::from_secs(10)) {
+                return n;
+            }
+            if id != track {
+                self.ballots.clear();
+            }
+        }
+        let data = timeout(
+            Duration::from_secs(5),
+            api.request(
+                Method::GET,
+                "/streams",
+                &[("user_id", &api.bid)],
+                Value::Null,
+            ),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
+        let n = data
+            .as_ref()
+            .and_then(|v| {
+                v["data"]
+                    .as_array()?
+                    .iter()
+                    .find(|row| row["user_id"] == api.bid)?["viewer_count"]
+                    .as_u64()
+            })
+            .filter(|&n| n > 0);
+        self.audience = Some((track, Instant::now(), n));
+        n
+    }
+
+    async fn answer(&mut self, tw: &Twitch, api: &Api, msg: Command) -> Option<(String, String)> {
+        let Command {
+            id,
+            uid,
+            user,
+            trigger,
+            rule,
+            track,
+            ..
+        } = msg;
+        if self.seen.contains(&id) {
+            return None;
+        }
+        self.seen.push_back(id.clone());
+        if self.seen.len() > 256 {
+            self.seen.pop_front();
+        }
+        let action = string(&rule, "action");
+        let percent = if action == "skip" {
+            rule["vote_percent"].as_u64().unwrap_or(0)
+        } else {
+            0
+        };
+        let snapshot = if percent > 0
+            && let Some(track) = track
+        {
+            if tw.engine.lock().chat_track() != Some(track) {
+                return None;
+            }
+            self.viewers(api, track).await
+        } else {
+            None
+        };
+        let mut engine = tw.engine.lock();
+        let config = &engine.s["interaction"];
+        if config["enabled"] != true
+            || !config["commands"].as_array()?.contains(&rule)
+            || (action == "skip" && track != engine.chat_track())
         {
             return None;
         }
-        let action = string(cmd, "action").to_owned();
-        let reply = string(cmd, "reply").to_owned();
-        let response =
-            engine.chat_response(&action, &reply, string(event, "chatter_user_name"), uid)?;
+        let interval = Duration::from_secs(rule["cooldown"].as_u64()?.min(3600));
+        let limited = self
+            .sent
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(1600))
+            || self
+                .last
+                .get(&trigger)
+                .is_some_and(|t| t.elapsed() < interval);
+        let mut progress = None;
+        let mut won = false;
+        if percent > 0 && track.is_some() {
+            if let Some(viewers) = snapshot {
+                let min = rule["vote_min"].as_u64().unwrap_or(2).clamp(2, 1000);
+                let ballot = self
+                    .ballots
+                    .entry(trigger.clone())
+                    .or_insert_with(|| Ballot {
+                        needed: viewers.saturating_mul(percent).div_ceil(100).max(min),
+                        users: HashSet::new(),
+                    });
+                if ballot.users.len() as u64 >= ballot.needed || !ballot.users.insert(uid.clone()) {
+                    return None;
+                }
+                won = ballot.users.len() as u64 >= ballot.needed;
+                if !won {
+                    progress = Some(format!(
+                        "♫ {} · {} / {}",
+                        crate::i18n::text("Голоса за пропуск", "Skip votes"),
+                        ballot.users.len(),
+                        ballot.needed
+                    ));
+                }
+            } else {
+                progress = Some(
+                    crate::i18n::text(
+                        "♫ Не удалось узнать число зрителей. Попробуйте позже",
+                        "♫ Viewer count unavailable. Try again later",
+                    )
+                    .into(),
+                );
+            }
+        }
+        // Throttle progress messages, never the votes themselves or the winning reply.
+        if limited && !won {
+            return None;
+        }
+        let response = match progress {
+            Some(text) => text,
+            None => engine.chat_response(action, string(&rule, "reply"), &user, &uid)?,
+        };
         let now = Instant::now();
         self.sent = Some(now);
         self.last
             .retain(|_, t| t.elapsed() < Duration::from_secs(3600));
         self.last.insert(trigger, now);
-        self.seen.push_back(id.to_owned());
-        if self.seen.len() > 256 {
-            self.seen.pop_front();
-        }
-        Some((id.into(), response))
+        Some((id, response))
     }
 }
 
@@ -102,6 +228,8 @@ impl Twitch {
             };
             self.state.lock().chat_online = false;
             if changed {
+                limits.ballots.clear();
+                limits.audience = None;
                 continue;
             }
             if start.elapsed() > Duration::from_secs(60) {
@@ -109,7 +237,10 @@ impl Twitch {
             }
             tokio::select! {
                 _=sleep(Duration::from_secs(backoff))=>{},
-                _=self.chat_changed.notified()=>{},
+                _=self.chat_changed.notified()=>{
+                    limits.ballots.clear();
+                    limits.audience = None;
+                },
             }
             backoff = (backoff * 2).min(60);
         }
@@ -130,6 +261,23 @@ impl Twitch {
         .await?;
         self.state.lock().chat_online = true;
         let (tx, mut rx) = mpsc::channel::<(String, String)>(2);
+        let (incoming, commands) = mpsc::channel::<Command>(512);
+        let handle = async {
+            let checked = stream::unfold(commands, |mut rx| async move {
+                rx.recv().await.map(|cmd| (cmd, rx))
+            })
+            .map(|cmd| cmd.authorize(api))
+            .buffered(8);
+            tokio::pin!(checked);
+            while let Some(command) = checked.next().await {
+                let Some(command) = command else { continue };
+                if let Some(reply) = limits.answer(self, api, command).await
+                    && tx.send(reply).await.is_err()
+                {
+                    return;
+                }
+            }
+        };
         let send = async {
             while let Some((id, message)) = rx.recv().await {
                 let sent=api.request(Method::POST,"/chat/messages",&[],json!({
@@ -141,20 +289,20 @@ impl Twitch {
                         "Could not reply in Twitch chat",
                     ));
                 }
+                sleep(Duration::from_millis(1600)).await;
             }
         };
-        tokio::pin!(send);
+        tokio::pin!(send, handle);
         loop {
             let data = tokio::select! {
                 _=&mut send=>return Ok(()),
+                _=&mut handle=>return Ok(()),
                 data=timeout(conn.wait,frame(&mut conn.socket))=>data??,
             };
             match data["metadata"]["message_type"].as_str() {
                 Some("notification") => {
-                    if let Ok(permit) = tx.try_reserve()
-                        && let Some(reply) = limits.answer(self, &api.bid, &data)
-                    {
-                        permit.send(reply);
+                    if let Some(command) = Command::parse(self, &api.bid, &data) {
+                        let _ = incoming.try_send(command);
                     }
                 }
                 Some("session_reconnect") => {
@@ -174,8 +322,96 @@ impl Twitch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn only_enabled_authorized_commands_reply_to_local_chat_once() {
+    use crate::twitch::tests::mock_twitch;
+    use axum::{Json, Router, routing::get};
+
+    fn play(tw: &Twitch) {
+        let mut engine = tw.engine.lock();
+        engine.enqueue_manual(
+            json!({"url":"https://youtu.be/abcd1234567","title":"Test","duration":180}),
+        );
+        let eid = engine.snapshot()["personal_queue"][0]["eid"].clone();
+        engine
+            .command(&json!({"cmd":"play_now","eid":eid}))
+            .unwrap();
+        assert!(engine.chat_track().is_some());
+    }
+
+    fn vote(tw: &Twitch, uid: &str, id: &str) -> Command {
+        Command::parse(tw,"account",&json!({"payload":{"subscription":{"type":"channel.chat.message"},"event":{
+            "broadcaster_user_id":"account","chatter_user_id":uid,"message_id":id,"message":{"text":"!скип"},"badges":[]
+        }}})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn votes_count_through_cooldowns_once_per_user_and_never_cross_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tw, api) = mock_twitch(
+            dir.path(),
+            Router::new().route(
+                "/streams",
+                get(|| async { Json(json!({"data":[{"user_id":"account","viewer_count":9}]})) }),
+            ),
+        )
+        .await
+        .unwrap();
+        tw.engine.lock().s["interaction"] = json!({"enabled":true,"commands":[
+            {"on":true,"name":"!скип","action":"skip","access":"all","cooldown":20,"vote_percent":25,"vote_min":2}]});
+        let mut limits = Limits::default();
+        play(&tw);
+        let stale = vote(&tw, "user", "old");
+        let first = limits.answer(&tw, &api, vote(&tw, "a", "1")).await.unwrap();
+        assert!(first.1.ends_with("1 / 3"));
+        for (uid, id) in [("a", "2"), ("b", "1"), ("b", "3")] {
+            assert!(limits.answer(&tw, &api, vote(&tw, uid, id)).await.is_none());
+        }
+        assert_eq!(limits.ballots["!скип"].users.len(), 2);
+        assert!(tw.engine.lock().chat_track().is_some());
+        assert!(
+            limits
+                .answer(&tw, &api, vote(&tw, "c", "4"))
+                .await
+                .is_some()
+        );
+        assert!(tw.engine.lock().chat_track().is_none());
+        play(&tw);
+        assert!(limits.answer(&tw, &api, stale).await.is_none());
+        limits.answer(&tw, &api, vote(&tw, "a", "5")).await;
+        assert_eq!(limits.ballots["!скип"].users.len(), 1);
+        assert!(tw.engine.lock().chat_track().is_some());
+    }
+
+    #[tokio::test]
+    async fn missing_online_never_turns_a_vote_into_instant_skip() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tw, api) = mock_twitch(
+            dir.path(),
+            Router::new().route("/streams", get(|| async { Json(json!({"data":[]})) })),
+        )
+        .await
+        .unwrap();
+        tw.engine.lock().s["interaction"] = json!({"enabled":true,"commands":[
+            {"on":true,"name":"!скип","action":"skip","access":"all","cooldown":0,"vote_percent":1}]});
+        let mut limits = Limits::default();
+        play(&tw);
+        for uid in ["a", "b", "c"] {
+            limits.answer(&tw, &api, vote(&tw, uid, uid)).await;
+        }
+        assert!(limits.ballots.is_empty());
+        assert!(tw.engine.lock().chat_track().is_some());
+    }
+    async fn answer(
+        limits: &mut Limits,
+        tw: &Twitch,
+        api: &Api,
+        data: &Value,
+    ) -> Option<(String, String)> {
+        let msg = Command::parse(tw, &api.bid, data)?.authorize(api).await?;
+        limits.answer(tw, api, msg).await
+    }
+
+    #[tokio::test]
+    async fn only_enabled_authorized_commands_reply_to_local_chat_once() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = crate::App::new(dir.path());
         let mut limits = Limits::default();
@@ -183,23 +419,54 @@ mod tests {
           "broadcaster_user_id":"b","chatter_user_id":"u","chatter_user_name":"Alex",
           "message_id":"n","message":{"text":"!HI"},"badges":[]
         }}});
-        let answer = |l: &mut Limits, d: &Value| l.answer(&app.twitch, "b", d);
-        assert!(answer(&mut limits, &data).is_none());
+        let mut api = Api::mock(dir.path().join("mock.json"), String::new()).unwrap();
+        api.bid = "b".into();
+        assert!(
+            answer(&mut limits, &app.twitch, &api, &data)
+                .await
+                .is_none()
+        );
         app.inner.lock().s["interaction"] = json!({"enabled":true,"commands":[
             {"name":"!hi","on":true,"action":"reply","reply":"Hi {user}","access":"mods","cooldown":20}]});
-        assert!(answer(&mut limits, &data).is_none());
+        assert!(
+            answer(&mut limits, &app.twitch, &api, &data)
+                .await
+                .is_none()
+        );
         data["payload"]["event"]["badges"] = json!([{"set_id":"moderator"}]);
         data["payload"]["event"]["source_broadcaster_user_id"] = json!("foreign");
-        assert!(answer(&mut limits, &data).is_none());
+        assert!(
+            answer(&mut limits, &app.twitch, &api, &data)
+                .await
+                .is_none()
+        );
         data["payload"]["event"]["source_broadcaster_user_id"] = Value::Null;
-        assert_eq!(answer(&mut limits, &data).unwrap().1, "♫ Hi Alex");
+        assert_eq!(
+            answer(&mut limits, &app.twitch, &api, &data)
+                .await
+                .unwrap()
+                .1,
+            "♫ Hi Alex"
+        );
         limits.sent = None;
         limits.last.clear();
-        assert!(answer(&mut limits, &data).is_none());
+        assert!(
+            answer(&mut limits, &app.twitch, &api, &data)
+                .await
+                .is_none()
+        );
         data["payload"]["event"]["message_id"] = json!("n2");
-        assert!(answer(&mut limits, &data).is_some());
+        assert!(
+            answer(&mut limits, &app.twitch, &api, &data)
+                .await
+                .is_some()
+        );
         limits.sent = None;
         data["payload"]["event"]["message_id"] = json!("n3");
-        assert!(answer(&mut limits, &data).is_none());
+        assert!(
+            answer(&mut limits, &app.twitch, &api, &data)
+                .await
+                .is_none()
+        );
     }
 }

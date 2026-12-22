@@ -45,8 +45,9 @@ equal and double tempo while preserving the order of tied tracks.
 
 One playlist job runs per player. A serial scan used to wait for each
 lookup, both FFmpeg reads and CPU measurement before starting the next
-song. Up to four tracks can now be in flight, with at most two concurrent
-FFmpeg sampling operations. The loudness writer takes both permits so gain
+song. Up to five tracks can now be in flight, with two to four concurrent
+FFmpeg sampling operations depending on available processors. The
+loudness writer takes all permits so gain
 snapshots stay serialized. Playback does not take these permits. Each
 track has a 40 second budget.
 
@@ -55,6 +56,14 @@ restart of the same unchanged playlist reuses successful measurements
 even after cancellation. Invalid profiles are retried. The last job's
 profiles stay in memory until a different playlist runs or the player
 closes. Luma retains no analysis recording and writes no analysis database.
+
+Previously, starting another playlist or restarting Luma caused a repeat
+scan even when mixes in the library already held the measurements. The
+worker now matches canonical recording URLs against saved mixes, rejecting
+malformed keys and known durations that differ by more than one second.
+Deleting all copies with annotations discards that persistent reuse.
+Direct audio uses the first decoder for both duration and opening samples.
+YouTube analysis accepts an audio-only result without a second video lookup.
 
 ## Progress and cancellation
 
@@ -82,12 +91,13 @@ The ignored FFmpeg tests use loopback WAV files and a cached recording
 with separate intro and outro windows. Run them with
 `cargo test --locked engine::harmonic -- --include-ignored`.
 
-The delayed loopback fixture measured 4.35 seconds before and 2.08–2.13
-seconds after the change on 12 short WAV files. With
-`CP_PLAYER_MIX_SAMPLES=424`, the first four completions predicted another
-90 seconds. The full run took 67.87 seconds. Reordering the same snapshot
-took about 15 ms without additional HTTP requests. These measurements
-include a local simulated delay, not real provider or network latency.
+The delayed loopback fixture with `CP_PLAYER_MIX_SAMPLES=424` took 67.87
+seconds with two slots and separate probes. With four slots and one
+request per file it took 17.56 seconds in BPM mode and 17.35 seconds in
+Smart mode. Reordering the same snapshot took about 15 ms. A new player
+sorted the original playlist in Smart mode in 38–39 ms with the HTTP
+server stopped. These short synthetic WAV
+files and simulated network delay do not predict provider latency.
 The cancellation test blocks one file until another is analyzed, then
 restarts without publishing an incomplete playlist. The browser check
 covered narrow and wide layouts, both languages and a simulated 424-song job.

@@ -469,6 +469,10 @@ fn missing_format(error: &anyhow::Error) -> bool {
 }
 
 async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
+    lookup_one(q, proxy, light, false).await
+}
+
+async fn lookup_one(q: &str, proxy: &str, light: bool, analysis: bool) -> Result<Value> {
     let mut opts = vec!["--no-playlist", "--playlist-items", "1"];
     if light {
         opts.extend([
@@ -476,6 +480,8 @@ async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
             "--extractor-args",
             "youtube:player_skip=js;skip=dash,hls",
         ]);
+    } else if analysis {
+        opts.extend(["-f", "ba/b"]);
     } else {
         opts.extend(["-f", FORMAT]);
     }
@@ -514,18 +520,19 @@ async fn one(q: &str, proxy: &str, light: bool) -> Result<Value> {
         "--socket-timeout",
         "6",
     ]);
-    with_manifests(lookup(&quick).await, lookup(&opts), proxy).await
+    with_manifests(lookup(&quick).await, lookup(&opts), proxy, !analysis).await
 }
 
 async fn with_manifests(
     quick: Result<Value>,
     full: impl Future<Output = Result<Value>>,
     proxy: &str,
+    need_clip: bool,
 ) -> Result<Value> {
     let audio_only = match quick {
         Ok(info) if live(&info) => return Ok(info),
         Ok(info) => match parse_track(&info, proxy) {
-            Ok(track) if track.video.is_some() => return Ok(info),
+            Ok(track) if !need_clip || track.video.is_some() => return Ok(info),
             Ok(_) => info,
             Err(_) => return full.await,
         },
@@ -719,6 +726,11 @@ pub async fn resolve(page: &str, proxy: &str) -> Result<Track> {
     parse_track(&one(page, proxy, false).await?, proxy)
 }
 
+pub(crate) async fn analysis_track(page: &str, proxy: &str) -> Result<Track> {
+    ensure!(http(page), "invalid track link");
+    parse_track(&lookup_one(page, proxy, false, true).await?, proxy)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -762,29 +774,51 @@ mod tests {
         let audio = json!({"url":"https://cdn.test/a", "vcodec":"none", "acodec":"opus"});
         let video = json!({"url":"https://cdn.test/v", "vcodec":"avc1", "acodec":"none"});
         let both = json!({"requested_formats":[audio, video]});
-        let complete = with_manifests(Ok(both.clone()), async { panic!("duplicate lookup") }, "")
-            .await
-            .unwrap();
+        let complete = with_manifests(
+            Ok(both.clone()),
+            async { panic!("duplicate lookup") },
+            "",
+            true,
+        )
+        .await
+        .unwrap();
         assert_eq!(complete, both);
+        assert_eq!(
+            with_manifests(
+                Ok(audio.clone()),
+                async { panic!("mix analysis requested video") },
+                "",
+                false
+            )
+            .await
+            .unwrap(),
+            audio
+        );
         for partial in [&audio, &video] {
             assert_eq!(
-                with_manifests(Ok(partial.clone()), async { Ok(both.clone()) }, "")
+                with_manifests(Ok(partial.clone()), async { Ok(both.clone()) }, "", true)
                     .await
                     .unwrap(),
                 both
             );
         }
         assert_eq!(
-            with_manifests(Ok(audio.clone()), async { anyhow::bail!("timeout") }, "")
-                .await
-                .unwrap(),
+            with_manifests(
+                Ok(audio.clone()),
+                async { anyhow::bail!("timeout") },
+                "",
+                true
+            )
+            .await
+            .unwrap(),
             audio
         );
         assert!(
             with_manifests(
                 Ok(audio),
                 async { Err(Unavailable("rights".into()).into()) },
-                ""
+                "",
+                true
             )
             .await
             .is_err()

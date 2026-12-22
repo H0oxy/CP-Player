@@ -2715,6 +2715,8 @@ mod tests {
         let post = |d| post_request("/api/settings", d);
         let initial = json_response(&router, get()).await;
         assert_eq!(initial["ducking_status"], "off");
+        assert_eq!(initial["ducking_hold_ms"], 1200);
+        assert_eq!(initial["ducking_release_ms"], 900);
         assert!(initial["input_devices"].is_array());
         assert_eq!(initial["crossfade_seconds"], 5);
         assert_eq!(initial["crossfade_curve"], "auto");
@@ -2734,6 +2736,10 @@ mod tests {
             json!({"ducking_threshold":-9}),
             json!({"ducking_reduction":2}),
             json!({"ducking_reduction":31}),
+            json!({"ducking_hold_ms":199}),
+            json!({"ducking_hold_ms":4001}),
+            json!({"ducking_release_ms":99}),
+            json!({"ducking_release_ms":3001}),
         ] {
             let res = router.clone().oneshot(post(invalid)).await.unwrap();
             assert_eq!(res.status(), StatusCode::BAD_REQUEST);
@@ -2742,6 +2748,7 @@ mod tests {
         let prefs = json!({
             "ducking":true, "ducking_device":"fixture", "ducking_threshold":-45,
             "ducking_reduction":16, "ducking_monitor":true, "crossfade_seconds":10,
+            "ducking_hold_ms":1800, "ducking_release_ms":1300,
             "crossfade_curve":"rise", "crossfade_bass":false, "crossfade_beat":false
         });
         assert_eq!(

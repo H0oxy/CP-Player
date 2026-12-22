@@ -1,4 +1,5 @@
 //! Device login, Helix rewards and EventSub for the local control panel.
+pub(crate) mod access;
 mod api;
 mod credentials;
 mod eventsub;
@@ -167,6 +168,7 @@ impl Twitch {
         json!({
             "login":login, "online":s.online, "busy":s.busy, "code":s.code, "client_id":client_id,
             "chat_access":s.api.as_ref().is_some_and(|a|a.chat), "chat_online":s.chat_online,
+            "role_scopes":s.api.as_ref().map(|a| &a.granted),
             "rewards":s.rewards.iter().map(reward_view).collect::<Vec<_>>(),
             "unlinked":s.unlinked.iter().map(reward_view).collect::<Vec<_>>(),
             "points_unavailable":s.points_retry.is_some(), "unsaved":s.unsaved
@@ -238,7 +240,12 @@ impl Twitch {
 
     async fn connect(&self, cid: String, interactive: bool) -> Result<Option<Arc<Api>>> {
         let mut api = Api::new(cid, self.path())?;
-        api.request_chat = self.engine.lock().s["interaction"]["enabled"] == true;
+        {
+            let engine = self.engine.lock();
+            let config = &engine.s["interaction"];
+            api.request_chat = config["enabled"] == true;
+            api.role_scopes = access::scopes(config);
+        }
         if !self.login(&mut api, interactive).await? {
             return Ok(None);
         }

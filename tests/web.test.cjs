@@ -1046,6 +1046,40 @@ test("stream history exports the selected OBS session without sending track URLs
   assert.ok(!op.tracks);
 });
 
+test("chat vote threshold, follower ages and point access save independently",async()=>{
+  const {run,get,posts}=await page("panel",{"/api/state":{instance:22,rev:3,queue:[],notices:[]},
+    "/api/twitch":{login:"demo",chat_access:true,role_scopes:[]},
+    "/api/cmd":{ok:true,instance:22,lists:[{id:"l",name:"Songs",length:25}],role_scopes:["moderator:read:followers"]}});
+  run('openSheet("social")');
+  await new Promise(resolve=>setImmediate(resolve));
+  const host=get("extra-tools"),spin=host.children[2],chat=host.children[5],rule=host.children[6].lastChild;
+  const select=(el,value)=>{el.value=value;el.onchange();};
+  const set=(el,value)=>{el.value=value;el.oninput();};
+  select(spin.firstChild,"l");
+  spin.children[1].firstChild.checked=true;spin.children[1].firstChild.onchange();
+  const access=spin.children[2];
+  select(access.firstChild.lastChild,"vip");
+  assert.ok(access.lastChild.classList.contains("hidden"));
+  const opts=rule.children[4];
+  select(opts.firstChild.firstChild.lastChild,"followers");
+  assert.ok(!opts.firstChild.lastChild.classList.contains("hidden"));
+  set(opts.firstChild.lastChild.lastChild,"14");
+  select(opts.children[1].lastChild,"vote");
+  assert.equal(opts.children[2].lastChild.value,"25");
+  set(opts.children[2].lastChild,"33");set(opts.children[3].lastChild,"4");
+  const enable=chat.firstChild.firstChild;
+  enable.checked=true;enable.onchange();
+  await host.lastChild.lastChild.onclick();
+  const {roulette,commands}=posts.at(-1).config;
+  assert.equal(roulette.access,"vip");
+  assert.equal(roulette.points,true);
+  assert.equal(commands[4].access,"followers");
+  assert.equal(commands[4].follow_days,14);
+  assert.equal(commands[4].vote_percent,33);
+  assert.equal(commands[4].vote_min,4);
+  assert.match(chat.children[1].textContent,/войдите в Twitch заново/);
+});
+
 test("the last transition keeps its recorded curves and a shared amplitude scale",async()=>{
   const preview={curve:"linear",bass:false,seconds:4,incoming:[.2],outgoing:[.8]};
   const {run,get}=await page("panel",{"/api/state":{instance:22,rev:3,queue:[],notices:[]},

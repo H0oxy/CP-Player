@@ -22,7 +22,6 @@ const OFF: u8 = 0;
 const OPENING: u8 = 1;
 const LISTENING: u8 = 2;
 const FAILED: u8 = 3;
-const HOLD_MS: u64 = 300;
 
 pub fn inputs() -> Vec<String> {
     cpal::default_host()
@@ -38,6 +37,8 @@ struct State {
     status: AtomicU8,
     start: Instant,
     voice_until: AtomicU64,
+    hold_ms: AtomicU64,
+    release_step: AtomicU32,
     threshold: AtomicU32,
     reduction: AtomicU32,
     monitor: AtomicBool,
@@ -55,6 +56,8 @@ impl Default for Ducker {
             status: AtomicU8::new(OFF),
             start: Instant::now(),
             voice_until: AtomicU64::new(0),
+            hold_ms: AtomicU64::new(1200),
+            release_step: AtomicU32::new(0),
             threshold: AtomicU32::new(0),
             reduction: AtomicU32::new(1f32.to_bits()),
             monitor: AtomicBool::new(false),
@@ -71,9 +74,16 @@ impl Ducker {
         self.0
             .threshold
             .store(10f32.powf(threshold / 10.).to_bits(), Relaxed);
+        let floor = 10f32.powf(-reduction / 20.);
+        self.0.reduction.store(floor.to_bits(), Relaxed);
         self.0
-            .reduction
-            .store(10f32.powf(-reduction / 20.).to_bits(), Relaxed);
+            .hold_ms
+            .store(s["ducking_hold_ms"].as_u64().unwrap_or(1200), Relaxed);
+        let release = s["ducking_release_ms"].as_u64().unwrap_or(900) as f32;
+        self.0.release_step.store(
+            ((1. - floor) * 1000. / (RATE as f32 * release)).to_bits(),
+            Relaxed,
+        );
         self.0.monitor.store(s["ducking_monitor"] == true, Relaxed);
         let selected = (s["ducking"] == true)
             .then(|| s["ducking_device"].as_str().unwrap_or_default().to_owned());
@@ -188,7 +198,7 @@ impl Ducker {
             move |samples: &[T], _| {
                 let threshold = f32::from_bits(self.0.threshold.load(Relaxed));
                 if meter.active(samples, threshold) {
-                    self.0.voice_until.store(self.millis() + HOLD_MS, Relaxed);
+                    self.extend_voice(self.millis());
                 }
             },
             move |error| {
@@ -202,6 +212,12 @@ impl Ducker {
         )?;
         stream.play()?;
         Ok(stream)
+    }
+
+    fn extend_voice(&self, now: u64) {
+        self.0
+            .voice_until
+            .store(now + self.0.hold_ms.load(Relaxed), Relaxed);
     }
 
     pub(super) fn block(&self, separate: bool) -> Block<'_> {
@@ -225,17 +241,19 @@ impl Ducker {
             bypass: target == 1. && gains == [1., 1.],
             gains,
             targets: [own, target],
+            release_step: f32::from_bits(self.0.release_step.load(Relaxed)),
         }
     }
 }
 
 // Require two consecutive 10 ms windows above threshold so one click
-// cannot trigger a half-second fade. Windows can span input callbacks.
+// cannot trigger a fade. Windows can span input callbacks.
 struct Meter {
     window: usize,
     count: usize,
     power: f64,
     hot: bool,
+    tail: u8,
 }
 
 impl Meter {
@@ -245,6 +263,7 @@ impl Meter {
             count: 0,
             power: 0.,
             hot: false,
+            tail: 0,
         }
     }
 
@@ -258,8 +277,17 @@ impl Meter {
             self.power += x * x;
             self.count += 1;
             if self.count == self.window {
-                let above = self.power > f64::from(threshold) * self.window as f64;
-                active |= self.hot && above;
+                let limit = f64::from(threshold) * self.window as f64;
+                let above = self.power > limit;
+                // Follow quieter syllables (down to -6 dB) for at most 250 ms
+                // after confirmed speech. Room tone cannot extend this window.
+                if self.hot && above {
+                    self.tail = 25;
+                    active = true;
+                } else if self.tail > 0 {
+                    self.tail -= 1;
+                    active |= self.power > limit * 0.25;
+                }
                 self.hot = above;
                 self.count = 0;
                 self.power = 0.;
@@ -276,6 +304,7 @@ pub(super) struct Block<'a> {
     bypass: bool,
     gains: [f32; 2],
     targets: [f32; 2],
+    release_step: f32,
 }
 
 impl Block<'_> {
@@ -287,7 +316,7 @@ impl Block<'_> {
             *gain = if target < *gain {
                 (*gain - 1. / (RATE as f32 * 0.030)).max(target)
             } else {
-                (*gain + 1. / (RATE as f32 * 0.500)).min(target)
+                (*gain + self.release_step).min(target)
             };
         }
         (scale(frame, self.gains[0]), scale(frame, self.gains[1]))

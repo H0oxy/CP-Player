@@ -2,6 +2,7 @@
 //! private track links to a chat command.
 use super::*;
 use crate::i18n::text;
+use crate::twitch::access::{Audience, scopes};
 use anyhow::ensure;
 #[cfg(test)]
 mod tests;
@@ -70,7 +71,8 @@ impl Engine {
             .iter()
             .map(|p| json!({"id":p.id,"name":p.name,"length":p.tracks.len()}))
             .collect();
-        json!({"instance":self.instance,"bans":bans,"config":self.s["interaction"],"lists":lists})
+        json!({"instance":self.instance,"bans":bans,"config":self.s["interaction"],"lists":lists,
+            "role_scopes":scopes(&self.s["interaction"])})
     }
 
     pub fn save_interaction(&mut self, data: &Value) -> Result<()> {
@@ -83,6 +85,7 @@ impl Engine {
             data["enabled"].is_boolean()
                 && r["points"].is_boolean()
                 && r["donations"].is_boolean()
+                && Audience::points(r).is_some()
                 && word(string(r, "trigger"))
                 && r["reward"].is_string()
                 && string(r, "reward").len() <= 128
@@ -113,7 +116,13 @@ impl Engine {
                         string(row, "action"),
                         "track" | "link" | "queue" | "when" | "skip" | "reply"
                     )
-                    && matches!(string(row, "access"), "all" | "mods" | "owner" | "subs")
+                    && Audience::parse(row).is_some()
+                    && row
+                        .get("vote_percent")
+                        .is_none_or(|v| v.as_u64().is_some_and(|n| n <= 100))
+                    && row
+                        .get("vote_min")
+                        .is_none_or(|v| v.as_u64().is_some_and(|n| (2..=1000).contains(&n)))
                     && row["cooldown"].as_u64().is_some_and(|s| s <= 3600)
                     && row["reply"].is_string()
                     && string(row, "reply").chars().count() <= 350
@@ -231,7 +240,7 @@ impl Engine {
         user_id: Option<&str>,
         reward: &str,
         query: String,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<(String, Audience)>)> {
         let item = self.checking.get_mut(oid).context("missing order")?;
         item.requester_id = user_id.unwrap_or("").chars().take(64).collect();
         self.check_viewer(&self.checking[oid])?;
@@ -240,9 +249,12 @@ impl Engine {
             && ((!reward.is_empty() && r["reward"] == reward)
                 || (string(r, "reward").is_empty() && roulette_trigger(&self.s, &query, "points")))
         {
-            return self.spin();
+            let role = Audience::points(r).context("invalid roulette audience")?;
+            let check =
+                (role != Audience::All).then(|| (self.checking[oid].requester_id.clone(), role));
+            return Ok((self.spin()?, check));
         }
-        Ok(query)
+        Ok((query, None))
     }
 
     pub(super) fn spin(&self) -> Result<String> {
@@ -305,6 +317,10 @@ impl Engine {
 
     pub(super) fn after_request(before: Option<f64>, item: &Entry) -> Option<f64> {
         (item.duration() > 0.).then_some(before? + (item.duration() - item.resume_at).max(0.))
+    }
+
+    pub fn chat_track(&self) -> Option<u64> {
+        self.current.as_ref().map(|_| self.track_epoch)
     }
 
     pub fn chat_response(

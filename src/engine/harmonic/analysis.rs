@@ -51,6 +51,42 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    // Older Luma mixes already store the measurements. Validate the
+    // annotations before using them in Camelot arithmetic or scoring.
+    pub(super) fn stored(row: &Value) -> Option<Self> {
+        let edge = |field: &str| {
+            row[field]
+                .as_f64()
+                .filter(|v| (0.0..=24.).contains(v))
+                .map(|v| (v * 10.).round() as u16)
+        };
+        let intro = edge("mix_intro");
+        let outro = edge("mix_outro");
+        if intro.is_none() && outro.is_none() {
+            return None;
+        }
+        let key = row["mix_key"].as_str().and_then(|s| {
+            let mode = s.chars().last()?;
+            let number = s.strip_suffix(mode)?.parse::<u8>().ok()?;
+            ((1..=12).contains(&number) && matches!(mode, 'A' | 'B')).then_some((number, mode))
+        });
+        let bpm = row["mix_bpm"]
+            .as_u64()
+            .filter(|n| (1..=400).contains(n))
+            .map(|n| n as u32);
+        if (row.get("mix_key").is_some() && key.is_none())
+            || (row.get("mix_bpm").is_some() && bpm.is_none())
+        {
+            return None;
+        }
+        Some(Self {
+            bpm,
+            key,
+            intro,
+            outro,
+        })
+    }
+
     pub fn valid(self) -> bool {
         self.intro.is_some() || self.outro.is_some()
     }

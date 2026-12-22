@@ -15,6 +15,26 @@ fn synthetic(hz: [f64; 3], bpm: usize, lead: usize, tail: usize) -> Vec<u8> {
 }
 
 #[test]
+fn saved_profiles_follow_canonical_recordings_and_reject_bad_annotations() {
+    let rows = vec![
+        json!({"url":"https://youtu.be/abcd1234567","duration":180,"mix_key":"8A","mix_bpm":125,"mix_intro":0.1,"mix_outro":1.2}),
+        json!({"url":"https://example.test/other","duration":120,"mix_intro":0.3}),
+        json!({"url":"https://example.test/bad","mix_key":"99A","mix_intro":0.0}),
+    ];
+    let tracks = vec![
+        json!({"url":"https://example.test/other","duration":200}),
+        json!({"url":"https://www.youtube.com/watch?v=abcd1234567","duration":180}),
+        json!({"url":"https://example.test/bad"}),
+    ];
+    let found = reuse(vec![Arc::new(rows)], &tracks, &[0, 1, 2]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, 1);
+    assert_eq!(found[0].1.bpm, Some(125));
+    assert_eq!(found[0].1.key, Some((8, 'A')));
+    assert_eq!(found[0].1.outro, Some(12));
+}
+
+#[test]
 fn recognizes_synthetic_tempo_relative_keys_and_soft_sections() {
     for (hz, bpm, key) in [
         ([261.63, 329.63, 392.00], 120, (8, 'B')),
@@ -198,8 +218,10 @@ async fn shutdown_cancels_analysis_waiting_for_the_shared_ffmpeg_slot() {
     let (app, _) = crate::App::new(dir.path());
     let inner = &app.inner;
     let cache = inner.lock().cache.clone();
-    let slot = cache.analysis_slot().await;
-    let other = cache.analysis_slot().await;
+    let mut slots = Vec::new();
+    for _ in 0..*crate::media::ANALYSIS_SLOTS {
+        slots.push(cache.analysis_slot().await);
+    }
     {
         let mut e = inner.lock();
         let pid = e.lib.active.clone();
@@ -216,8 +238,7 @@ async fn shutdown_cancels_analysis_waiting_for_the_shared_ffmpeg_slot() {
     tokio::task::yield_now().await;
     assert_eq!(inner.lock().harmonic_status()["processed"], 0);
     inner.lock().stop_harmonic();
-    drop(slot);
-    drop(other);
+    drop(slots);
     tokio::task::yield_now().await;
     assert_eq!(inner.lock().harmonic_status()["state"], "cancelled");
     assert_eq!(inner.lock().lib.lists.len(), 1);
@@ -312,7 +333,7 @@ async fn bounded_analysis_keeps_track_order_and_reuses_finished_work() {
         let mut e = inner.lock();
         e.s["music_sites"] = json!(["127.0.0.1"]);
         assert_eq!(e.lib.add(&pid, songs), count);
-        e.harmonic_start(inner.clone(), &pid, "bpm");
+        e.harmonic_start(inner.clone(), &pid, "smart");
     }
     let estimate = timeout(Duration::from_secs(12), async {
         loop {
@@ -341,14 +362,26 @@ async fn bounded_analysis_keeps_track_order_and_reuses_finished_work() {
     let output = result["result_pid"].as_str().unwrap();
     let tracks = inner.lock().lib.get(output).unwrap().tracks.clone();
     assert!(tracks.iter().enumerate().all(|(i, t)| t["title"] == i));
-    assert_eq!(peak.load(SeqCst), 2);
+    assert!((2..=*crate::media::ANALYSIS_SLOTS).contains(&peak.load(SeqCst)));
+    assert_eq!(hits.load(SeqCst), count);
     let requests = hits.load(SeqCst);
     let started = Instant::now();
     inner.lock().harmonic_start(inner.clone(), &pid, "key");
     assert_eq!(finished(inner).await["analyzed"], count);
     eprintln!("repeat: {:?}", started.elapsed());
     assert_eq!(hits.load(SeqCst), requests);
+    // No original Job object or server is needed to reuse saved measurements.
     task.abort();
+    let (fresh, _) = crate::App::new(dir.path());
+    let started = Instant::now();
+    fresh
+        .inner
+        .lock()
+        .harmonic_start(fresh.inner.clone(), &pid, "smart");
+    let result = finished(&fresh.inner).await;
+    assert_eq!(result["analyzed"], count, "{result}");
+    eprintln!("after restart: {:?}", started.elapsed());
+    assert_eq!(hits.load(SeqCst), requests);
 }
 
 #[tokio::test]
@@ -462,6 +495,15 @@ async fn offline_cache_analyzes_separate_head_and_tail_windows() {
     let task = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let cache = Cache::new(dir.path());
+    let (_, head) = timeout(
+        Duration::from_secs(8),
+        music::direct::sample(&page, "", "wav"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(head.len(), 24 * 16000);
+    assert_eq!(&head, &pcm[..24 * 16000]);
     let track = music::direct::playlist(&page, &json!({"music_sites":["127.0.0.1"]}))
         .await
         .unwrap();

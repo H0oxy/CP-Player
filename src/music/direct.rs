@@ -4,7 +4,8 @@ use super::*;
 use crate::media::Prepared;
 use parking_lot::Mutex;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader, Lines};
+use tokio::process::{Child, ChildStderr};
 
 // Don't park remote connections behind earlier songs, validation or pause.
 // Only an immediate start can consume this one-shot decoder.
@@ -111,8 +112,16 @@ fn failed(line: &str) -> bool {
         .any(|tag| line.contains(tag))
 }
 
-async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
+async fn open_file(
+    page: &str,
+    proxy: &str,
+    format: &str,
+    analysis: bool,
+) -> Option<(Track, Child, Lines<BufReader<ChildStderr>>)> {
     let mut cmd = command("ffmpeg");
+    if analysis {
+        cmd.args(["-filter_threads", "1", "-threads", "1"]);
+    }
     cmd.args([
         "-hide_banner",
         "-nostdin",
@@ -137,9 +146,13 @@ async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
     }
     crate::media::reconnect(&mut cmd);
     input(&mut cmd, format);
-    cmd.args([
-        "-i", page, "-map", "0:a:0", "-ac", "2", "-ar", "44100", "-f", "s16le", "pipe:1",
-    ]);
+    cmd.args(["-i", page, "-map", "0:a:0"]);
+    if analysis {
+        cmd.args(["-ac", "1", "-ar", "8000", "-t", "48"]);
+    } else {
+        cmd.args(["-ac", "2", "-ar", "44100"]);
+    }
+    cmd.args(["-f", "s16le", "pipe:1"]);
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -162,14 +175,56 @@ async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
             return None;
         }
     };
-    let errors = tokio::spawn(crate::media::decoder_errors(lines, failed));
-    let pcm = Prepared::from_probe(child, errors, seconds).await?;
     let info = json!({"url":page,"webpage_url":page,
         "duration":seconds,"vcodec":"none","acodec":format});
     let mut track = parse_track(&info, proxy).ok()?;
     track.meta["direct_format"] = json!(format);
+    Some((track, child, lines))
+}
+
+async fn decode(page: &str, proxy: &str, format: &str) -> Option<Track> {
+    let (mut track, child, lines) = open_file(page, proxy, format, false).await?;
+    let seconds = track.meta["duration"].as_f64()?;
+    let errors = tokio::spawn(crate::media::decoder_errors(lines, failed));
+    let pcm = Prepared::from_probe(child, errors, seconds).await?;
     track.initial = Some(Initial::new(pcm));
     Some(track)
+}
+
+// Keep the first decoded window instead of starting another FFmpeg and
+// fetching the same URL again. Use the same fixed demuxer as playback.
+pub(crate) async fn sample(
+    page: &str,
+    proxy: &str,
+    format: &'static str,
+) -> Option<(Track, Vec<u8>)> {
+    let (track, mut child, lines) =
+        timeout(Duration::from_secs(4), open_file(page, proxy, format, true))
+            .await
+            .ok()??;
+    let duration = track.meta["duration"].as_f64()?;
+    let limit = if duration <= 48. {
+        48 * 16000
+    } else {
+        24 * 16000
+    };
+    let mut pcm = Vec::with_capacity(limit);
+    let mut stdout = child.stdout.take()?.take(limit as u64);
+    let read = async {
+        stdout.read_to_end(&mut pcm).await.ok()?;
+        if pcm.len() == limit && duration > 48. {
+            child.kill().await.ok()?;
+        } else if !child.wait().await.ok()?.success() {
+            return None;
+        }
+        Some(())
+    };
+    let (done, errors) = tokio::join!(read, crate::media::decoder_errors(lines, failed));
+    done?;
+    if pcm.is_empty() || !errors.ok()?.is_empty() {
+        return None;
+    }
+    Some((track, pcm))
 }
 
 pub async fn playlist(page: &str, settings: &Value) -> Option<Track> {
