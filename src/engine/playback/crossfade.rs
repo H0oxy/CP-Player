@@ -192,12 +192,21 @@ pub(super) async fn drain(
             if !playback.can_overlap() {
                 return None;
             }
+            // Downsample the intro before plan_fade waits for the device cursor.
+            // Keep the original capture empty: Next or EOF can still take this
+            // decoder and feed the same bytes through normal playback.
+            let mut capture = start.capture.as_ref().and_then(|_| {
+                inner.lock().profiles.capture(&start.key, start.expected)
+            });
+            if let Some(tap) = &mut capture {
+                tap.feed(bytes);
+            }
             let window = if smart { budget } else { duration };
             let Some(plan) = playback.plan_fade(bytes, window, smart).await else {
                 soften();
                 return None;
             };
-            if let Some(tap) = &mut start.capture { tap.feed(bytes); }
+            start.capture = capture;
             Some(plan)
         } => Some(plan),
     };

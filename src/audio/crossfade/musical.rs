@@ -129,6 +129,19 @@ fn quiet_release_and_strong_intro_exchange_bass_over_about_two_bars() {
 }
 
 #[test]
+fn very_loud_entrance_keeps_rising_after_the_bass_exchange() {
+    let old = music(150, true, 0.27, 0.06);
+    let new = music(150, false, 1., 1.);
+    let plan = Plan::new(&old, &new, 10 * RATE).unwrap();
+    assert_eq!(plan.info["style"], "highpass", "{}", show(&plan));
+    let n = plan.curve.len() - 1;
+    assert!(plan.curve[n / 4][1] < 0.6);
+    assert!(plan.curve[n / 2][1] < 0.85);
+    assert!(plan.curve[3 * n / 4][1] > 0.85);
+    assert_eq!(plan.curve[n][1], 1.);
+}
+
+#[test]
 fn long_beatless_fades_meet_while_both_tracks_are_still_audible() {
     // Independent tones on opposite channels allow measuring both
     // contributions after the actual callback, including bass transfer.

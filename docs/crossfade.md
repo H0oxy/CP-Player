@@ -68,15 +68,29 @@ on decoded stereo PCM at 44.1 kHz, off the audio thread.
   the reference. Keep 1.75 seconds of a swell or 1.25 seconds of a
   release around this threshold. A steep drop into noise keeps half a
   second. This works even without a beat and leaves an internal breakdown
-  alone if a loud section follows. The incoming clock includes the skipped
+  alone if a loud section follows. Compare the outer and inner thirds
+  of a sustained quiet passage before treating it as a long fade. Keep
+  the steady part of a quiet ending and at least half the active part
+  of a steady introduction during this step. The incoming clock includes the skipped
   intro. The panel reports both cuts. Audio files stay intact.
 - Estimate tempo between 60 and 200 BPM by autocorrelation of attacks.
   Require four attacks. Try low-frequency attacks when the full-band
-  envelope has no reliable pulse. For similar tempos compare patterns of
+  envelope has no reliable pulse. If both estimates fail during playback,
+  measure rises across total energy, bass and adjacent-sample differences
+  in both channels. Require at least seven supporting peaks distributed
+  over half the available passage. This extra pass uses the playback
+  buffers only and adds no work to playlist analysis.
+  For similar tempos compare patterns of
   strong and weak beats up to three beats apart and align a beat near
   the middle. Half and double tempos can align on alternating beats.
+  Require at least three corresponding attacks spanning a third of the
+  actual overlap. A lone coincidence cannot justify a rhythmic match.
 - In the absence of a match, five seconds is the starting duration.
   A sustained release or a rising entrance can extend it to nine.
+  When the projected mix has a dip or jump of 2.5 dB or more, try
+  longer overlaps in half-second steps up to the same limit. Estimate
+  power in one-second windows using the planned gain curve. Prefer
+  smaller steps and shallower dips, with a penalty for added duration.
   Compare the first and final thirds of the selected overlap. Adjust
   the midpoint and let one source fill space left by the other's
   natural fade. Neither gain exceeds unity. Avoid chasing individual
@@ -106,6 +120,17 @@ Prefer an eight-beat overlap for a short change. Allow sixteen beats
 for a longer build when the release and the buffered segments support
 it. These are targets in 4/4. Four bars at 84 BPM take 11.43 seconds.
 
+When the natural edges lack a clear handoff and both grids are steady,
+try pairs of interior beats. Compare sustained levels, changes in bass
+and brightness, and shared accents around each candidate. Consider
+8, 16 and 32 pulses so a double-time estimate can still cover four
+bars. A longer build needs a continuing low end and fading brightness.
+Look for a rising section before skipping an audible introduction.
+Reject exits followed by returning loud material. Limit additional
+cuts to six seconds at the start and eight seconds at the end, within
+the same PCM buffers. Neither filenames nor catalogue metadata enter
+this decision.
+
 - If the ending loses energy or brightness, bring up the next track
   through the first half. Close a low-pass filter on the old track after
   the swap and taper the outgoing gain over 56% of the remaining interval.
@@ -114,7 +139,9 @@ it. These are targets in 4/4. Four bars at 84 BPM take 11.43 seconds.
   favors low-pass filters. Open the incoming filter before the exchange
   and close the outgoing filter afterward. Ramp volume over 56% of each
   half independently of the shorter bass swap. Reserve headroom according to
-  the relative power of the two parts.
+  the relative power of the two parts. When the incoming part is more
+  than twice as loud in the first half, spread its rise over the whole
+  transition. Apply the reverse rule to a dominant ending.
 - Transfer the bass in about a third of a beat ending on the incoming
   attack. With no detectable outgoing pulse, only a sustained release
   can use the incoming grid alone. This never reports a rhythmic match.
@@ -132,6 +159,17 @@ smooth crossfade. Dense vocals, irregular rhythms and weak attacks can
 still fool the detector.
 
 ## Review fixes
+
+- Fixing both cues to the initial silence trims could miss an earlier
+  change of arrangement. Use the selected source range for stretching,
+  gain calculations, preview levels and playback position. Synthetic
+  stereo pairs exercise both tempo directions and compare the first
+  rendered frames with the exact source position. Other tests cover
+  quiet active passages, irregular attacks and partial decoder buffers.
+- Downsampling the whole incoming buffer after the device reached the
+  handoff could consume the 40 ms alignment allowance. Prepare a separate
+  capture before waiting and adopt it only on a successful plan. Manual
+  Next and ordinary EOF keep an untouched standby capture.
 
 - At 90 and 84 BPM the old 4% threshold ruled out synchronization.
   At 175 and 174 BPM a long equal-power mix could mask an active
@@ -214,6 +252,16 @@ a short request. Burst tests check that manual Next never starts a fade.
 | Ordinary (5 s) | 4.990 s | 9.40 ms |
 | Auto (steady tones) | 4.987 s | 10.10 ms |
 
-These are single loopback runs. Callback spacing measures scheduling,
-not acoustic latency. A live OBS recording and a remote music catalogue
-were outside this fixture.
+These are single loopback runs. Callback spacing measures scheduling.
+The fixture does not measure acoustic latency or live OBS output.
+
+An offline comparison against `e03be15` used 12 decoded stereo tracks,
+all 132 ordered pairs of different tracks, 29-second tails and 21-second
+heads. Render each planned overlap with the Rust mixer and include three
+seconds on either side. Measure the largest absolute difference in dB
+between successive one-second RMS windows, moving the pair of windows
+in 100 ms steps. The median of these maxima fell from 3.77 to 3.58 dB.
+21 pairs improved by more than 1 dB and 10 worsened by more than 1 dB.
+The measurement includes natural musical changes and different source
+positions. It cannot establish listener preference or vocal compatibility.
+No recording or per-track timing table is part of the player.

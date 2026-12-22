@@ -5,6 +5,8 @@ use super::*;
 mod analysis;
 mod blend;
 #[cfg(test)]
+mod generalization;
+#[cfg(test)]
 mod musical;
 mod stretch;
 mod switching;

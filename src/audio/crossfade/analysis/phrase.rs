@@ -3,7 +3,12 @@
 use super::super::blend::{Blend, Style};
 use super::{Edge, HOP, RATE, Rhythm, accent_error, rms};
 
+mod cues;
+
 pub(super) struct Join {
+    // Additional 10 ms blocks beyond the initial silence/fade trims.
+    pub cut: usize,
+    pub skip: usize,
     pub frames: usize,
     pub source: usize,
     pub blend: Option<Blend>,
@@ -159,15 +164,20 @@ pub(super) fn choose(
             }
             let mut mismatch = 0.;
             if let Some(a) = a {
-                let active = a
-                    .hits
-                    .iter()
-                    .filter(|&&at| (tail - at) * HOP <= source)
-                    .count();
-                if active < 3 || b.hits.partition_point(|&at| at * HOP < frames) < 4 {
+                if b.hits.partition_point(|&at| at * HOP < frames) < 4 {
                     continue;
                 }
-                mismatch = accent_error(a, b, x, y, tail, source, frames);
+                let Some(error) = accent_error(
+                    a,
+                    b,
+                    x,
+                    y,
+                    tail - source / HOP..tail,
+                    0..frames.div_ceil(HOP),
+                ) else {
+                    continue;
+                };
+                mismatch = error;
             }
             let center = intro as f32 / frames as f32;
             // Prefer a two-bar exchange for short breaks, with room for
@@ -203,6 +213,8 @@ pub(super) fn choose(
                 });
                 selected = Some((
                     Join {
+                        cut: 0,
+                        skip: 0,
                         frames,
                         source,
                         blend,
@@ -212,6 +224,16 @@ pub(super) fn choose(
                 ));
             }
         }
+    }
+    // Keep an existing phrase boundary at the natural edges. Only
+    // spend more of either song when those edges have no clear handoff.
+    if let Some(a) = a
+        && !selected
+            .as_ref()
+            .is_some_and(|(join, _, _)| join.blend.is_some())
+        && let Some(join) = cues::choose(old, new, a, b, max)
+    {
+        return Some(join);
     }
     let (mut join, x, y) = selected?;
     if a.is_some()
