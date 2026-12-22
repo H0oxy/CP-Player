@@ -56,12 +56,14 @@ fn remote(cmd: &mut Command, stream: &Stream, proxy: &str, seek: f64) {
 pub fn clip(track: &Track, seek: f64, auto: bool) -> Option<Child> {
     let mut cmd = ffmpeg();
     if auto {
-        // Limit read-ahead while the viewer checks for motion in the same stream.
+        // The keyframe preroll and MP4 fragments consume part of this burst.
+        // Keep several seconds in reserve for network stalls, then pace reads
+        // so the motion probe does not download a whole static music video.
         cmd.args([
             "-readrate",
             "1",
             "-readrate_initial_burst",
-            "4",
+            "8",
             "-readrate_catchup",
             "1.5",
         ]);

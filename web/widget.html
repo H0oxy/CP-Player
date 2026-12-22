@@ -822,12 +822,28 @@ function sampleClip(now) {
 // В потоке MP4 нет произвольной перемотки. Подводим только немое видео
 // к звуковым часам, не перезапуская FFmpeg при каждом провале сети.
 let clipStart = 0;
+function clipBufferAhead(time) {
+  const ranges = V.buffered;
+  for (let i=0; i<ranges.length; i++) {
+    if (ranges.start(i) <= time && time < ranges.end(i)) return ranges.end(i) - time;
+  }
+  return 0;
+}
 function syncClip() {
-  if (!clipKey || !moving || V.readyState < 2) return;
-  const drift = audioNow() - clipStart - V.currentTime;
-  const rate = Math.abs(drift) < .02 ? 1 : Math.max(.65, Math.min(3.5, 1 + 3.2 * drift));
+  if (!clipKey || !moving) return;
+  const time = V.currentTime, drift = audioNow() - clipStart - time;
+  let rate = 1;
+  if (V.readyState >= 3 && Math.abs(drift) >= .02) {
+    // Ускорение сразу после ожидания снова опустошает буфер. Оставляем
+    // запас на фрагмент MP4 (400 мс) и следующий замер (250 мс).
+    if (drift > 0) {
+      const spare = Math.max(0,clipBufferAhead(time) - .65);
+      rate += Math.min(1, spare, 3.2 * drift);
+    } else rate = Math.max(.65, 1 + 3.2 * drift);
+  }
   if (V.playbackRate !== rate) V.playbackRate = rate;
 }
+V.addEventListener("waiting", () => { if (V.playbackRate !== 1) V.playbackRate = 1; });
 V.addEventListener("playing", syncClip);
 // Замораживаем один кадр только на время замены потока при перемотке.
 function clipStill() {

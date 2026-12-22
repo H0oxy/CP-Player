@@ -1,4 +1,39 @@
-# OBS widget playback and request credits in 0.8.1
+# OBS widget playback and request credits
+
+## Repeated video stalls while audio plays normally
+
+**Symptom** The picture could freeze again just after the first frames
+arrived. Audio continued on its own clock.
+
+**Cause** Auto paced its input after four seconds of initial read-ahead.
+Keyframe preroll and MP4 fragmentation can leave less usable video.
+The widget tried to catch up at up to 3.5× even while waiting for the
+next fragment. On a slow connection it could consume that fragment
+before the next one arrived.
+
+**Fix** Auto now allows an eight-second initial burst, then keeps its
+normal pacing and motion detection. This can fetch up to four additional
+seconds of video for a still picture. Both Auto and Clip return to 1×
+on waiting. They only accelerate with future frames available and at
+least 650 ms in the current contiguous buffered range, allowing for a
+400 ms fragment and a 250 ms sync interval. The maximum rate is 2×.
+The audio clock, output devices and seek behavior are unchanged.
+
+**Verification** A local browser fixture served the widget and the
+bundled FFmpeg stream copy. It simulated the audio clock and counted
+gaps over 68 ms between video frame callbacks after the first two
+seconds. On a 480p30 sample starting at 104.66 s, withholding data for
+3.5 s at the sixth second produced gaps of 830 and 200 ms in 0.8.3.
+The same trial after the change had no such gaps. A second 480p25
+sample starting at 24.4 s went from 22 gaps to one in the first
+12 seconds without an artificial delay. Its remaining gap was at startup.
+These are individual trials, not OBS output measurements. A slow origin
+can still exhaust the buffer. A 4.5 s interruption on that second stream
+still caused a pause, but the repeated wait/play cycle stopped.
+
+Web tests exercise both modes with insufficient data, disjoint ranges
+and replenishment. The portable test checks that the packaged Auto route
+delivers a complete ten-second local sample within four seconds.
 
 ## Video fell behind the music
 

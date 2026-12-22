@@ -2201,6 +2201,41 @@ test("Auto keeps confirmed motion during seeks and handles stalls, orders and mi
   assert.ok(!video.src);
 });
 
+test("video recovery respects the buffered range containing the current frame", async () => {
+  for (const widget of ["auto","clip"]) {
+    let ms=0;
+    const state={instance:1,widget,expand:8,
+      now:{eid:3,session:11,clip:true,playing:true,elapsed:104.66,title:"A"}};
+    const {get,run}=await page("widget",{"/api/state":state},{performance:{now:()=>ms}});
+    const v=get("video"), src=v.src;
+    let ahead=.23;
+    Object.assign(v,{currentTime:8.9,readyState:2,playbackRate:1,
+      buffered:{length:2,start:i=>i ? 16 : 0,end:i=>i ? 22 : v.currentTime+ahead}});
+    ms=9740;
+    run("syncClip()");
+    assert.equal(v.playbackRate,1,"waiting for the next fragment");
+    v.readyState=3;
+    v.onplaying();
+    assert.equal(v.playbackRate,1,"do not immediately exhaust the first partial fragment");
+    ahead=.9;
+    run("syncClip()");
+    assert.ok(v.playbackRate>1 && v.playbackRate<=1.5);
+    v.onwaiting();
+    assert.equal(v.playbackRate,1);
+    ahead=2.4;
+    v.readyState=4;
+    v.onplaying();
+    assert.ok(v.playbackRate>1 && v.playbackRate<=2);
+    for (let i=0;i<8;i++) {
+      ms+=250; v.currentTime+=v.playbackRate*.25;
+      run("syncClip()");
+    }
+    assert.ok(Math.abs(ms/1000-v.currentTime)<.035);
+    assert.equal(v.playbackRate,1);
+    assert.equal(v.src,src);
+  }
+});
+
 test("a non-seekable clip follows the audio clock across stalls and seeks without reloading", async () => {
   let ms=0;
   const state={instance:1,widget:"clip",expand:8,
@@ -2208,10 +2243,11 @@ test("a non-seekable clip follows the audio clock across stalls and seeks withou
   const {get,run,tick}=await page("widget",{"/api/state":state},{performance:{now:()=>ms}});
   const v=get("video"), src=v.src;
   assert.match(src,/t=14\.738$/);
-  Object.assign(v,{currentTime:0,readyState:4,playbackRate:1});
+  Object.assign(v,{currentTime:0,readyState:4,playbackRate:1,
+    buffered:{length:1,start:()=>0,end:()=>5}});
   ms=910;
   v.onplaying();
-  assert.ok(v.playbackRate>1 && v.playbackRate<=4);
+  assert.ok(v.playbackRate>1 && v.playbackRate<=2);
   for(let i=0;i<5;i++){
     ms+=250; v.currentTime+=v.playbackRate*.25;
     run("progress()");

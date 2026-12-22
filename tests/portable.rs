@@ -259,6 +259,25 @@ async fn portable_with_bundled_tools() -> Result<()> {
             );
         }
     }
+    // Auto should buffer enough of this ten-second clip to survive a brief
+    // upstream pause. A four-second burst took six seconds to finish.
+    let auto = cmd(json!({"cmd":"widget","mode":"auto"}))
+        .send()
+        .await?
+        .json::<Value>()
+        .await?;
+    ensure!(auto["ok"] == true, "{auto}");
+    let stream = get(&format!("clip?eid={}", now["eid"]))
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = timeout(Duration::from_secs(4), stream.bytes())
+        .await
+        .context("Auto clip read-ahead is too short")??;
+    ensure!(
+        bytes.windows(4).any(|tag| tag == b"mfra"),
+        "incomplete Auto clip"
+    );
     for action in [json!({"cmd":"pause"}), json!({"cmd":"seek","t":4.5})] {
         cmd(action).send().await?.error_for_status()?;
     }
