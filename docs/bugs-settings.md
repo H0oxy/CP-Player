@@ -131,3 +131,25 @@ the dock at widths from 300 to 1300 pixels with simulated OBS and Twitch data.
   events. All 27 combinations showed an acceptance, an in-place decline,
   pause, resume and a track change. With transitions off no arrival effect
   ran. This fixture checks browser animations, with no live OBS capture.
+
+## Twitch sign-in recovery
+
+- **Symptom** A saved login could be rejected on startup. A generic
+  invalid-login notice alone does not distinguish an expired grant from
+  a failed exchange.
+- **Cause** A cancelled caller could drop a refresh after Twitch consumed
+  its single-use token. A rejected Helix operation also caused a refresh
+  even with valid access. The old validator required the separate read
+  permission even though the management scope covers both operations.
+- **Fix** Complete and persist one rotation independently of the caller.
+  Wait for it before logout or shutdown, including during initial login.
+  Validate at startup, hourly and around expiry. Check a Helix 401 before
+  spending a grant. Retry temporary credential read and service failures.
+  Confirmed invalid grants and revoked access still require consent.
+  See [device authorization](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/),
+  [validation](https://dev.twitch.tv/docs/authentication/validate-tokens/)
+  and [scope definitions](https://dev.twitch.tv/docs/authentication/scopes/).
+- **Verification** Local endpoints test cancellation during the exchange,
+  a new process reading the replacement, management-only permissions,
+  denial of a single operation, explicit revocation and ambiguous failures.
+  The tests use a private credential backend.

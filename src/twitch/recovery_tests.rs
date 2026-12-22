@@ -2,6 +2,127 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[tokio::test]
+async fn cancelled_refresh_finishes_once_and_the_next_launch_uses_the_rotated_grant() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let tw = crate::App::new(dir.path()).0.twitch;
+    let count = Arc::new(AtomicUsize::new(0));
+    let attempts = count.clone();
+    let (sent, mut entered) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let gate = release.clone();
+    let routes = Router::new()
+        .route(
+            "/validate",
+            get(|h: HeaderMap| async move {
+                if h["authorization"] == "OAuth new" {
+                    let mut profile = account();
+                    profile.0["scopes"] = json!(["channel:manage:redemptions"]);
+                    profile.0["expires_in"] = json!(42);
+                    (StatusCode::OK, profile)
+                } else {
+                    (StatusCode::UNAUTHORIZED, Json(Value::Null))
+                }
+            }),
+        )
+        .route(
+            "/token",
+            post(move || {
+                let gate = gate.clone();
+                let sent = sent.clone();
+                let n = attempts.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert_eq!(n, 0);
+                    sent.send(()).unwrap();
+                    gate.notified().await;
+                    Json(json!({"access_token":"new","refresh_token":"rotated"}))
+                }
+            }),
+        );
+    let base = mock_server(routes).await?;
+    write_json(
+        &tw.path(),
+        &json!({"access_token":"old","refresh_token":"once"}),
+    )?;
+    let mut api = Api::mock(tw.path(), base.clone())?;
+    api.rotation = tw.rotation.clone();
+    api.bid = "account".into();
+    let pending = tokio::spawn(async move { api.revalidate().await });
+    timeout(Duration::from_secs(2), entered.recv())
+        .await?
+        .unwrap();
+    pending.abort();
+    let _ = pending.await;
+    assert!(tw.rotation.try_lock().is_err());
+    release.notify_one();
+    timeout(Duration::from_secs(3), tw.shutdown()).await?;
+    let mut next = Api::mock(tw.path(), base)?;
+    assert!(next.login(false, |_, _| panic!()).await?);
+    assert_eq!(next.validation_delay(), Duration::from_secs(43));
+    assert_eq!(
+        credentials::read(&tw.path())?.unwrap()["refresh_token"],
+        "rotated"
+    );
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_confirmed_refresh_rejection_ends_the_session() -> Result<()> {
+    for (response, permanent) in [
+        (json!({"message":"unexpected upstream response"}), false),
+        (json!({"message":"Invalid refresh token"}), true),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("player_token.json");
+        write_json(
+            &path,
+            &json!({"access_token":"old","refresh_token":"saved"}),
+        )?;
+        let routes = Router::new()
+            .route("/validate", get(|| async { StatusCode::UNAUTHORIZED }))
+            .route(
+                "/token",
+                post(move || async move { (StatusCode::BAD_REQUEST, Json(response)) }),
+            );
+        let api = Api::mock(path, mock_server(routes).await?)?;
+        let result = api.revalidate().await;
+        if permanent {
+            assert!(!result?);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn endpoint_permission_failure_does_not_rotate_a_valid_login() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("player_token.json");
+    write_json(
+        &path,
+        &json!({"access_token":"saved","refresh_token":"once"}),
+    )?;
+    let routes = Router::new()
+        .route("/validate", get(|| async { account() }))
+        .route("/chat", get(|| async { StatusCode::UNAUTHORIZED }))
+        .route(
+            "/token",
+            post(|| async { Json(json!({"access_token":"unexpected"})) }),
+        );
+    let mut api = Api::mock(path.clone(), mock_server(routes).await?)?;
+    assert!(api.login(false, |_, _| panic!()).await?);
+    assert!(
+        api.request(Method::GET, "/chat", &[], Value::Null)
+            .await
+            .is_err()
+    );
+    assert_eq!(credentials::read(&path)?.unwrap()["access_token"], "saved");
+    Ok(())
+}
+
+#[tokio::test]
 async fn fulfillment_before_add_plays_once_without_refund() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (tw, _) = mock_twitch(dir.path(), Router::new()).await?;

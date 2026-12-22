@@ -57,6 +57,7 @@ pub struct Twitch {
     engine: Shared,
     state: Arc<Mutex<State>>,
     commands: Arc<tokio::sync::Mutex<()>>,
+    rotation: Arc<tokio::sync::Mutex<()>>,
     send_answers: Arc<Notify>,
     rescan: Arc<Notify>,
     pub(crate) chat_changed: Arc<Notify>,
@@ -134,6 +135,7 @@ impl Twitch {
             engine: inner,
             state: Default::default(),
             commands: Default::default(),
+            rotation: Default::default(),
             send_answers: Default::default(),
             rescan: Default::default(),
             chat_changed: Default::default(),
@@ -221,6 +223,7 @@ impl Twitch {
                     // Login was revoked. Drop the socket, queued checks and account
                     // before allowing another login, even when the network is down.
                     let _guard = this.commands.lock().await;
+                    let _rotation = this.rotation.lock().await;
                     this.state.lock().session.take();
                     this.engine.lock().cancel_orders();
                     *this.state.lock() = State::default();
@@ -239,7 +242,20 @@ impl Twitch {
     }
 
     async fn connect(&self, cid: String, interactive: bool) -> Result<Option<Arc<Api>>> {
-        let mut api = Api::new(cid, self.path())?;
+        // Windows may still be bringing the credential store online at logon.
+        // A read error is not an empty store and must not start a new grant.
+        let mut delay = 1;
+        let mut api = loop {
+            match Api::new(cid.clone(), self.path()) {
+                Ok(api) => break api,
+                Err(e) if !interactive && e.is::<std::io::Error>() && delay <= 8 => {
+                    sleep(Duration::from_secs(delay)).await;
+                    delay *= 2;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        api.rotation = self.rotation.clone();
         {
             let engine = self.engine.lock();
             let config = &engine.s["interaction"];
@@ -273,7 +289,7 @@ impl Twitch {
                     sleep(Duration::from_secs(delay)).await;
                     delay = (delay * 2).min(60);
                 }
-                Ok(false) if !interactive && api.has_token() => {
+                Ok(false) if !interactive && api.has_token().await => {
                     self.notice(crate::i18n::text(
                         "Сохранённый вход недействителен. Войдите в Twitch заново",
                         "Your saved sign-in is no longer valid. Sign in to Twitch again",
@@ -311,15 +327,19 @@ impl Twitch {
     }
 
     async fn check_token(&self, api: &Api) {
-        let hour = Duration::from_secs(3600);
-        let mut delay = hour;
+        let mut delay = api.validation_delay();
+        let mut retrying = false;
         loop {
             sleep(delay).await;
             match api.revalidate().await {
-                Ok(true) => delay = hour,
+                Ok(true) => {
+                    delay = api.validation_delay();
+                    retrying = false;
+                }
                 Ok(false) => return,
                 Err(e) => {
-                    if delay == hour {
+                    if !retrying {
+                        retrying = true;
                         self.notice(crate::tr!(
                             "Не удалось проверить доступ к каналу: {e}",
                             "Could not verify channel access: {e}"
@@ -542,6 +562,9 @@ impl Twitch {
             session.abort();
             let _ = session.await;
         }
+        // Also wait for a rotation cancelled during startup, before the
+        // validated account was installed in state.api.
+        drop(self.rotation.lock().await);
         let decisions: HashMap<_, _> = {
             let mut engine = self.engine.lock();
             engine.cancel_orders();

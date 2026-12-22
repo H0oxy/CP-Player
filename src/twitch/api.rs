@@ -3,11 +3,16 @@ use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant, sleep};
 
-const SCOPES: [&str; 2] = ["channel:manage:redemptions", "channel:read:redemptions"];
+// This scope covers both reads and writes, including the EventSub subscriptions.
+const REWARD_SCOPE: &str = "channel:manage:redemptions";
 pub(super) const REWARDS: &str = "/channel_points/custom_rewards";
 const REDEMPTIONS: &str = "/channel_points/custom_rewards/redemptions";
 
@@ -25,14 +30,17 @@ impl std::fmt::Display for PointsUnavailable {
 
 impl std::error::Error for PointsUnavailable {}
 
+#[derive(Clone)]
 pub(super) struct Api {
     http: Client,
     oauth: String,
     helix: String,
     client_id: String,
     path: PathBuf,
-    token: Mutex<Token>,
-    pub retry_save: Notify,
+    token: Arc<Mutex<Token>>,
+    pub retry_save: Arc<Notify>,
+    pub rotation: Arc<Mutex<()>>,
+    check_after: Arc<AtomicU64>,
     pub bid: String,
     pub login: String,
     pub request_chat: bool,
@@ -80,8 +88,10 @@ impl Api {
             helix: "https://api.twitch.tv/helix".into(),
             client_id,
             path,
-            token: Mutex::new(token),
-            retry_save: Notify::new(),
+            token: Arc::new(Mutex::new(token)),
+            retry_save: Default::default(),
+            rotation: Default::default(),
+            check_after: Arc::new(AtomicU64::new(3600)),
             bid: String::new(),
             login: String::new(),
             request_chat: false,
@@ -91,8 +101,12 @@ impl Api {
         })
     }
 
-    pub fn has_token(&mut self) -> bool {
-        self.token.get_mut().data["access_token"].is_string()
+    pub async fn has_token(&self) -> bool {
+        self.token.lock().await.data["access_token"].is_string()
+    }
+
+    pub fn validation_delay(&self) -> Duration {
+        Duration::from_secs(self.check_after.load(Ordering::Relaxed))
     }
 
     fn persist(&self, token: &mut Token) -> Result<()> {
@@ -107,7 +121,7 @@ impl Api {
         self.persist(&mut *self.token.lock().await)
     }
 
-    fn store(&self, token: &mut Token, data: Value) -> Result<()> {
+    fn store(&self, token: &mut Token, data: Value, rotating: bool) -> Result<()> {
         let access = data["access_token"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -115,9 +129,19 @@ impl Api {
                 "Нет токена Twitch",
                 "Missing Twitch token",
             ))?;
+        let refresh = data["refresh_token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if rotating {
+                    token.data["refresh_token"].as_str()
+                } else {
+                    None
+                }
+            });
         token.data = json!({
             "access_token": access,
-            "refresh_token": data["refresh_token"].as_str().or_else(|| token.data["refresh_token"].as_str()).unwrap_or(""),
+            "refresh_token": refresh.unwrap_or(""),
             "obtained_at": SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
         });
         token.dirty = true;
@@ -156,10 +180,17 @@ impl Api {
             "Twitch не подтвердил права приложения",
             "Twitch did not confirm the app permissions",
         ))?;
-        if client != self.client_id || !SCOPES.iter().all(|scope| scopes.iter().any(|v| v == scope))
-        {
+        if client != self.client_id || !scopes.iter().any(|v| v == REWARD_SCOPE) {
             return Ok(None);
         }
+        // Validate hourly, and once more at expiry after a short final hour.
+        // Only exchange the refresh token if Twitch actually rejects access.
+        let next = d["expires_in"]
+            .as_u64()
+            .unwrap_or(3600)
+            .saturating_add(1)
+            .clamp(15, 3600);
+        self.check_after.store(next, Ordering::Relaxed);
         let bid = d["user_id"].as_str().unwrap_or("");
         let login = d["login"].as_str().unwrap_or("");
         ensure!(
@@ -178,7 +209,7 @@ impl Api {
     }
 
     async fn validate(&mut self) -> Result<bool> {
-        let access = self.token.get_mut().data["access_token"]
+        let access = self.token.lock().await.data["access_token"]
             .as_str()
             .unwrap_or("")
             .to_owned();
@@ -220,9 +251,9 @@ impl Api {
 
     // Twitch may rotate the refresh token. Concurrent 401s must share the result.
     async fn refresh(&self, failed: Option<&str>) -> Result<bool> {
-        let mut token = self.token.lock().await;
+        let guard = self.rotation.clone().lock_owned().await;
+        let token = self.token.clone().lock_owned().await;
         if failed.is_some_and(|old| token.data["access_token"] != old) {
-            self.persist(&mut token)?;
             return Ok(true);
         }
         let Some(rt) = token.data["refresh_token"]
@@ -231,24 +262,34 @@ impl Api {
         else {
             return Ok(false);
         };
-        let res = self
-            .http
-            .post(format!("{}/token", self.oauth))
-            .form(&[
-                ("client_id", self.client_id.as_str()),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", rt),
-            ])
-            .send()
-            .await?;
-        if matches!(
-            res.status(),
-            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED
-        ) {
-            return Ok(false);
-        }
-        self.store(&mut token, res.error_for_status()?.json().await?)?;
-        Ok(true)
+        let request = self.http.post(format!("{}/token", self.oauth)).form(&[
+            ("client_id", self.client_id.as_str()),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", rt),
+        ]);
+        // A chat timeout, a dropped socket or shutdown may cancel this
+        // caller *after* Twitch consumed the single-use grant. Finish the
+        // exchange and persist its result under the same lock in all cases.
+        let api = self.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let mut token = token;
+            let res = request.send().await?;
+            if matches!(res.status(), StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED) {
+                let body = res.json::<Value>().await?;
+                let reason = body["message"].as_str().unwrap_or("");
+                if reason.eq_ignore_ascii_case("invalid refresh token") || body["error"] == "invalid_grant" {
+                    return Ok(false);
+                }
+                // A gateway or configuration error does not revoke a grant.
+                bail!(crate::i18n::text(
+                    "Twitch не подтвердил обновление входа. Проверьте Client ID и тип клиента Public.",
+                    "Twitch could not refresh the sign-in. Check the Client ID and Public client type."
+                ));
+            }
+            api.store(&mut token, res.error_for_status()?.json().await?, true)?;
+            Ok(true)
+        }).await?
     }
 
     pub async fn login(
@@ -272,7 +313,7 @@ impl Api {
         if !interactive {
             return Ok(false);
         }
-        let mut scopes = SCOPES.join(" ");
+        let mut scopes = REWARD_SCOPE.to_owned();
         if self.request_chat {
             scopes.push_str(" user:read:chat user:write:chat");
         }
@@ -336,7 +377,7 @@ impl Api {
             let status = res.status();
             let data: Value = res.json().await?;
             if status.is_success() {
-                self.store(&mut *self.token.lock().await, data)?;
+                self.store(&mut *self.token.lock().await, data, false)?;
                 ensure!(
                     self.validate().await?,
                     crate::i18n::text("Токен не прошёл проверку", "Token validation failed")
@@ -391,6 +432,12 @@ impl Api {
             let status = res.status();
             match status {
                 StatusCode::UNAUTHORIZED => {
+                    if self.identity(&token).await?.is_some() {
+                        bail!(crate::i18n::text(
+                            "Twitch отклонил запрос. Проверьте права приложения для этой функции.",
+                            "Twitch declined the request. Check the app permissions for this feature."
+                        ));
+                    }
                     ensure!(
                         !refreshed && self.refresh(Some(&token)).await?,
                         crate::i18n::text("Требуется повторная авторизация", "Sign in again")
