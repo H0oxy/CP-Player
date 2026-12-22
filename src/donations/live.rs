@@ -10,7 +10,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const WAIT: Duration = Duration::from_secs(15);
 
 pub(super) async fn listen(sink: &Sink, token: &str) -> Result<()> {
@@ -28,7 +28,7 @@ pub(super) async fn listen(sink: &Sink, token: &str) -> Result<()> {
     }
 }
 
-async fn read(ws: &mut Socket) -> Result<String> {
+pub(super) async fn read(ws: &mut Socket) -> Result<String> {
     loop {
         let msg = timeout(Duration::from_secs(65), ws.next())
             .await?

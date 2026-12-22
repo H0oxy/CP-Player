@@ -1,6 +1,10 @@
 //! Read recent donations without exposing a webhook. The first successful
 //! response belongs to the past. Only a new key or re-enabling resets it.
-use super::{Sink, donatepay};
+use super::{
+    Sink,
+    donatello::{self, Signal},
+    donatepay,
+};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde_json::Value;
 use std::time::Duration;
@@ -150,6 +154,10 @@ impl Failure {
 // Never propagate request URLs (DonatePay requires its key in the query),
 // headers or provider error messages to the dock or logs.
 pub(super) async fn fetch(request: RequestBuilder) -> Result<Value, Failure> {
+    serde_json::from_slice(&body(request).await?).map_err(|_| Failure::Retry)
+}
+
+pub(super) async fn body(request: RequestBuilder) -> Result<Vec<u8>, Failure> {
     let mut response = request
         .timeout(Duration::from_secs(15))
         .send()
@@ -175,7 +183,7 @@ pub(super) async fn fetch(request: RequestBuilder) -> Result<Value, Failure> {
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| Failure::Retry)
+    Ok(body)
 }
 
 // A dedicated Donatello alert widget can wake the API reader. Its payload
@@ -222,12 +230,11 @@ impl Page {
 }
 
 async fn donatello(
-    client: &Client,
-    key: &str,
+    request: &impl Fn(u64) -> RequestBuilder,
     cursor: &mut Cursor,
     sink: &Sink,
 ) -> Result<(), Failure> {
-    let first = fetch(cursor.request(client, key, sink.provider)).await?;
+    let first = fetch(request(0)).await?;
     if first["first"] == false || first["page"].as_u64().is_some_and(|p| p != 0) {
         return Err(Failure::Retry);
     }
@@ -238,7 +245,7 @@ async fn donatello(
             let total = first["total"].as_u64().ok_or(Failure::Retry)?;
             for page in (1..=pages).rev() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                let mut older = fetch(list(client, key, page)).await?;
+                let mut older = fetch(request(page)).await?;
                 if older["page"].as_u64() != Some(page)
                     || older["total"] != first["total"]
                     || older["content"].as_array().is_none_or(|rows| {
@@ -271,41 +278,106 @@ async fn wait_for_alert(client: &Client, url: &str, previous: &mut Value) -> Res
     }
 }
 
+fn latest(cursor: &Cursor) -> Option<String> {
+    match cursor {
+        Cursor::Donatello(Some(page)) => page.ids.first().cloned(),
+        _ => None,
+    }
+}
+
 pub(super) async fn listen(client: &Client, sink: &Sink, token: &str) -> anyhow::Result<()> {
     let mut cursor = Cursor::Donatello(None);
     let widget = widget_key(token);
     let key = widget.unwrap_or(token);
-    let mut retry = 15;
+    let status = &sink.hub.links[sink.provider].status;
+    // Establish the history boundary before connecting to the widget.
+    let request = |page| list(client, key, page);
+    if let Err(e) = donatello(&request, &mut cursor, sink).await {
+        let (state, delay) = e.retry(30);
+        *status.lock() = state;
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        anyhow::bail!("Donatello API");
+    }
+    let (signals, mut events) = tokio::sync::watch::channel(Signal::Connecting);
+    let reader = read_feed(
+        client,
+        sink,
+        widget.map(|_| token),
+        cursor,
+        &mut events,
+        request,
+    );
+    tokio::select! {
+        _=donatello::monitor(client,token,signals)=>{},
+        _=reader=>{},
+    }
+    Ok(())
+}
+
+async fn read_feed(
+    client: &Client,
+    sink: &Sink,
+    widget: Option<&str>,
+    mut cursor: Cursor,
+    events: &mut tokio::sync::watch::Receiver<Signal>,
+    request: impl Fn(u64) -> RequestBuilder,
+) {
+    use tokio::time::{Instant, sleep, sleep_until};
+
+    let status = &sink.hub.links[sink.provider].status;
     let mut last_alert = Value::Null;
+    let mut retry = 15;
+    let mut verify_again = false;
+    let mut earliest = Instant::now();
+    let mut widget_retry = Instant::now();
     loop {
-        match donatello(client, key, &mut cursor, sink).await {
+        let mode = *events.borrow();
+        *status.lock() = match mode {
+            Signal::Connecting => "connecting",
+            Signal::Offline if widget_retry > Instant::now() => "fallback",
+            Signal::Offline => "polling",
+            Signal::Live | Signal::Alert => "online",
+        };
+        // Reconcile on silence too. Only use the old widget path when offline.
+        let delay = if verify_again {
+            1
+        } else if mode.live() {
+            60
+        } else {
+            15
+        };
+        let alert = tokio::select! {
+            biased;
+            changed = events.changed() => {
+                if changed.is_err() { return; }
+                *events.borrow_and_update() == Signal::Alert
+            }
+            result = wait_for_alert(client, widget.unwrap_or_default(), &mut last_alert),
+                if widget.is_some() && mode == Signal::Offline && widget_retry <= Instant::now() => {
+                if let Err(e) = result {
+                    widget_retry = Instant::now() + Duration::from_secs(e.retry(15).1);
+                    continue;
+                }
+                true
+            }
+            _ = sleep(Duration::from_secs(delay)) => false,
+        };
+        // Collapse bursts. Events must not bypass the API's backoff.
+        sleep_until(earliest).await;
+        let head = latest(&cursor);
+        match donatello(&request, &mut cursor, sink).await {
             Err(e) => {
                 retry = (retry * 2).min(120);
-                let (status, seconds) = e.retry(retry);
-                *sink.hub.links[sink.provider].status.lock() = status;
-                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                let (state, seconds) = e.retry(retry);
+                *status.lock() = state;
+                sleep(Duration::from_secs(seconds)).await;
+                verify_again = true;
             }
             Ok(()) => {
                 retry = 15;
-                sink.connected();
-                let interval = Duration::from_secs(15);
-                if widget.is_none() {
-                    tokio::time::sleep(interval).await;
-                    continue;
-                }
-                // Reconcile on silence too. Never poll the payments API once
-                // per second just because an alert is still on screen.
-                match tokio::time::timeout(interval, wait_for_alert(client, token, &mut last_alert))
-                    .await
-                {
-                    Ok(Err(e)) => {
-                        *sink.hub.links[sink.provider].status.lock() = "fallback";
-                        let wait = if let Failure::Limited(n) = e { n } else { 15 };
-                        tokio::time::sleep(Duration::from_secs(wait)).await;
-                    }
-                    Ok(Ok(())) => {}
-                    Err(_) => {}
-                }
+                earliest = Instant::now() + Duration::from_secs(1);
+                // An alert can arrive before the list includes its payment.
+                verify_again = alert && head == latest(&cursor);
             }
         }
     }

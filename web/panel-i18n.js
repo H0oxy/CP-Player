@@ -402,7 +402,9 @@ const PanelI18n = (() => {
 
     // Donation services
     "Возьмите ключ API в кабинете этого домена. Luma получает новые донаты по WebSocket. Укажите валюту и сумму в «Правилах».": "Copy the API key from the dashboard on this domain. Luma receives new donations via WebSocket. Set the currency and amount under Rules.",
-    "Для быстрых оповещений вставьте ссылку отдельного виджета Donatello. С одним ключом API проверка идёт каждые 15 секунд. Включите API в кабинете. Для гривен добавьте UAH в «Правилах».": "Paste a separate Donatello alert widget URL for faster updates. An API key alone checks for donations every 15 seconds. Enable the API in your dashboard. Add UAH under Rules for hryvnias.",
+    "Включите API в Donatello и вставьте ключ или ссылку отдельного виджета. Luma подключит WebSocket автоматически, если найдёт канал. Для гривен добавьте UAH в «Правилах».": "Enable the Donatello API and paste your key or a dedicated widget URL. Luma connects via WebSocket automatically when it finds the channel. Add UAH under Rules for hryvnias.",
+    "WebSocket пока недоступен. Проверяю донаты каждые 15 секунд. Если подключён только ключ, можно указать ссылку отдельного виджета Donatello.": "WebSocket is unavailable. Checking donations every 15 seconds. If you connected with just a key, you can use a dedicated Donatello widget URL.",
+    "Проверка по API": "API polling",
     "Ключ API или ссылка виджета": "API key or widget URL",
     "Создать виджет": "Create widget",
     "Резервный режим": "Fallback mode",

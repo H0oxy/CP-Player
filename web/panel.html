@@ -3195,7 +3195,7 @@ const providers=[
   ["donatex","DonateX","#9f8bff",tr("Создайте публичное приложение в DonateX."),"https://donatex.gg/streamer/settings#oauth-apps"],
   ["donatty","Donatty","#78dcbd",tr("Выпустите секретный ключ для чтения донатов и потока событий. Донаты из DonationAlerts повторно не обрабатываются."),"https://developers.donatty.com/tokens/secret-key/"],
   ...["ru","eu"].map(region=>["donatepay_"+region,"donatepay."+region,"#75d792",tr("Возьмите ключ API в кабинете этого домена. Luma получает новые донаты по WebSocket. Укажите валюту и сумму в «Правилах»."),"https://donatepay."+region+"/page/api"]),
-  ["donatello","Donatello","#ffbb73",tr("Для быстрых оповещений вставьте ссылку отдельного виджета Donatello. С одним ключом API проверка идёт каждые 15 секунд. Включите API в кабинете. Для гривен добавьте UAH в «Правилах»."),"https://donatello.to/panel/doc-api"],
+  ["donatello","Donatello","#ffbb73",tr("Включите API в Donatello и вставьте ключ или ссылку отдельного виджета. Luma подключит WebSocket автоматически, если найдёт канал. Для гривен добавьте UAH в «Правилах»."),"https://donatello.to/panel/doc-api"],
   ["local",tr("Другой сервис"),"#9abbfc",tr("Для бота на этом компьютере. Задайте один и тот же случайный ключ от 32 символов здесь и в боте. Формат запроса есть в гайде.")]
 ];
 const providerFields=new Map();
@@ -3306,13 +3306,14 @@ async function refreshFeeds(){
   text("feed-warning",warning);
   $("feed-warning").classList.toggle("hidden",!warning);
   const labels={renew:tr("Нужен вход"),paused:tr("Приём выключен"),waiting:tr("Ключ сохранён"),online:tr("Подключено"),connecting:tr("Подключаю…"),off:tr("Не подключено"),retry:tr("Повторяю…"),vault:tr("Проверьте доступ"),
-    invalid_key:tr("Проверьте ключ"),limited:tr("Пауза по лимиту"),fallback:tr("Резервный режим")};
+    invalid_key:tr("Проверьте ключ"),limited:tr("Пауза по лимиту"),fallback:tr("Резервный режим"),polling:tr("Проверка по API")};
   for(const [name,controls] of providerFields){
     const src=data.sources[name];
     if(!src) continue;
     const {status,address,form,disconnect,result}=controls;
-    const paused = blocked && src.status==="online";
-    status.textContent=paused ? tr("Приём приостановлен") : src.unsaved ? tr("Доступ не сохранён") : labels[src.status]||"";
+    const paused = blocked && ["online","polling","fallback"].includes(src.status);
+    const live = name==="donatello" && src.status==="online";
+    status.textContent=paused ? tr("Приём приостановлен") : src.unsaved ? tr("Доступ не сохранён") : live ? "WebSocket" : labels[src.status]||"";
     status.classList.toggle("online",src.status==="online" && !paused && !src.unsaved);
     if(src.saved)controls.field.value="";
     form.classList.toggle("hidden",src.saved);
@@ -3324,6 +3325,7 @@ async function refreshFeeds(){
       ? tr("Новый ключ DonateX работает до выхода из плеера. Повторю сохранение в Windows автоматически.")
       : src.status==="invalid_key"?tr("Сервис отклонил доступ. Проверьте, включён ли API. Чтобы заменить ключ, отключите сервис и подключите его заново.")
       : src.status==="limited"?tr("Сервис ограничил частоту запросов. Продолжу автоматически.")
+      : src.status==="polling"?tr("WebSocket пока недоступен. Проверяю донаты каждые 15 секунд. Если подключён только ключ, можно указать ссылку отдельного виджета Donatello.")
       : src.status==="fallback"?tr("Оповещения недоступны. Проверяю донаты по списку и пробую подключиться заново.")
       : src.status==="renew"?tr("Не удалось обновить доступ DonateX. Проверьте сеть. Если ошибка повторится, отключите сервис и войдите заново."):src.status==="retry"?tr("Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически."):"");
   }

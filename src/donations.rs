@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod auth_tests;
 mod credentials;
+mod donatello;
 mod donatepay;
 mod donatex;
 mod live;

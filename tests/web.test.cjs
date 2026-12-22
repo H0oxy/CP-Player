@@ -1830,9 +1830,17 @@ test("DonatePay groups RU and EU with separate keys, Donatello accepts a widget 
       source.status="fallback";
       await run("refreshFeeds()");
       assert.match(result.textContent,lang==="en"?/trying to reconnect/:/подключиться заново/);
+      if(provider==="donatello"){
+        source.status="polling";
+        await run("refreshFeeds()");
+        assert.equal(status.textContent,lang==="en"?"API polling":"Проверка по API");
+        assert.match(result.textContent,/WebSocket.*15/);
+        assert.ok(!status.classList.contains("online"));
+      }
       source.status="online";
       await run("refreshFeeds()");
       assert.ok(status.classList.contains("online"));
+      if(provider==="donatello")assert.equal(status.textContent,"WebSocket");
       if(provider.startsWith("donatepay_"))assert.ok(run("payStatus.textContent").includes(provider.slice(-2).toUpperCase()));
       assert.equal(result.textContent,"");
       source.saved=false;

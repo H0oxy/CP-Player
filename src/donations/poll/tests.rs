@@ -87,6 +87,56 @@ fn donatello_recovers_more_than_a_page_without_replaying_old_orders() {
     }
 }
 
+#[tokio::test]
+async fn socket_wakes_an_idle_reader_and_rechecks_late_payments_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let feed = sink(&app, "donatello");
+    let mut orders = app.donations.rx.lock().take().unwrap();
+    let mut cursor = Cursor::Donatello(None);
+    let before = json!({"content":[tello("old")]});
+    let after = json!({"content":[tello("paid"),tello("old")]});
+    cursor.accept(&before, &feed).unwrap();
+    use axum::{Json, Router, routing::get};
+    let server = Router::new()
+        .route("/before", get(move || async move { Json(before) }))
+        .route("/after", get(move || async move { Json(after) }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
+    let client = Client::builder().no_proxy().build().unwrap();
+    let (tx, mut rx) = tokio::sync::watch::channel(Signal::Live);
+    let calls = std::cell::Cell::new(0);
+    let reader = read_feed(&client, &feed, None, cursor, &mut rx, |page| {
+        assert_eq!(page, 0);
+        calls.set(calls.get() + 1);
+        let path = if calls.get() == 1 { "before" } else { "after" };
+        client.get(format!("http://{addr}/{path}"))
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = reader => panic!("unexpected disconnect"),
+            _ = async {
+                tokio::task::yield_now().await;
+                assert_eq!(calls.get(), 0);
+                tx.send_replace(Signal::Alert);
+                while calls.get() == 0 { tokio::task::yield_now().await; }
+                assert!(orders.try_recv().is_err());
+                assert_eq!(orders.recv().await.unwrap().label, "Donatello · 125 UAH");
+                assert_eq!(calls.get(), 2);
+                for _ in 0..10 { tx.send_replace(Signal::Alert); }
+                while calls.get() == 2 { tokio::time::sleep(Duration::from_millis(10)).await; }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(calls.get(), 3);
+                assert!(orders.try_recv().is_err());
+            } => {}
+        }
+    })
+    .await
+    .unwrap();
+    task.abort();
+}
+
 #[test]
 fn providers_keep_separate_keys_and_never_publish_them() {
     let dir = tempfile::tempdir().unwrap();

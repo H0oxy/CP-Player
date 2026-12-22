@@ -70,10 +70,11 @@ accepting requests.
   its own domain and the existing EU key remains valid. Put the request
   in the donation comment.
 - [Donatello](https://donatello.to/panel/doc-api) requires an active API key.
-  A key alone checks for published donations every 15 seconds. For faster
-  updates, create a [separate alert widget](https://donatello.to/panel/alert-widget)
-  specifically for Luma. Paste its entire private URL in the key field.
-  If a key is already saved, disconnect first. Never share this URL.
+  Luma tries to connect to the widget channel using the saved key. Look for
+  **WebSocket** in the service card. If the card still shows **API polling**,
+  create a [separate alert widget](https://donatello.to/panel/alert-widget).
+  Disconnect the saved key and paste the full widget URL in the key field.
+  Keep the link private and use a different widget for OBS.
   Put the request in the message. Add UAH under Rules for hryvnia donations.
 - Other platforms require a trusted local forwarding bot. Confirm the
   payment directly with the platform before forwarding it. Do not expose
@@ -106,12 +107,22 @@ resumes after the last known ID. With no ID yet, the first fallback
 response sets a baseline. Donations during a gap can then be missed.
 The fallback waits at least 16 seconds between v1 requests.
 
-Donatello widget mode accepts the exact URL format
-`https://donatello.to/widget/<id>/token/<key>`. Luma reads the widget's
-`/info` endpoint with redirects disabled. An alert wakes the authenticated
-donations reader. A repeated alert cannot submit a second order, and a
-widget message alone cannot create a receipt. The regular reader continues
-when the widget is silent or unavailable.
+Donatello previously checked the list every 15 seconds or the widget every
+second. Luma now opens the widget's Socket.IO connection after establishing
+the initial donation history. The widget integration is best effort. With
+an API key, the reader uses `/api/v1/me` and, if needed, the owner's public
+Donatello page. It accepts a single consistent internal ID from tier and
+post metadata. With a private URL of the form
+`https://donatello.to/widget/<id>/token/<key>`, it tries the widget page
+first. Redirects are disabled. The socket URL never includes the key.
+
+An event for the matching owner wakes the authenticated reader. Only the
+API can supply payment details and create a receipt. Bursts coalesce, with
+a follow-up check after one second if the latest ID has not changed.
+Quiet sockets get a reconciliation check after 60 seconds. If the channel
+is unavailable, list checks resume every 15 seconds. A configured widget
+can also wake the reader via `/info` during that outage. Rate limits and
+network errors can delay these checks.
 
 Donatello reads `/api/v1/donates` with the `X-Token` header. The first page
 is newest first. The reader matches overlapping `pubId` values between
@@ -220,4 +231,7 @@ The local Centrifugo fixture checks a signed subscription for each region,
 ignores a foreign channel and delivers the same notification twice followed
 by recovery. Exactly one request enters the queue per region. Donatello tests
 cover private widget URL validation, repeated alerts and 49, 50 and 51
-unread records.
+unread records. The loopback Socket.IO test checks the handshake, heartbeat,
+foreign events, repeated notifications and disconnect. A local HTTP test
+delays a payment until the second read and checks that a burst of alerts
+produces only one paid request.
