@@ -235,12 +235,7 @@ impl Payment {
             return None;
         }
         let (id, user, amount, message) = match provider {
-            "donatepay_eu" => {
-                if data["type"] != "donation" || data["status"] != "success" {
-                    return None;
-                }
-                (&data["id"], &data["what"], &data["sum"], &data["comment"])
-            }
+            "donatepay_ru" | "donatepay_eu" => return super::donatepay::payment(data),
             "donatello" => {
                 if data["isPublished"] != true || flagged("isSubscription") || flagged("ban") {
                     return None;

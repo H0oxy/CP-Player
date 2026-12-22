@@ -1,6 +1,6 @@
 //! Read recent donations without exposing a webhook. The first successful
 //! response belongs to the past. Only a new key or re-enabling resets it.
-use super::Sink;
+use super::{Sink, donatepay};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde_json::Value;
 use std::time::Duration;
@@ -8,29 +8,29 @@ use std::time::Duration;
 #[cfg(test)]
 mod tests;
 
-const DONATEPAY: &str = "https://donatepay.eu/api/v1/transactions";
 const DONATELLO: &str = "https://donatello.to/api/v1/donates";
 const MAX_BYTES: usize = 1024 * 1024;
 
-enum Cursor {
+pub(super) enum Cursor {
     DonatePay(Option<u64>),
     Donatello(Option<Page>),
 }
 
-struct Page {
+pub(super) struct Page {
     ids: Vec<String>,
     total: Option<u64>,
 }
 
 impl Cursor {
-    fn request(&self, client: &Client, token: &str) -> RequestBuilder {
+    pub(super) fn request(&self, client: &Client, token: &str, provider: &str) -> RequestBuilder {
         match self {
             Self::DonatePay(after) => {
-                let request = client.get(DONATEPAY).query(&[
-                    ("access_token", token),
-                    ("type", "donation"),
-                    ("status", "success"),
-                ]);
+                let request = client
+                    .get(format!(
+                        "{}/api/v1/notifications",
+                        donatepay::origin(provider)
+                    ))
+                    .query(&[("access_token", token), ("type", "donation")]);
                 match after {
                     None => request.query(&[("order", "DESC"), ("limit", "1")]),
                     Some(id) => request
@@ -38,40 +38,29 @@ impl Cursor {
                         .query(&[("after", id)]),
                 }
             }
-            Self::Donatello(_) => client
-                .get(DONATELLO)
-                .header("X-Token", token)
-                .query(&[("page", 0), ("size", 50)]),
+            Self::Donatello(_) => list(client, token, 0),
         }
     }
 
-    fn accept(&mut self, data: &Value, sink: &Sink) -> Result<(), Failure> {
+    pub(super) fn accept(&mut self, data: &Value, sink: &Sink) -> Result<(), Failure> {
         match self {
             Self::DonatePay(after) => {
                 if data["status"] != "success" {
-                    return match data["message"].as_str() {
-                        Some("Incorrect token" | "Empty token" | "Invalid token") => {
-                            Err(Failure::Key)
-                        }
-                        _ => Err(Failure::Retry),
-                    };
+                    return Err(Failure::provider(data));
                 }
                 let rows = data["data"].as_array().ok_or(Failure::Retry)?;
                 let mut entries = Vec::new();
                 for row in rows {
-                    let id = row["id"]
-                        .as_u64()
-                        .or_else(|| row["id"].as_str()?.parse().ok())
-                        .filter(|&n| n > 0)
-                        .ok_or(Failure::Retry)?;
-                    entries.push((id, row));
+                    if let Some(id) = donatepay::number(&row["id"]) {
+                        entries.push((id, row));
+                    }
                 }
                 entries.sort_by_key(|&(id, _)| id);
                 if let Some(last) = after {
                     for (id, row) in entries {
                         if id > *last {
                             if !sink.event(row) {
-                                break;
+                                return Err(Failure::Retry);
                             }
                             *last = id;
                         }
@@ -81,14 +70,12 @@ impl Cursor {
                 }
             }
             Self::Donatello(previous) => {
-                if data["success"] == false || data["first"] == false {
+                if data["success"] == false {
                     return Err(Failure::Retry);
                 }
                 let rows = data["content"].as_array().ok_or(Failure::Retry)?;
                 let total = data["total"].as_u64();
-                if rows.len() > 100
-                    || total.is_some_and(|n| n < rows.len() as u64 || n > 0 && rows.is_empty())
-                {
+                if total.is_some_and(|n| n < rows.len() as u64 || n > 0 && rows.is_empty()) {
                     return Err(Failure::Retry);
                 }
                 let ids = rows
@@ -122,11 +109,14 @@ impl Cursor {
                         });
                     for row in rows[..count].iter().rev() {
                         if !sink.event(row) {
-                            return Ok(());
+                            return Err(Failure::Retry);
                         }
                     }
                 }
-                *previous = Some(Page { ids, total });
+                *previous = Some(Page {
+                    ids: ids.into_iter().take(50).collect(),
+                    total,
+                });
             }
         }
         Ok(())
@@ -134,15 +124,32 @@ impl Cursor {
 }
 
 #[derive(Debug, PartialEq)]
-enum Failure {
+pub(super) enum Failure {
     Retry,
     Key,
     Limited(u64),
 }
 
+impl Failure {
+    pub(super) fn provider(data: &Value) -> Self {
+        match data["message"].as_str() {
+            Some("Incorrect token" | "Empty token" | "Invalid token") => Self::Key,
+            _ => Self::Retry,
+        }
+    }
+
+    pub(super) fn retry(self, delay: u64) -> (&'static str, u64) {
+        match self {
+            Self::Retry => ("retry", delay),
+            Self::Key => ("invalid_key", 120),
+            Self::Limited(wait) => ("limited", wait),
+        }
+    }
+}
+
 // Never propagate request URLs (DonatePay requires its key in the query),
 // headers or provider error messages to the dock or logs.
-async fn fetch(request: RequestBuilder) -> Result<Value, Failure> {
+pub(super) async fn fetch(request: RequestBuilder) -> Result<Value, Failure> {
     let mut response = request
         .timeout(Duration::from_secs(15))
         .send()
@@ -171,30 +178,135 @@ async fn fetch(request: RequestBuilder) -> Result<Value, Failure> {
     serde_json::from_slice(&body).map_err(|_| Failure::Retry)
 }
 
-pub(super) async fn listen(client: &Client, sink: &Sink, token: &str) -> anyhow::Result<()> {
-    let (mut cursor, interval) = match sink.provider {
-        "donatepay_eu" => (Cursor::DonatePay(None), 16),
-        "donatello" => (Cursor::Donatello(None), 15),
-        _ => unreachable!(),
+// A dedicated Donatello alert widget can wake the API reader. Its payload
+// alone is never sufficient to place an order. Only allow the fixed origin.
+pub(super) fn widget_key(url: &str) -> Option<&str> {
+    let path = url.strip_prefix("https://donatello.to/widget/")?;
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let (id, token) = path.split_once("/token/")?;
+    let safe = |s: &str| {
+        s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
     };
-    let mut retry = interval;
-    loop {
-        let result = fetch(cursor.request(client, token))
-            .await
-            .and_then(|data| cursor.accept(&data, sink));
-        let (status, seconds) = match result {
-            Ok(()) => {
-                retry = interval;
-                ("online", interval)
-            }
-            Err(Failure::Retry) => {
-                retry = (retry * 2).min(120);
-                ("retry", retry)
-            }
-            Err(Failure::Key) => ("invalid_key", 120),
-            Err(Failure::Limited(wait)) => ("limited", wait),
+    (safe(id) && safe(token) && (1..=128).contains(&id.len()) && token.len() >= 8).then_some(token)
+}
+
+fn list(client: &Client, key: &str, page: u64) -> RequestBuilder {
+    client
+        .get(DONATELLO)
+        .header("X-Token", key)
+        .query(&[("page", page), ("size", 50)])
+}
+
+impl Page {
+    // When the unread tail spans several pages, begin with the oldest
+    // missing records. Commit each page separately so retries resume there.
+    fn older_pages(&self, data: &Value) -> u64 {
+        let Some(rows) = data["content"].as_array() else {
+            return 0;
         };
-        *sink.hub.links[sink.provider].status.lock() = status;
-        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        if rows.is_empty()
+            || data["last"] == true
+            || data["success"] == false
+            || rows
+                .iter()
+                .any(|row| self.ids.iter().any(|id| row["pubId"] == *id))
+        {
+            return 0;
+        }
+        let Some((total, old)) = data["total"].as_u64().zip(self.total) else {
+            return 0;
+        };
+        total.saturating_sub(old).saturating_sub(1) / rows.len() as u64
+    }
+}
+
+async fn donatello(
+    client: &Client,
+    key: &str,
+    cursor: &mut Cursor,
+    sink: &Sink,
+) -> Result<(), Failure> {
+    let first = fetch(cursor.request(client, key, sink.provider)).await?;
+    if first["first"] == false || first["page"].as_u64().is_some_and(|p| p != 0) {
+        return Err(Failure::Retry);
+    }
+    if let Cursor::Donatello(Some(previous)) = cursor {
+        let pages = previous.older_pages(&first);
+        if pages > 0 {
+            let size = first["content"].as_array().ok_or(Failure::Retry)?.len() as u64;
+            let total = first["total"].as_u64().ok_or(Failure::Retry)?;
+            for page in (1..=pages).rev() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let mut older = fetch(list(client, key, page)).await?;
+                if older["page"].as_u64() != Some(page)
+                    || older["total"] != first["total"]
+                    || older["content"].as_array().is_none_or(|rows| {
+                        rows.is_empty() || rows.len() as u64 != size.min(total - page * size)
+                    })
+                {
+                    return Err(Failure::Retry);
+                }
+                // Omit newer pages from this partial snapshot's total.
+                older["total"] = Value::from(total - page * size);
+                cursor.accept(&older, sink)?;
+            }
+        }
+    }
+    cursor.accept(&first, sink)
+}
+
+async fn wait_for_alert(client: &Client, url: &str, previous: &mut Value) -> Result<(), Failure> {
+    let info = format!("{}/info", url.trim_end_matches('/'));
+    loop {
+        let event = fetch(client.get(&info)).await?;
+        if event["success"] == false {
+            return Err(Failure::Retry);
+        }
+        if !event["amount"].is_null() && event != *previous {
+            *previous = event;
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+pub(super) async fn listen(client: &Client, sink: &Sink, token: &str) -> anyhow::Result<()> {
+    let mut cursor = Cursor::Donatello(None);
+    let widget = widget_key(token);
+    let key = widget.unwrap_or(token);
+    let mut retry = 15;
+    let mut last_alert = Value::Null;
+    loop {
+        match donatello(client, key, &mut cursor, sink).await {
+            Err(e) => {
+                retry = (retry * 2).min(120);
+                let (status, seconds) = e.retry(retry);
+                *sink.hub.links[sink.provider].status.lock() = status;
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+            }
+            Ok(()) => {
+                retry = 15;
+                sink.connected();
+                let interval = Duration::from_secs(15);
+                if widget.is_none() {
+                    tokio::time::sleep(interval).await;
+                    continue;
+                }
+                // Reconcile on silence too. Never poll the payments API once
+                // per second just because an alert is still on screen.
+                match tokio::time::timeout(interval, wait_for_alert(client, token, &mut last_alert))
+                    .await
+                {
+                    Ok(Err(e)) => {
+                        *sink.hub.links[sink.provider].status.lock() = "fallback";
+                        let wait = if let Failure::Limited(n) = e { n } else { 15 };
+                        tokio::time::sleep(Duration::from_secs(wait)).await;
+                    }
+                    Ok(Ok(())) => {}
+                    Err(_) => {}
+                }
+            }
+        }
     }
 }

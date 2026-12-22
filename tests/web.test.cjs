@@ -1794,9 +1794,9 @@ test("donation storage failures and recovery are visible in both dock languages"
   }
 });
 
-test("DonatePay.eu and Donatello keep keys separate and explain rejected keys and rate limits",async()=>{
+test("DonatePay groups RU and EU with separate keys, Donatello accepts a widget link",async()=>{
   for (const lang of ["ru","en"]) {
-    const sources={donatepay_eu:{status:"off",saved:false},donatello:{status:"off",saved:false}};
+    const sources={donatepay_ru:{status:"off",saved:false},donatepay_eu:{status:"off",saved:false},donatello:{status:"off",saved:false}};
     const {get,run,posts}=await page("panel",{
       "/api/state":{instance:5,lang,language:lang,rev:0,queue:[],notices:[]},
       "/api/settings":{instance:5,lang,language:lang,music_sites:[],devices:[]},
@@ -1805,13 +1805,15 @@ test("DonatePay.eu and Donatello keep keys separate and explain rejected keys an
     await run("loadSettings()");
     get("open-donations").onclick();get("feed-tab").onclick();
     await run("refreshFeeds()");
-    for (const [provider,url] of [["donatepay_eu","https://donatepay.eu/page/api"],["donatello","https://donatello.to/panel/doc-api"]]) {
+    assert.equal(run("payGroup.children.length"),4);
+    assert.equal(get("feed-list").children.filter(el=>el===run("payGroup")).length,1);
+    for (const [provider,url] of [["donatepay_ru","https://donatepay.ru/page/api"],["donatepay_eu","https://donatepay.eu/page/api"],["donatello","https://donatello.to/panel/doc-api"]]) {
       const source=sources[provider], controls=run("providerFields.get('"+provider+"')");
       const {field,connect,status,result,disconnect,form}=controls;
       assert.equal(field.type,"password");
       assert.match(field.placeholder,lang==="en"?/API key/:/Ключ API/);
       assert.equal(run("providers.find(row=>row[0]==='"+provider+"')[4]"),url);
-      const token="test-"+provider;
+      const token=provider==="donatello"?"https://donatello.to/widget/abc/token/test-secret":"test-"+provider;
       field.value=" "+token+" ";
       await connect.onclick();
       assert.deepEqual(posts.at(-1),{instance:5,action:"connect",provider,token});
@@ -1825,9 +1827,13 @@ test("DonatePay.eu and Donatello keep keys separate and explain rejected keys an
       await run("refreshFeeds()");
       assert.match(result.textContent,lang==="en"?/retry automatically/:/автоматически/);
       assert.ok(!status.classList.contains("online"));
+      source.status="fallback";
+      await run("refreshFeeds()");
+      assert.match(result.textContent,lang==="en"?/trying to reconnect/:/подключиться заново/);
       source.status="online";
       await run("refreshFeeds()");
       assert.ok(status.classList.contains("online"));
+      if(provider.startsWith("donatepay_"))assert.ok(run("payStatus.textContent").includes(provider.slice(-2).toUpperCase()));
       assert.equal(result.textContent,"");
       source.saved=false;
       source.status="off";

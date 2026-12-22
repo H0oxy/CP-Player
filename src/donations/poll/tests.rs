@@ -3,8 +3,8 @@ use crate::{App, donations::Payment};
 use serde_json::json;
 
 fn pay(id: u64) -> Value {
-    json!({"id":id,"status":"success","type":"donation","what":"Alex",
-        "sum":"2.50","currency":"EUR","comment":"!трек Song"})
+    json!({"id":id,"type":"donation","vars":{"name":"Alex",
+        "sum":"2.50","currency":"EUR","comment":"!трек Song"}})
 }
 
 fn tello(id: &str) -> Value {
@@ -23,10 +23,75 @@ fn sink(app: &App, provider: &'static str) -> Sink {
 }
 
 #[test]
+fn widget_wakes_only_the_owners_donatello_reader_and_never_appears_in_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let hub = &app.donations;
+    let connect = |provider: &str, token: &str| {
+        hub.configure(&json!({"action":"connect","provider":provider,"token":token}))
+    };
+    let url = "https://donatello.to/widget/abc123/token/fixture-key_0123";
+    assert_eq!(widget_key(url), Some("fixture-key_0123"));
+    for bad in [
+        "https://donatello.to.invalid/widget/abc/token/fixture-key",
+        "https://donatello.to/widget/../token/fixture-key",
+        "https://donatello.to/widget/a/token/fixture-key?other",
+        "https://donatello.to/widget/a/token/fixture-key/info",
+        "http://donatello.to/widget/a/token/fixture-key",
+    ] {
+        assert!(connect("donatello", bad).is_err());
+    }
+    assert!(connect("donatepay_ru", url).is_err());
+    connect("donatello", url).unwrap();
+    assert!(!hub.summary().to_string().contains("fixture-key"));
+    assert!(!app.inner.lock().s.to_string().contains("fixture-key"));
+    hub.configure(&json!({"action":"disconnect","provider":"donatello"}))
+        .unwrap();
+}
+
+#[test]
+fn donatello_recovers_more_than_a_page_without_replaying_old_orders() {
+    for count in [49usize, 50, 51] {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let sink = sink(&app, "donatello");
+        let mut cursor = Cursor::Donatello(None);
+        cursor
+            .accept(&json!({"total":1,"content":[tello("old")]}), &sink)
+            .unwrap();
+        let mut rows = (1..=count)
+            .rev()
+            .map(|n| tello(&n.to_string()))
+            .collect::<Vec<_>>();
+        let Cursor::Donatello(Some(page)) = &cursor else {
+            panic!()
+        };
+        assert_eq!(
+            page.older_pages(
+                &json!({"total":count+1,"content":rows.iter().take(50).collect::<Vec<_>>()})
+            ),
+            u64::from(count > 50)
+        );
+        rows.push(tello("old"));
+        if count > 50 {
+            cursor.accept(&json!({"first":false,"page":1,"total":count+1-50,"content":rows[50..].to_vec()}),&sink).unwrap();
+        }
+        let latest = json!({"total":count+1,"content":rows[..50].to_vec()});
+        cursor.accept(&latest, &sink).unwrap();
+        cursor.accept(&latest, &sink).unwrap();
+        let receipts: Value =
+            serde_json::from_slice(&std::fs::read(&app.donations.path).unwrap()).unwrap();
+        assert_eq!(receipts.as_array().unwrap().len(), count);
+        assert_eq!(receipts[0], "donatello/1");
+        assert_eq!(receipts[count - 1], format!("donatello/{count}"));
+    }
+}
+
+#[test]
 fn providers_keep_separate_keys_and_never_publish_them() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = App::new(dir.path());
-    for name in ["donatepay_eu", "donatello"] {
+    for name in ["donatepay_ru", "donatepay_eu", "donatello"] {
         let token = format!("fixture-{name}");
         let hub = &app.donations;
         assert_eq!(hub.summary()["sources"][name]["status"], "off");
@@ -39,7 +104,7 @@ fn providers_keep_separate_keys_and_never_publish_them() {
     }
     let (restored, _) = App::new(dir.path());
     let hub = &restored.donations;
-    for name in ["donatepay_eu", "donatello"] {
+    for name in ["donatepay_ru", "donatepay_eu", "donatello"] {
         assert_eq!(
             hub.links[name].key.borrow().as_ref().unwrap(),
             &format!("fixture-{name}")
@@ -72,7 +137,7 @@ fn ids_and_amounts_are_provider_specific_and_history_is_never_imported() {
     assert!(!app.donations.path.exists());
 
     let mut low = pay(11);
-    low["sum"] = json!("2.49");
+    low["vars"]["sum"] = json!("2.49");
     let mut hidden = tello("private");
     hidden["isPublished"] = json!(false);
     let mut too_much = tello("expensive");
@@ -92,7 +157,7 @@ fn ids_and_amounts_are_provider_specific_and_history_is_never_imported() {
         b.accept(&recent, &dt).unwrap();
     }
     for (label, user) in [
-        ("DonatePay.eu · 2.50 EUR", "Alex"),
+        ("DonatePay · 2.50 EUR", "Alex"),
         ("Donatello · 125 UAH", "Lesia"),
         ("Donatello · 125 UAH", "Lesia"),
     ] {
@@ -107,7 +172,11 @@ fn ids_and_amounts_are_provider_specific_and_history_is_never_imported() {
         serde_json::from_slice(&std::fs::read(&app.donations.path).unwrap()).unwrap();
     assert_eq!(
         receipts,
-        json!(["donatepay_eu/12", "donatello/12", "donatello/z"])
+        json!([
+            "donatepay_eu/notification:12",
+            "donatello/12",
+            "donatello/z"
+        ])
     );
     // Removing the head can reveal older records at the end of the page.
     b.accept(
@@ -143,7 +212,7 @@ fn empty_feeds_and_blocked_storage_recover_without_losing_the_first_request() {
         cursor.accept(&baseline, &target).unwrap();
         *app.donations.receipts.lock() = None;
         std::fs::write(&file, "broken").unwrap();
-        cursor.accept(&first, &target).unwrap();
+        let _ = cursor.accept(&first, &target);
         assert!(donations.try_recv().is_err());
         std::fs::write(&file, "[]").unwrap();
         cursor.accept(&first, &target).unwrap();
@@ -183,7 +252,11 @@ fn tests_replays_unpublished_and_unsuccessful_payments_are_ignored() {
             ("currency", Value::Null),
         ]) {
             let mut item = row.clone();
-            item[field] = value;
+            if provider == "donatepay_eu" && field == "currency" {
+                item["vars"][field] = value;
+            } else {
+                item[field] = value;
+            }
             assert!(
                 Payment::read(provider, &item).is_none(),
                 "{provider} {field}"
@@ -201,7 +274,7 @@ async fn both_feeds_send_requests_through_the_viewer_queue_and_hide_amounts_in_o
             json!({"status":"success","data":[pay(10)]}),
             json!({"status":"success","data":[pay(11)]}),
             "Alex",
-            "DonatePay.eu · 2.50 EUR",
+            "DonatePay · 2.50 EUR",
         ),
         (
             "donatello",
@@ -260,24 +333,23 @@ async fn read_only_requests_use_separate_auth_and_handle_rate_limits_and_bad_res
     let key = "fixture+with&special=chars";
     for (after, order) in [(None, "DESC"), (Some(91), "ASC")] {
         let req = Cursor::DonatePay(after)
-            .request(&client, key)
+            .request(&client, key, "donatepay_eu")
             .build()
             .unwrap();
         assert_eq!(req.url().host_str(), Some("donatepay.eu"));
-        assert_eq!(req.url().path(), "/api/v1/transactions");
+        assert_eq!(req.url().path(), "/api/v1/notifications");
         let params = req
             .url()
             .query_pairs()
             .collect::<std::collections::BTreeMap<_, _>>();
         assert_eq!(params["order"], order);
         assert_eq!(params["type"], "donation");
-        assert_eq!(params["status"], "success");
         assert_eq!(params["access_token"], key);
         assert_eq!(params.get("after").map(|v| v.as_ref()), after.map(|_| "91"));
         assert!(req.headers().get("X-Token").is_none());
     }
     let req = Cursor::Donatello(None)
-        .request(&client, key)
+        .request(&client, key, "donatello")
         .build()
         .unwrap();
     assert_eq!(
@@ -289,6 +361,12 @@ async fn read_only_requests_use_separate_auth_and_handle_rate_limits_and_bad_res
         .route(
             "/ok",
             get(|| async { Json(json!({"success":true,"content":[]})) }),
+        )
+        .route(
+            "/widget/info",
+            get(|| async {
+                Json(json!({"amount":125,"currency":"UAH","message":"!трек Song"}))
+            }),
         )
         .route(
             "/bad",
@@ -308,6 +386,23 @@ async fn read_only_requests_use_separate_auth_and_handle_rate_limits_and_bad_res
     let task = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
     let get = |path: &str| client.get(format!("http://{addr}/{path}"));
     assert_eq!(fetch(get("ok")).await.unwrap()["success"], true);
+    let widget = format!("http://{addr}/widget");
+    let mut previous = Value::Null;
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        wait_for_alert(&client, &widget, &mut previous),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            wait_for_alert(&client, &widget, &mut previous)
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(fetch(get("bad")).await, Err(Failure::Key));
     assert_eq!(fetch(get("limit")).await, Err(Failure::Limited(81)));
     assert_eq!(fetch(get("redirect")).await, Err(Failure::Retry));

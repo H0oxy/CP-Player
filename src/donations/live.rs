@@ -22,7 +22,8 @@ pub(super) async fn listen(sink: &Sink, token: &str) -> Result<()> {
         "donationalerts" => alerts(&client, sink, token).await,
         "donatex" => donatex(sink, token).await,
         "donatty" => donatty(&client, sink, token).await,
-        "donatepay_eu" | "donatello" => super::poll::listen(&client, sink, token).await,
+        "donatepay_ru" | "donatepay_eu" => super::donatepay::listen(&client, sink, token).await,
+        "donatello" => super::poll::listen(&client, sink, token).await,
         _ => unreachable!(),
     }
 }
@@ -99,7 +100,11 @@ pub(super) fn alert<'a>(event: &'a Value, channel: &str) -> Option<&'a Value> {
     if result["channel"] != channel || !event["id"].is_null() {
         return None;
     }
-    let data = &result["data"]["data"];
+    let data = if result["data"]["notification"].is_object() {
+        &result["data"]
+    } else {
+        &result["data"]["data"]
+    };
     let data = if data["data"].is_object() {
         &data["data"]
     } else {
@@ -118,56 +123,94 @@ async fn alerts(client: &reqwest::Client, sink: &Sink, token: &str) -> Result<()
     let user = &profile["data"];
     let channel = format!("$alerts:donation_{}", user["id"].as_u64().context("user")?);
     let socket = user["socket_connection_token"].as_str().context("token")?;
-    let (mut ws, _) = timeout(
-        WAIT,
-        connect_async("wss://centrifugo.donationalerts.com/connection/websocket"),
+    let feed = Centrifuge {
+        url: "wss://centrifugo.donationalerts.com/connection/websocket",
+        channel: &channel,
+        socket,
+    };
+    feed.run(
+        sink,
+        |id| {
+            client
+                .post("https://www.donationalerts.com/api/v1/centrifuge/subscribe")
+                .bearer_auth(token)
+                .json(&json!({"channels":[channel],"client":id}))
+        },
+        |data| {
+            sink.event(data);
+            Ok(())
+        },
     )
-    .await??;
-    ws.send(Message::text(
-        json!({"params":{"token":socket},"id":1}).to_string(),
-    ))
-    .await?;
-    let mut step = 1;
-    loop {
-        let frames = if step < 3 {
-            timeout(WAIT, read(&mut ws)).await??
-        } else {
-            // Centrifugo v2 does not publish an application event on idle channels.
-            match timeout(Duration::from_secs(22), read(&mut ws)).await {
-                Ok(data) => data?,
-                Err(_) => {
-                    ws.send(Message::text(r#"{"method":7,"id":3}"#)).await?;
-                    timeout(WAIT, read(&mut ws)).await??
+    .await
+}
+
+pub(super) struct Centrifuge<'a> {
+    pub url: &'a str,
+    pub channel: &'a str,
+    pub socket: &'a str,
+}
+
+impl Centrifuge<'_> {
+    pub async fn run(
+        &self,
+        sink: &Sink,
+        sign: impl Fn(&str) -> reqwest::RequestBuilder,
+        mut receive: impl FnMut(&Value) -> Result<()>,
+    ) -> Result<()> {
+        let (mut ws, _) = timeout(WAIT, connect_async(self.url)).await??;
+        ws.send(Message::text(
+            json!({"params":{"token":self.socket},"id":1}).to_string(),
+        ))
+        .await?;
+        let mut step = 1;
+        loop {
+            let frames = if step < 3 {
+                timeout(WAIT, read(&mut ws)).await??
+            } else {
+                // Centrifugo v2 does not publish an application event on idle channels.
+                match timeout(Duration::from_secs(22), read(&mut ws)).await {
+                    Ok(data) => data?,
+                    Err(_) => {
+                        ws.send(Message::text(r#"{"method":7,"id":3}"#)).await?;
+                        timeout(WAIT, read(&mut ws)).await??
+                    }
                 }
-            }
-        };
-        for frame in frames.lines().filter(|s| !s.is_empty()) {
-            let event: Value = serde_json::from_str(frame)?;
-            ensure!(event["error"].is_null());
-            if step == 1 && event["id"] == 1 {
-                let id = event["result"]["client"].as_str().context("client")?;
-                let req = client
-                    .post("https://www.donationalerts.com/api/v1/centrifuge/subscribe")
-                    .json(&json!({"channels":[channel],"client":id}));
-                let result = da_call(req, token).await?;
-                let signed = &result["channels"][0];
-                ensure!(signed["channel"] == channel);
-                let key = signed["token"].as_str().context("subscription")?;
-                ws.send(Message::text(
-                    json!({"method":1,"id":2,"params":{"channel":channel,"token":key}}).to_string(),
-                ))
-                .await?;
-                step = 2;
-            } else if step == 2
-                && (event["id"] == 2
-                    || event["result"]["type"] == 1 && event["result"]["channel"] == channel)
-            {
-                step = 3;
-                sink.connected();
-            } else if step == 3
-                && let Some(data) = alert(&event, &channel)
-            {
-                sink.event(data);
+            };
+            for frame in frames.lines().filter(|s| !s.is_empty()) {
+                let event: Value = serde_json::from_str(frame)?;
+                if event.as_object().is_some_and(|o| o.is_empty()) {
+                    ws.send(Message::text("{}")).await?;
+                    continue;
+                }
+                ensure!(event["error"].is_null());
+                ensure!(event["result"]["type"] != 3 || event["result"]["channel"] != self.channel);
+                if step == 1 && event["id"] == 1 {
+                    let id = event["result"]["client"].as_str().context("client")?;
+                    let result = super::poll::fetch(sign(id))
+                        .await
+                        .ok()
+                        .context("signature")?;
+                    let signed = &result["channels"][0];
+                    ensure!(signed["channel"] == self.channel);
+                    let key = signed["token"].as_str().context("subscription")?;
+                    ws.send(Message::text(
+                        json!({"method":1,"id":2,"params":{"channel":self.channel,"token":key}})
+                            .to_string(),
+                    ))
+                    .await?;
+                    step = 2;
+                } else if step == 2
+                    && (event["id"] == 2
+                        || event["result"]["type"] == 1
+                            && event["result"]["channel"] == self.channel)
+                {
+                    step = 3;
+                    sink.connected();
+                } else if step == 3
+                    && let Some(data) = alert(&event, self.channel)
+                {
+                    receive(data)?;
+                }
             }
         }
     }

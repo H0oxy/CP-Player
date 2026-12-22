@@ -401,8 +401,13 @@ const PanelI18n = (() => {
     "Не пройдёт · ": "Rejected · ",
 
     // Donation services
-    "Скопируйте ключ API из кабинета DonatePay.eu. Luma проверяет новые успешные донаты каждые 16 секунд. Добавьте валюту доната в «Правилах».": "Copy your API key from DonatePay.eu. Luma checks for new successful donations every 16 seconds. Add the donation currency under Rules.",
-    "Включите API в Donatello и скопируйте ключ. Luma проверяет новые опубликованные донаты каждые 15 секунд. Для гривен добавьте UAH в «Правилах».": "Enable the Donatello API and copy your key. Luma checks for new published donations every 15 seconds. Add UAH under Rules for payments in hryvnias.",
+    "Возьмите ключ API в кабинете этого домена. Luma получает новые донаты по WebSocket. Укажите валюту и сумму в «Правилах».": "Copy the API key from the dashboard on this domain. Luma receives new donations via WebSocket. Set the currency and amount under Rules.",
+    "Для быстрых оповещений вставьте ссылку отдельного виджета Donatello. С одним ключом API проверка идёт каждые 15 секунд. Включите API в кабинете. Для гривен добавьте UAH в «Правилах».": "Paste a separate Donatello alert widget URL for faster updates. An API key alone checks for donations every 15 seconds. Enable the API in your dashboard. Add UAH under Rules for hryvnias.",
+    "Ключ API или ссылка виджета": "API key or widget URL",
+    "Создать виджет": "Create widget",
+    "Резервный режим": "Fallback mode",
+    "Оповещения недоступны. Проверяю донаты по списку и пробую подключиться заново.": "Alerts are unavailable. Checking the donation list and trying to reconnect.",
+    "Выберите домен своего кабинета. Можно подключить оба с разными ключами.": "Choose your dashboard domain. You can connect both with separate keys.",
     "Ключ API": "API key",
     "Получить ключ": "Get API key",
     "Проверьте ключ": "Check API key",

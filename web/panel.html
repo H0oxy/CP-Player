@@ -441,7 +441,10 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 #feed-list details{background:#242429;border-radius:16px;margin:9px 0;padding:13px}
 #feed-list summary{display:flex;align-items:center;gap:9px;color:var(--text);min-height:28px;font-size:15px}
 #feed-list summary>svg{width:16px;height:16px;color:var(--mute)}
-#feed-list details[open] summary>svg{rotate:90deg}
+#feed-list details[open]>summary>svg{rotate:90deg}
+#feed-list details details{margin:0;padding:9px 0;border-radius:0;border-top:1px solid #ffffff15}
+#feed-list details details summary:before{display:none}
+#feed-list details details summary{font-size:14px;flex-wrap:wrap}
 #feed-list summary:before{content:"";width:9px;height:9px;border-radius:50%;background:var(--service);flex:none}
 #feed-list small{margin-left:auto;font-size:12px;color:var(--mute);text-align:right}
 #feed-list p,#feed-list .url{margin:10px 0;overflow-wrap:anywhere}
@@ -3191,14 +3194,18 @@ const providers=[
   ["donationalerts","DonationAlerts","#ff9855",tr("Создайте приложение в DonationAlerts. Скопируйте адрес возврата ниже в Redirect URI и введите только Client ID. Подтвердите доступ в браузере."),"https://www.donationalerts.com/application/clients"],
   ["donatex","DonateX","#9f8bff",tr("Создайте публичное приложение в DonateX."),"https://donatex.gg/streamer/settings#oauth-apps"],
   ["donatty","Donatty","#78dcbd",tr("Выпустите секретный ключ для чтения донатов и потока событий. Донаты из DonationAlerts повторно не обрабатываются."),"https://developers.donatty.com/tokens/secret-key/"],
-  ["donatepay_eu","DonatePay.eu","#75d792",tr("Скопируйте ключ API из кабинета DonatePay.eu. Luma проверяет новые успешные донаты каждые 16 секунд. Добавьте валюту доната в «Правилах»."),"https://donatepay.eu/page/api"],
-  ["donatello","Donatello","#ffbb73",tr("Включите API в Donatello и скопируйте ключ. Luma проверяет новые опубликованные донаты каждые 15 секунд. Для гривен добавьте UAH в «Правилах»."),"https://donatello.to/panel/doc-api"],
+  ...["ru","eu"].map(region=>["donatepay_"+region,"donatepay."+region,"#75d792",tr("Возьмите ключ API в кабинете этого домена. Luma получает новые донаты по WebSocket. Укажите валюту и сумму в «Правилах»."),"https://donatepay."+region+"/page/api"]),
+  ["donatello","Donatello","#ffbb73",tr("Для быстрых оповещений вставьте ссылку отдельного виджета Donatello. С одним ключом API проверка идёт каждые 15 секунд. Включите API в кабинете. Для гривен добавьте UAH в «Правилах»."),"https://donatello.to/panel/doc-api"],
   ["local",tr("Другой сервис"),"#9abbfc",tr("Для бота на этом компьютере. Задайте один и тот же случайный ключ от 32 символов здесь и в боте. Формат запроса есть в гайде.")]
 ];
 const providerFields=new Map();
+const payStatus=h("small",{text:tr("Не подключено")});
+const payGroup=h("details",{},h("summary",{},"DonatePay",payStatus,icon("right")),
+  h("p",{class:"hint",text:tr("Выберите домен своего кабинета. Можно подключить оба с разными ключами.")}));
+payGroup.style.setProperty("--service","#75d792");
 for (const [provider,name,color,help,url] of providers){
   const da=provider==="donationalerts", dx=provider==="donatex", local=provider==="local";
-  const apiKey=provider==="donatepay_eu" || provider==="donatello";
+  const pay=provider.startsWith("donatepay_"), tello=provider==="donatello";
   let oauth=da||dx;
   const status=h("small",{text:tr("Не подключено")});
   const result=h("p",{class:"hint",role:"status"});
@@ -3214,7 +3221,8 @@ for (const [provider,name,color,help,url] of providers){
   const disconnect=h("button",{class:"gbtn hidden",text:tr("Отключить и удалить ключ")});
   const instructions=h("div",{class:"auth-instructions"},
     dx?h("p",{class:"hint"},h("a",{href:url,target:"_blank",rel:"noreferrer",text:tr("Создайте приложение в DonateX")}),tr(" и выберите "),h("b",{text:tr("«Публичное (PKCE)»")}),tr(". Разрешите только "),h("b",{text:tr("«Оповещения и вебхуки»")}),".")
-      :h("p",{class:"hint"},help," ",url?h("a",{href:url,target:"_blank",rel:"noreferrer",text:da?tr("Приложения"):apiKey?tr("Получить ключ"):tr("Инструкция")}):null),
+      :h("p",{class:"hint"},help," ",url?h("a",{href:url,target:"_blank",rel:"noreferrer",text:da?tr("Приложения"):pay||tello?tr("Получить ключ"):tr("Инструкция")}):null,
+        tello?h("a",{href:"https://donatello.to/panel/alert-widget",target:"_blank",rel:"noreferrer",text:" · "+tr("Создать виджет")}):null),
     oauth?h("span",{class:"auth-caption",text:tr("Адрес возврата (Redirect URI)")}):null,
     oauth||local?h("div",{class:"url"},address,copy):null,
     dx?h("p",{class:"hint",text:tr("Скопируйте адрес в DonateX, нажмите «Создать» и вставьте полученный Client ID ниже.")}):null);
@@ -3222,7 +3230,7 @@ for (const [provider,name,color,help,url] of providers){
   const alternate=dx?h("button",{class:"auth-alt"}):null;
   const form=h("div",{},instructions,external,label,field,connect,alternate);
   function showMethod(){
-    const caption=oauth?"Client ID":local?tr("Ключ бота"):dx?"External token":apiKey?tr("Ключ API"):tr("Секретный ключ");
+    const caption=oauth?"Client ID":local?tr("Ключ бота"):dx?"External token":pay?tr("Ключ API"):tello?tr("Ключ API или ссылка виджета"):tr("Секретный ключ");
     label.textContent=caption;
     field.placeholder=tr("Вставьте ")+caption;
     field.setAttribute("aria-label",tr(name)+" · "+caption);
@@ -3245,7 +3253,10 @@ for (const [provider,name,color,help,url] of providers){
       text:tr("Тест из DonateX пройдёт обычные проверки. Трек попадёт в очередь, а зрители увидят уведомление в OBS.")}))):null;
   const section=h("details",{},h("summary",{},name,status,icon("right")),form,tests,disconnect,result);
   section.style.setProperty("--service",color);
-  $("feed-list").append(section);
+  if(pay){
+    if(!payGroup.parentNode)$("feed-list").append(payGroup);
+    payGroup.append(section);
+  }else $("feed-list").append(section);
   const controls={status,field,form,address,result,disconnect,connect,alternate,copy,showMethod};
   providerFields.set(provider,controls);
   const send=async action=>{
@@ -3274,6 +3285,9 @@ for (const [provider,name,color,help,url] of providers){
   disconnect.onclick=()=>send("disconnect");
   section.ontoggle=()=>{if(!section.open)field.value="";};
 }
+payGroup.ontoggle=()=>{
+  if (!payGroup.open) for (const region of ["ru","eu"]) providerFields.get("donatepay_"+region).field.value="";
+};
 function clearProviderFields(){
   for (const {field} of providerFields.values()) field.value="";
 }
@@ -3292,7 +3306,7 @@ async function refreshFeeds(){
   text("feed-warning",warning);
   $("feed-warning").classList.toggle("hidden",!warning);
   const labels={renew:tr("Нужен вход"),paused:tr("Приём выключен"),waiting:tr("Ключ сохранён"),online:tr("Подключено"),connecting:tr("Подключаю…"),off:tr("Не подключено"),retry:tr("Повторяю…"),vault:tr("Проверьте доступ"),
-    invalid_key:tr("Проверьте ключ"),limited:tr("Пауза по лимиту")};
+    invalid_key:tr("Проверьте ключ"),limited:tr("Пауза по лимиту"),fallback:tr("Резервный режим")};
   for(const [name,controls] of providerFields){
     const src=data.sources[name];
     if(!src) continue;
@@ -3310,8 +3324,12 @@ async function refreshFeeds(){
       ? tr("Новый ключ DonateX работает до выхода из плеера. Повторю сохранение в Windows автоматически.")
       : src.status==="invalid_key"?tr("Сервис отклонил доступ. Проверьте, включён ли API. Чтобы заменить ключ, отключите сервис и подключите его заново.")
       : src.status==="limited"?tr("Сервис ограничил частоту запросов. Продолжу автоматически.")
+      : src.status==="fallback"?tr("Оповещения недоступны. Проверяю донаты по списку и пробую подключиться заново.")
       : src.status==="renew"?tr("Не удалось обновить доступ DonateX. Проверьте сеть. Если ошибка повторится, отключите сервис и войдите заново."):src.status==="retry"?tr("Нет связи. Проверьте интернет, срок действия и права ключа. Повторю автоматически."):"");
   }
+  const active=["ru","eu"].filter(r=>data.sources["donatepay_"+r]?.saved);
+  payStatus.textContent=active.map(r=>r.toUpperCase()+" · "+providerFields.get("donatepay_"+r).status.textContent).join(" / ")||tr("Не подключено");
+  payStatus.classList.toggle("online",!!active.length && active.every(r=>providerFields.get("donatepay_"+r).status.classList.contains("online")));
   text("feed-last",data.last||"");
 }
 setInterval(refreshFeeds,2500);

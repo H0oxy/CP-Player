@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod auth_tests;
 mod credentials;
+mod donatepay;
 mod donatex;
 mod live;
 mod poll;
@@ -23,12 +24,13 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
-fn services() -> [(&'static str, &'static str); 6] {
+fn services() -> [(&'static str, &'static str); 7] {
     [
         ("donationalerts", "DonationAlerts"),
         ("donatex", "DonateX"),
         ("donatty", "Donatty"),
-        ("donatepay_eu", "DonatePay.eu"),
+        ("donatepay_ru", "DonatePay"),
+        ("donatepay_eu", "DonatePay"),
         ("donatello", "Donatello"),
         ("local", crate::i18n::text("Бот", "Bot")),
     ]
@@ -363,7 +365,8 @@ impl Hub {
             ensure!(
                 (8..=2400).contains(&token.len())
                     && token.bytes().all(|b| b.is_ascii_graphic())
-                    && !token.contains("://"),
+                    && (!token.contains("://")
+                        || provider == "donatello" && poll::widget_key(token).is_some()),
                 crate::i18n::text(
                     "Укажите ключ без пробелов и адреса сайта",
                     "Enter the key without spaces or a website address"
