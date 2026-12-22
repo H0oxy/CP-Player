@@ -1,5 +1,4 @@
-//! Explicit, cancellable analysis of a personal playlist. The source,
-//! playback cursor and viewer queue never move.
+//! Cancellable analysis and reversible ordering of a personal playlist.
 mod analysis;
 mod native;
 mod profiles;
@@ -12,7 +11,7 @@ pub(super) use samples::Capture;
 mod tests;
 
 use super::*;
-use analysis::{Mode, Profile, arrange, measure};
+use analysis::{Profile, arrange, measure};
 use futures_util::{StreamExt, stream};
 use std::sync::Weak;
 use tokio::{task::AbortHandle, time::timeout};
@@ -76,7 +75,7 @@ impl Drop for Job {
 impl Engine {
     pub fn harmonic_status(&self) -> Value {
         let j = &self.harmonic;
-        // A failed library replacement leaves the copy in memory. Report
+        // A failed library replacement leaves the mix in memory. Report
         // the failure until the standard Save again action succeeds.
         let error = if j.state == "done" {
             self.lib.save_error()
@@ -85,7 +84,9 @@ impl Engine {
         };
         let state = if error.is_some() {
             "error"
-        } else if j.id == 0 || (j.state == "done" && self.lib.get(&j.result_pid).is_none()) {
+        } else if j.id == 0
+            || (j.state == "done" && !self.lib.get(&j.result_pid).is_some_and(|p| p.smart_mix()))
+        {
             "idle"
         } else {
             j.state
@@ -102,8 +103,7 @@ impl Engine {
     }
 
     pub fn harmonic_cancel(&mut self, id: u64) -> Value {
-        // Once the copy is in the library it belongs to the user. It may
-        // already be open or edited while its initial write is completing.
+        // After publication only the explicit off command restores the list.
         if id == self.harmonic.id && self.harmonic.result_pid.is_empty() {
             self.stop_harmonic();
         }
@@ -117,21 +117,39 @@ impl Engine {
         }
     }
 
-    pub fn harmonic_start(&mut self, inner: Shared, pid: &str, mode: &str) -> Value {
+    fn playing_in(&self, pid: &str) -> &str {
+        self.current
+            .as_ref()
+            .filter(|item| matches!(&item.origin, Origin::Playlist(id) if id == pid))
+            .map(Entry::url)
+            .unwrap_or_default()
+    }
+
+    pub fn harmonic_off(&mut self, pid: &str) -> Value {
+        if !self.lib.get(pid).is_some_and(|p| p.smart_mix()) {
+            return json!({});
+        }
+        let playing = self.playing_in(pid).to_owned();
+        self.lib.restore_order(pid, &playing);
+        self.wake();
+        json!({})
+    }
+
+    pub fn harmonic_start(&mut self, inner: Shared, pid: &str) -> Value {
         if self.harmonic.task.is_some() {
             return json!({"error":crate::i18n::text(
                 "Уже анализирую плейлист. Дождитесь окончания или отмените анализ.",
                 "A playlist is being analyzed. Wait for it to finish or cancel it first."
             )});
         }
-        let Some(mode) = Mode::parse(mode) else {
-            return json!({"error":crate::i18n::text("Неизвестный режим сортировки", "Unknown sorting mode")});
-        };
         let Some(list) = self.lib.get(pid).filter(|p| p.tracks.len() >= 2) else {
             return json!({"error":crate::i18n::text("В плейлисте нужно хотя бы два трека", "The playlist needs at least two tracks")});
         };
         if let Some(error) = self.lib.save_error() {
             return json!({"error":error});
+        }
+        if list.smart_mix() {
+            return json!({"error":crate::i18n::text("Умный микс уже включён", "Smart mix is already on")});
         }
         let source = list.tracks.clone();
         let same = self.harmonic.source.ptr_eq(&Arc::downgrade(&source));
@@ -158,12 +176,12 @@ impl Engine {
         for (index, profile) in job.measurements.iter().enumerate() {
             if profile.valid() {
                 job.processed += 1;
-                job.analyzed += usize::from(profile.useful(mode));
+                job.analyzed += usize::from(profile.useful());
             } else {
                 pending.push(index);
             }
         }
-        let task = tokio::spawn(analyze(Arc::downgrade(&inner), id, mode, source, pending));
+        let task = tokio::spawn(analyze(Arc::downgrade(&inner), id, source, pending));
         job.task = Some(task.abort_handle());
         self.harmonic = job;
         self.harmonic_status()
@@ -227,7 +245,6 @@ fn reuse(
 async fn analyze(
     owner: Weak<parking_lot::Mutex<Engine>>,
     id: u64,
-    mode: Mode,
     tracks: Arc<Vec<Value>>,
     mut pending: Vec<usize>,
 ) {
@@ -283,7 +300,7 @@ async fn analyze(
             for (index, profile) in saved {
                 profiles[index] = profile;
                 job.processed += 1;
-                job.analyzed += usize::from(profile.useful(mode));
+                job.analyzed += usize::from(profile.useful());
             }
             pending.retain(|&i| !profiles[i].valid());
         }
@@ -342,7 +359,7 @@ async fn analyze(
         // retain successful measurements for a restart of the same snapshot.
         Arc::make_mut(&mut job.measurements)[index] = profile;
         job.processed += 1;
-        job.analyzed += usize::from(profile.useful(mode));
+        job.analyzed += usize::from(profile.useful());
         job.estimate(started, Instant::now(), job.processed - cached);
     }
     db.flush(true).await;
@@ -355,7 +372,7 @@ async fn analyze(
         e.harmonic.measurements.clone()
     };
     let list = tracks.clone();
-    let ordered = tokio::task::spawn_blocking(move || arrange(&list, &data, mode)).await;
+    let ordered = tokio::task::spawn_blocking(move || arrange(&list, &data)).await;
     let Some(inner) = owner.upgrade() else {
         return;
     };
@@ -364,7 +381,7 @@ async fn analyze(
         if !e.harmonic_current(id, &tracks) {
             return;
         }
-        let Ok(Some(tracks)) = ordered else {
+        let Ok(Some((tracks, order))) = ordered else {
             e.harmonic.fail(crate::i18n::text(
                 "Для сортировки нужно распознать параметры хотя бы двух треков.",
                 "Sorting requires measurements for at least two tracks.",
@@ -378,10 +395,11 @@ async fn analyze(
             ));
             return;
         }
-        let list = e.lib.get(&e.harmonic.pid).unwrap();
-        let name = format!("{} · {}", mode.label(), list.name);
-        e.harmonic.result_pid = e.lib.save_mix(&name, tracks);
-        e.events.state_changed();
+        let pid = e.harmonic.pid.clone();
+        let playing = e.playing_in(&pid).to_owned();
+        e.lib.apply_mix(&pid, tracks, order, &playing);
+        e.harmonic.result_pid = pid;
+        e.wake();
     }
     loop {
         Library::flush_pending(&inner).await;

@@ -41,6 +41,21 @@ struct Contents<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     source: &'a str,
     tracks: &'a [Value],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_order: Option<&'a [usize]>,
+}
+
+fn check_order(list: &Playlist) -> Result<()> {
+    if let Some(order) = &list.original_order {
+        let n = list.tracks.len();
+        ensure!(n >= 2 && order.len() == n, "Invalid mix length");
+        let mut seen = vec![false; n];
+        for &slot in order.iter() {
+            ensure!(slot < n && !seen[slot], "Invalid mix order");
+            seen[slot] = true;
+        }
+    }
+    Ok(())
 }
 
 fn folder(index: &Path) -> PathBuf {
@@ -129,6 +144,7 @@ pub(super) fn load(path: &Path) -> Result<Library> {
             "Empty playlist index"
         );
         for list in index.lists {
+            check_order(&list)?;
             ensure!(
                 !list.id.is_empty() && ids.insert(list.id.clone()),
                 "Invalid legacy playlist ID"
@@ -157,6 +173,7 @@ pub(super) fn load(path: &Path) -> Result<Library> {
         check_path(&file, false)?;
         let mut list: Playlist =
             serde_json::from_slice(&fs::read(&file)?).with_context(|| row.file.clone())?;
+        check_order(&list).with_context(|| row.file.clone())?;
         ensure!(
             list.id == row.id && valid_name(&row.file, &list.name),
             "Playlist mismatch: {}",
@@ -220,6 +237,7 @@ pub(super) fn prepare(lib: &Library, path: &Path) -> Result<Pending> {
                 name: &p.name,
                 source: &p.source,
                 tracks: &p.tracks,
+                original_order: p.original_order.as_deref().map(Vec::as_slice),
             };
             let temp = prepare_json(&dir.join(&file), &data, CompactFormatter)?;
             // The very first index replaces the original monolithic library.

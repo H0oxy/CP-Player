@@ -524,6 +524,22 @@ pub struct Playlist {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
     pub tracks: Arc<Vec<Value>>,
+    // Each mixed row points to its slot in the original order. Clients
+    // only need a flag, the full permutation belongs in the playlist file.
+    #[serde(
+        default,
+        rename(serialize = "smart_mix"),
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "mix_flag"
+    )]
+    original_order: Option<Arc<Vec<usize>>>,
+}
+
+fn mix_flag<S: serde::Serializer>(
+    order: &Option<Arc<Vec<usize>>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(order.is_some())
 }
 
 pub fn track_keys(tracks: &[Value]) -> Vec<String> {
@@ -540,6 +556,10 @@ pub fn track_keys(tracks: &[Value]) -> Vec<String> {
 }
 
 impl Playlist {
+    pub fn smart_mix(&self) -> bool {
+        self.original_order.is_some()
+    }
+
     // Both imports and history are bounded batches. Index the requested
     // keys and scan the playlist without retaining all its normalized URLs.
     pub fn missing_keys<'a>(&self, keys: &'a [String]) -> HashSet<&'a str> {
@@ -740,6 +760,7 @@ impl Library {
             pos: 0,
             source: source.into(),
             tracks: Arc::default(),
+            original_order: None,
         });
         if select {
             self.active.clone_from(&id);
@@ -748,19 +769,62 @@ impl Library {
         id
     }
 
-    // Build the analysis copy off the playback path. The current playlist,
-    // order queue, personal cursor and source list are all independent.
-    pub(crate) fn save_mix(&mut self, name: &str, tracks: Vec<Value>) -> String {
-        let id = self.allocate_id();
-        self.lists.push(Playlist {
-            id: id.clone(),
-            name: name.chars().take(60).collect(),
-            pos: 0,
-            source: String::new(),
-            tracks: Arc::new(tracks),
-        });
+    pub(crate) fn apply_mix(
+        &mut self,
+        pid: &str,
+        tracks: Vec<Value>,
+        order: Vec<usize>,
+        playing: &str,
+    ) {
+        let Some(p) = self.get_mut(pid) else { return };
+        debug_assert_eq!(order.len(), p.tracks.len());
+        p.pos = tracks
+            .iter()
+            .position(|t| t["url"] == playing)
+            .map(|i| i + 1)
+            .or_else(|| {
+                if p.pos == 0 {
+                    None
+                } else {
+                    order.iter().position(|&old| old == p.pos)
+                }
+            })
+            .unwrap_or(0);
+        p.tracks = Arc::new(tracks);
+        p.original_order = Some(Arc::new(order));
+        self.changed.insert(pid.to_owned());
         self.save_later();
-        id
+    }
+
+    pub(crate) fn restore_order(&mut self, pid: &str, playing: &str) {
+        let Some(p) = self.get_mut(pid) else { return };
+        let Some(order) = p.original_order.take() else {
+            return;
+        };
+        p.pos = p
+            .tracks
+            .iter()
+            .position(|t| t["url"] == playing)
+            .map(|i| order[i] + 1)
+            .unwrap_or_else(|| {
+                if p.pos == 0 {
+                    0
+                } else {
+                    order.get(p.pos).copied().unwrap_or(0)
+                }
+            });
+        // Resolve permutation cycles in place. Edits to metadata survive.
+        let mut order = Arc::unwrap_or_clone(order);
+        let rows = Arc::make_mut(&mut p.tracks);
+        for i in 0..order.len() {
+            while order[i] != i {
+                let j = order[i];
+                order.swap(i, j);
+                rows.swap(i, j);
+            }
+        }
+        self.changed.insert(pid.to_owned());
+        self.save_later();
     }
 
     // The same broadcast always addresses the same personal playlist, even
@@ -776,6 +840,7 @@ impl Library {
             pos: 0,
             source: String::new(),
             tracks: Arc::new(tracks),
+            original_order: None,
         });
         self.save();
         count
@@ -840,6 +905,9 @@ impl Library {
         if added > 0 {
             // Delay copy-on-write until we know the import changes the list.
             let saved = Arc::make_mut(&mut p.tracks);
+            if let Some(order) = &mut p.original_order {
+                Arc::make_mut(order).extend(saved.len()..saved.len() + added);
+            }
             saved.reserve(added);
             for (track, key) in tracks.into_iter().zip(&keys) {
                 if missing.remove(key.as_str()) {
@@ -879,6 +947,17 @@ impl Library {
         if let Some(i) = self.find(pid, url) {
             let p = self.get_mut(pid).unwrap();
             Arc::make_mut(&mut p.tracks).remove(i);
+            if p.tracks.len() < 2 {
+                p.original_order = None;
+            } else if let Some(order) = &mut p.original_order {
+                let order = Arc::make_mut(order);
+                let removed = order.remove(i);
+                for index in order {
+                    if *index > removed {
+                        *index -= 1;
+                    }
+                }
+            }
             if i < p.pos {
                 p.pos -= 1;
             }

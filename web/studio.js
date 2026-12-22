@@ -374,7 +374,34 @@ const Studio = (() => {
     slot.replaceChildren(icon("jam"),h("div",{class:"it"},h("b",{text:msg}),h("small",{class:"cut",text:s.mix.title})),
       button(L("Стоп","Stop"),()=>cmd("mix_stop",{epoch:s.mix.epoch,instance:s.instance}),"tint"));
   }
+  // Camelot numbers run in fifths from A minor / C major at number 8.
+  const notes={
+    ru:["До","До♯","Ре","Ми♭","Ми","Фа","Фа♯","Соль","Ля♭","Ля","Си♭","Си"],
+    en:["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"]
+  };
+  function mixFacts(t){
+    const metric=(label,value,extra,title)=>h("span",{title},h("small",{text:label}),h("span",{},value,extra));
+    const tempo=t.mix_bpm?metric(L("Темп","Tempo"),t.mix_bpm+" BPM"):null;
+    const key=/^(1[0-2]|[1-9])([AB])$/.exec(t.mix_key);
+    let pitch;
+    if(key){
+      const minor=key[2]==="A",index=(7*Number(key[1])+(minor?1:4))%12;
+      const note=notes[PanelI18n.lang][index];
+      pitch=metric(L("Тональность","Key"),note+(minor?L(" минор"," minor"):L(" мажор"," major")),
+        h("span",{class:"mix-key",text:t.mix_key,title:L("Код Camelot","Camelot code")}));
+    }
+    const edge=(label,value,title)=>value>0?metric(label,String(value).replace(".",L(",","."))+L(" с"," s"),null,title):null;
+    const intro=edge(L("Начало","Intro"),t.mix_intro,L("Длительность тихого вступления","Quiet intro duration"));
+    const outro=edge(L("Конец","Outro"),t.mix_outro,L("Длительность тихой концовки","Quiet outro duration"));
+    if(!tempo&&!pitch&&!intro&&!outro)return null;
+    return h("span",{class:"mix-facts",role:"group","aria-label":L("Анализ трека","Track analysis")},tempo,pitch,intro,outro);
+  }
   let jobSeq=0,jobTimer,jobPid="";
+  function leavePlaylist(){
+    jobPid="";
+    jobSeq++;
+    clearTimeout(jobTimer);
+  }
   function mixTime(seconds){
     if(!(seconds>0))return L("Оцениваем время…","Estimating time…");
     const end=new Date(Date.now()+seconds*1000);
@@ -387,21 +414,52 @@ const Studio = (() => {
   }
   function playlist(p){
     const root=$("mix-order");
-    root.classList.toggle("hidden",p.tracks.length<2);
-    if(p.tracks.length<2){jobPid="";jobSeq++;clearTimeout(jobTimer);return;}
+    const on=!!p.smart_mix;
+    root.classList.toggle("hidden",!on&&p.tracks.length<2);
+    if(!on&&p.tracks.length<2){leavePlaylist();return;}
     const pid=p.id,instance=S?.instance;
-    const stamp=JSON.stringify([instance,pid,PanelI18n.lang,p.tracks.length]);
+    const stamp=JSON.stringify([instance,pid,PanelI18n.lang,p.tracks.length,on]);
     if(stamp===jobPid)return;
     jobPid=stamp;
     const seq=++jobSeq;
     clearTimeout(jobTimer);
-    const opts=[["smart",L("Умный микс","Smart mix")],["bpm",L("По BPM","By BPM")],["key",L("По тональности","By key")],["intro",L("По вступлению","By intro")],["outro",L("По концовке","By outro")]];
-    const mode=pick(opts,"smart",()=>{});
-    mode.setAttribute("aria-label",L("Порядок треков","Track order"));
+    const restoreFocus=root.contains?.(document.activeElement);
     const status=hint(""),controls=h("div",{class:"field"});
+    status.id="mix-help";
+    status.setAttribute("role","status");
     root.replaceChildren(controls,status);
-    const ready=()=>seq===jobSeq&&S?.instance===instance&&viewPl===pid;
+    const ready=()=>seq===jobSeq&&S?.instance===instance&&viewPl===pid&&detail;
     let lastJob=null,request=0;
+    const toggle=h("button",{type:"button",class:"mix-toggle",role:"switch","aria-checked":String(on),
+      "aria-describedby":"mix-help",onclick:()=>{
+        if(!ready()||toggle.disabled)return;
+        toggle.disabled=true;
+        status.textContent=on?L("Возвращаем исходный порядок…","Restoring original order…"):L("Начинаем анализ…","Starting analysis…");
+        return run(on?"harmonic_off":"harmonic_start");
+      }},icon("wave"),h("span",{text:L("Умный микс","Smart mix")}),h("span",{class:"mix-switch","aria-hidden":"true"}));
+    function showSwitch(message){
+      const focused=controls.contains?.(document.activeElement);
+      if(controls.firstChild!==toggle)controls.replaceChildren(toggle);
+      toggle.disabled=false;
+      if(focused)toggle.focus({preventScroll:true});
+      status.classList.remove("mix-eta");
+      status.textContent=message||(on
+        ?L("Выключите, чтобы вернуть исходный порядок.","Turn off to restore the original order.")
+        :L("Расставит треки по темпу, тональности и звучанию.","Matches tracks by tempo, key and sound."));
+      if(on&&!message&&!S.crossfade_seconds&&!edits.has("crossfade_seconds")){
+        const enable=button(L("Включить кроссфейд · ","Enable crossfade · ")+DEFAULT_FADE_SECONDS+L(" с"," s"),async()=>{
+          if(!ready()||enable.disabled)return;
+          enable.disabled=true;
+          const result=await post("/api/settings",{instance,crossfade_seconds:DEFAULT_FADE_SECONDS});
+          if(!ready())return;
+          if(!result.ok){enable.disabled=false;toast(result.error);return;}
+          enable.remove();
+          toast(L("Кроссфейд включён","Crossfade enabled"));
+          tick();
+        },"tint");
+        status.append(" ",enable);
+      }
+    }
     const count=h("span"),percent=h("b"),estimate=h("span");
     const progress=h("progress",{"aria-label":L("Анализ плейлиста","Playlist analysis")});
     const meter=h("div",{class:"mix-meter"},h("div",{class:"mix-count"},count,percent),progress);
@@ -416,16 +474,26 @@ const Studio = (() => {
     async function run(action,job){
       clearTimeout(jobTimer);
       const current=++request;
-      const res=action==="harmonic_status"?await read("/api/harmonic").catch(()=>null):await api(action,{instance,pid,mode:mode.value,job});
+      const res=action==="harmonic_status"?await read("/api/harmonic").catch(()=>null):await api(action,{instance,pid,job});
       if(!ready()||current!==request)return;
       if(!res || (action==="harmonic_cancel"&&!res.state)){
         cancel.disabled=false;
         if(res?.error)toast(res.error);
-        poll();
+        if(lastJob!==null)poll();
+        return;
+      }
+      if(action==="harmonic_off"){
+        if(res.ok)await loadLibrary();
+        if(ready())showSwitch(res.error);
         return;
       }
       if(res.state==="running") {
         const other=res.pid && res.pid!==pid;
+        if(other&&on){
+          if(lastJob!==null)showSwitch();
+          lastJob=null;
+          return;
+        }
         if(lastJob!==res.job){
           lastJob=res.job;
           const action=other?button(L("Открыть","Open"),()=>openPlaylist(res.pid),"gbtn mix-open"):cancel;
@@ -446,33 +514,20 @@ const Studio = (() => {
         poll(action==="harmonic_start"?100:1000);
         return;
       }
-      status.classList.remove("mix-eta");
-      const make=button(L("Создать","Create"),()=>{
-        make.disabled=true;return run("harmonic_start");
-      },"pbtn");
-      controls.replaceChildren(mode,make);
-      status.textContent=L("Отдельная копия с подбором по темпу, тональности и стыкам.","A separate copy matched by tempo, key and transitions.");
-      if(res.state==="done"&&res.pid===pid&&res.result_pid){
-        const id=res.result_pid;
-        status.replaceChildren(L("Распознано ","Analyzed ")+res.analyzed+" / "+res.total+" · ",
-          button(L("Открыть микс","Open mix"),()=>openPlaylist(id),"tint"));
-        if(!S.crossfade_seconds&&!edits.has("crossfade_seconds")){
-          const enable=button(L("Включить кроссфейд · ","Enable crossfade · ")+DEFAULT_FADE_SECONDS+L(" с"," s"),async()=>{
-            if(!ready()||enable.disabled)return;
-            enable.disabled=true;
-            const result=await post("/api/settings",{instance,crossfade_seconds:DEFAULT_FADE_SECONDS});
-            if(!result.ok){enable.disabled=false;toast(result.error);return;}
-            enable.remove();
-            toast(L("Кроссфейд включён","Crossfade enabled"));
-            tick();
-          },"tint");
-          status.append(" · ",enable);
-        }
-        if(lastJob===res.job)toast(L("Микс готов","Mix ready"));
-      } else if(res.error)status.textContent=res.error;
-      else if(res.state==="cancelled"&&res.pid===pid)status.textContent=L("Анализ отменён","Analysis canceled");
+      // Only the library owns the switch. An old completed job can still
+      // be reported after the user has restored the original order.
+      if(!on&&res.state==="done"&&res.result_pid===pid&&(lastJob===res.job||action==="harmonic_start")){
+        await loadLibrary();
+        if(!ready()||current!==request)return;
+      }
+      if(lastJob!==null||action!=="harmonic_status"||res.state==="error"&&res.pid===pid){
+        const cancelled=res.state==="cancelled"&&res.pid===pid;
+        showSwitch(cancelled?L("Анализ отменён","Analysis canceled"):res.error);
+      }
       lastJob=null;
     }
+    showSwitch();
+    if(restoreFocus)toggle.focus({preventScroll:true});
     run("harmonic_status");
   }
   const stamp=t=>new Date(t*1000).toLocaleString(PanelI18n.lang,{year:"numeric",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
@@ -618,5 +673,5 @@ const Studio = (() => {
     $("users-tab").onclick=$("ban-viewers").onclick=()=>openSheet("viewers");
     for(const name of ["social","fade","duck"])$("open-"+name).onclick=()=>openSheet(name);
   }
-  return {init,settings,state,history,label,open,playlist,jam,waits,restrict,viewer,block};
+  return {init,settings,state,history,label,open,playlist,leavePlaylist,mixFacts,jam,waits,restrict,viewer,block};
 })();

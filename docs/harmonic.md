@@ -1,15 +1,24 @@
 # Playlist analysis and harmonic ordering
 
-The action in a personal playlist builds a separate playlist. It leaves the
-original tracks, playback position, active playlist and viewer requests
-unchanged. A second analysis can start after completion or cancellation.
-A renamed playlist keeps the job. Editing its track array or deleting the
-playlist invalidates the job before the copy can be published.
+Smart mix is a switch on a personal playlist. Enabling it analyzes and
+reorders that list in place. Disabling it restores the original order.
+The current song keeps playing and its successor follows the selected
+order. Viewer requests and the selected playlist stay unchanged. Renaming
+a playlist keeps the job. Editing or deleting its tracks cancels publication.
 
-Each row in the copy can include `mix_bpm` (beats per minute), `mix_key`
+The playlist file keeps a permutation in `original_order` only while the
+mix is on. Each entry maps one playing slot to its original position.
+Loading verifies its length and rejects duplicates and out-of-range slots.
+The library API exposes only `smart_mix: true` and the current sequence.
+Removing a track adjusts its neighbors' original slots. Additions go to
+the end of both orders. Switch off before shuffling or dragging tracks.
+Earlier versions' separate mixes remain independent playlists.
+
+Each analyzed row can include `mix_bpm` (beats per minute), `mix_key`
 (Camelot code), `mix_intro` and `mix_outro` (seconds). Unknown measurements
-are omitted. Tracks missing the requested measurement keep their relative
-order at the end. Fewer than two suitable tracks means no copy is created.
+are omitted. Tracks without useful measurements keep their relative
+order at the end. With fewer than two suitable tracks the list stays
+unchanged. The dock displays these fields only while the mix is on.
 
 ## Measurements
 
@@ -43,8 +52,7 @@ order at the end. Fewer than two suitable tracks means no copy is created.
   seven entries regardless of playlist size.
   On 424 deterministic synthetic profiles, total transition cost decreased
   from 511.67 to 476.40. This is a scoring test, not a listening score.
-  The single-attribute modes sort ascending with stable ties. No audio
-  is time-stretched.
+  No audio is time-stretched.
 
 ## Resources and verification
 
@@ -134,7 +142,7 @@ message until a sample arrives or if the estimate expires. The final
 ordering and save phases have separate labels.
 
 Cancellation and shutdown abort outstanding requests and discard late results. Once
-the complete playlist has entered the library, the regular asynchronous
+the new order has entered the library, the regular asynchronous
 library writer publishes it. A write failure keeps the mix available for
 the normal retry action and appears in analysis status.
 

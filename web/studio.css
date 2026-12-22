@@ -44,15 +44,49 @@
 .chat-rule .tool-field span,.chat-access .tool-field span{min-width:0;overflow-wrap:anywhere}
 .remove-command{color:#ff959c;font-size:13px;padding:8px 0}
 .song .tracktxt .waiting{display:block;color:#bea7eb;font-size:12px;margin-top:3px;font-variant-numeric:tabular-nums}
-.mix-tag{color:#a7e8d1;font-size:12px;margin-right:6px}
+.mix-facts{display:flex;align-items:center;gap:18px;margin-inline:8px 20px;font-variant-numeric:tabular-nums}
+.mix-facts>span{display:grid;gap:3px;white-space:nowrap;line-height:1.35;font-size:13px;font-weight:550}
+.mix-facts small{color:var(--mute);font-size:12px;font-weight:450}
+.mix-facts>span>span{display:flex;align-items:center;gap:6px;min-height:18px}
+.mix-key{background:#c4abff24;color:#decfff;border-radius:5px;font-weight:650;font-size:12px;line-height:18px;padding:0 5px}
+#pl-tracks,#upcoming{container-type:inline-size}
+.song[data-mixed] .remove-track:last-child{margin-right:0}
+/* Let the browser skip layout and painting for distant songs. The base
+   row already has a minimum height. Reserve the second line in a dock. */
+#pl-tracks>.song{content-visibility:auto;contain-intrinsic-block-size:0px}
+@container (max-width:740px){
+  #pl-tracks>.song.analyzed{min-height:110px}
+  .song.analyzed{flex-wrap:wrap;row-gap:7px}
+  .mix-facts{order:10;flex:0 0 calc(100% - 58px);gap:10px 20px;flex-wrap:wrap;margin:0 0 0 58px}
+}
+@container (max-width:440px){
+  .mix-facts{gap:6px 12px;justify-content:space-between;flex-basis:100%;margin:0}
+  .mix-facts>span{font-size:12px;gap:1px}
+}
+@media(max-width:680px){
+  #pl-tracks>.song.analyzed{min-height:104px}
+}
+@media(max-width:370px),(max-width:680px) and (max-height:620px){
+  #pl-tracks>.song.analyzed{min-height:94px}
+}
 #mix-running{display:flex;align-items:center;background:#b88aff12;color:var(--lilac);padding:10px 12px;border-radius:12px;gap:10px;margin-bottom:7px}
 #mix-running .it{min-width:0;flex:1;font-size:14px}
 #mix-running small{color:var(--mute);display:block}
 #jam-loop{background:#bc96fe16;width:100%;justify-content:center;color:var(--lilac);font-size:14px;min-height:38px;margin-top:8px}
 #mix-order{margin:12px 0}
-#mix-order select{min-width:0;flex:1}
-#mix-order .tool-hint{margin-bottom:6px}
+#mix-order .tool-hint{margin:5px 0 0}
+#mix-order .tool-hint button{font-size:inherit;font-weight:550}
 #mix-order .field{align-items:center;gap:12px}
+.mix-toggle{display:flex;justify-content:flex-start;gap:9px;font-size:15px;font-weight:590;min-height:44px;padding:0 12px;border-radius:12px;background:#ffffff0b;flex:1}
+.mix-toggle:hover{background:#ffffff16}
+.mix-toggle:active{transform:scale(.99)}
+.mix-toggle[aria-checked=true]{background:#c4abff18}
+.mix-toggle[aria-checked=true]:hover{background:#c4abff27}
+.mix-toggle svg.i{color:var(--lilac);width:20px;height:20px}
+.mix-switch{margin-left:auto;display:block;flex:none;width:38px;height:23px;border-radius:20px;padding:3px;background:#64636c;transition:background .18s}
+.mix-switch::before{content:"";display:block;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0003;transition:transform .2s cubic-bezier(.2,.72,.26,1),background .18s}
+.mix-toggle[aria-checked=true] .mix-switch{background:var(--lilac)}
+.mix-toggle[aria-checked=true] .mix-switch::before{transform:translateX(15px);background:#231633}
 .mix-meter{min-width:0;flex:1;font-variant-numeric:tabular-nums}
 .mix-count{display:flex;align-items:baseline;justify-content:space-between;gap:4px;flex-wrap:wrap;font-size:13px;font-weight:550;line-height:18px}
 .mix-count b{color:var(--lilac);font-weight:650}

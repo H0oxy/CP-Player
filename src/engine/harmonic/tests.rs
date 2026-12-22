@@ -68,10 +68,10 @@ fn smart_neighbors_follow_the_actual_ending_even_if_track_summaries_agree() {
         p.intro = Some(0);
         p.outro = Some(0);
     }
-    let result = arrange(&tracks, &profiles, Mode::Smart).unwrap();
+    let (result, order) = arrange(&tracks, &profiles).unwrap();
     assert_eq!(result[1]["id"], 2);
     assert!(result[1].get("head").is_none());
-    assert_eq!(arrange(&tracks, &profiles, Mode::Bpm).unwrap()[1]["id"], 1);
+    assert_eq!(order, [0, 2, 1]);
 }
 
 #[test]
@@ -105,19 +105,10 @@ fn smart_order_uses_tempo_camelot_and_energy_and_keeps_unknown_songs() {
         },
         Profile::default(),
     ];
-    let ids = |mode| {
-        arrange(&tracks, &profiles, mode)
-            .unwrap()
-            .iter()
-            .map(|t| t["title"].as_u64().unwrap())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(ids(Mode::Smart), [0, 3, 4, 2, 1, 5]);
-    assert_eq!(ids(Mode::Bpm), [0, 2, 3, 4, 1, 5]);
-    assert_eq!(ids(Mode::Key), [3, 2, 0, 4, 1, 5]);
-    assert_eq!(ids(Mode::Intro), [0, 2, 3, 4, 1, 5]);
-    assert_eq!(ids(Mode::Outro), [0, 2, 3, 4, 1, 5]);
-    assert!(arrange(&tracks[..2], &profiles[..2], Mode::Smart).is_none());
+    let (rows, order) = arrange(&tracks, &profiles).unwrap();
+    assert_eq!(order, [0, 3, 4, 2, 1, 5]);
+    assert!(rows.iter().zip(order).all(|(row, i)| row["title"] == i));
+    assert!(arrange(&tracks[..2], &profiles[..2]).is_none());
     assert!(tracks[0].get("mix_bpm").is_none());
 }
 
@@ -133,7 +124,7 @@ fn smart_order_keeps_exact_and_double_time_neighbors_beyond_512_candidates() {
             let mut profiles = vec![profile(110); count];
             profiles[0] = profile(start);
             profiles[count - 1] = profile(160);
-            let sorted = arrange(&tracks[..count], &profiles, Mode::Smart).unwrap();
+            let (sorted, _) = arrange(&tracks[..count], &profiles).unwrap();
             let expected = [0, count - 1].into_iter().chain(1..count - 1);
             assert!(sorted.iter().zip(expected).all(|(t, i)| t["title"] == i));
         }
@@ -171,19 +162,18 @@ async fn cancelled_stale_and_unrecognized_jobs_never_publish() {
                 json!({"url":"https://unknown.invalid/2"}),
             ],
         );
-        assert!(e.harmonic_start(inner.clone(), &pid, "bad")["error"].is_string());
-        let start = e.harmonic_start(inner.clone(), &pid, "smart");
+        let start = e.harmonic_start(inner.clone(), &pid);
         let job = start["job"].as_u64().unwrap();
         assert_eq!(start["total"], 2);
-        assert!(e.harmonic_start(inner.clone(), &pid, "bpm")["error"].is_string());
+        assert!(e.harmonic_start(inner.clone(), &pid)["error"].is_string());
         assert_eq!(e.harmonic_cancel(job + 1)["state"], "running");
         assert_eq!(e.harmonic_cancel(job)["state"], "cancelled");
-        e.harmonic_start(inner.clone(), &pid, "key");
+        e.harmonic_start(inner.clone(), &pid);
         e.lib
             .add(&pid, vec![json!({"url":"https://unknown.invalid/3"})]);
     }
     assert_eq!(finished(inner).await["state"], "error");
-    inner.lock().harmonic_start(inner.clone(), &pid, "intro");
+    inner.lock().harmonic_start(inner.clone(), &pid);
     let status = finished(inner).await;
     assert_eq!(status["state"], "error");
     assert_eq!(status["processed"], 3);
@@ -216,7 +206,7 @@ async fn blocked_library_keeps_the_result_and_reports_failure_until_retry() {
         e.harmonic.measurements = Arc::new(vec![known, known]);
         std::fs::rename(&path, dir.path().join("previous.json")).unwrap();
         std::fs::create_dir(&path).unwrap();
-        e.harmonic_start(inner.clone(), &pid, "bpm");
+        e.harmonic_start(inner.clone(), &pid);
     }
     let status = finished(inner).await;
     assert_eq!(status["state"], "error");
@@ -225,7 +215,7 @@ async fn blocked_library_keeps_the_result_and_reports_failure_until_retry() {
     let mut e = inner.lock();
     assert_eq!(e.lib.get(output).unwrap().tracks.len(), 2);
     assert!(e.lib.can_retry());
-    assert!(e.harmonic_start(inner.clone(), &pid, "bpm")["error"].is_string());
+    assert!(e.harmonic_start(inner.clone(), &pid)["error"].is_string());
     std::fs::remove_dir(&path).unwrap();
     e.lib.retry_save();
     assert_eq!(e.harmonic_status()["state"], "done");
@@ -256,7 +246,7 @@ async fn shutdown_cancels_analysis_waiting_for_the_shared_ffmpeg_slot() {
                 json!({"url":"http://127.0.0.1:0/b.wav"}),
             ],
         );
-        e.harmonic_start(inner.clone(), &pid, "smart");
+        e.harmonic_start(inner.clone(), &pid);
     }
     tokio::task::yield_now().await;
     assert_eq!(inner.lock().harmonic_status()["processed"], 0);
@@ -356,7 +346,7 @@ async fn bounded_analysis_keeps_track_order_and_reuses_finished_work() {
         let mut e = inner.lock();
         e.s["music_sites"] = json!(["127.0.0.1"]);
         assert_eq!(e.lib.add(&pid, songs), count);
-        e.harmonic_start(inner.clone(), &pid, "smart");
+        e.harmonic_start(inner.clone(), &pid);
     }
     let estimate = timeout(Duration::from_secs(12), async {
         loop {
@@ -389,25 +379,19 @@ async fn bounded_analysis_keeps_track_order_and_reuses_finished_work() {
     assert_eq!(hits.load(SeqCst), count);
     let requests = hits.load(SeqCst);
     let started = Instant::now();
-    inner.lock().harmonic_start(inner.clone(), &pid, "key");
+    inner.lock().harmonic_off(&pid);
+    inner.lock().harmonic_start(inner.clone(), &pid);
     assert_eq!(finished(inner).await["analyzed"], count);
     eprintln!("repeat: {:?}", started.elapsed());
     assert_eq!(hits.load(SeqCst), requests);
-    // Drop both annotated copies. Only the original rows and independent index remain.
-    {
-        let mut e = inner.lock();
-        let second = e.harmonic.result_pid.clone();
-        e.lib.delete(&second);
-        e.lib.delete(output);
-        assert_eq!(e.lib.lists.len(), 1);
-    }
+    assert_eq!(output, pid);
+    inner.lock().harmonic_off(&pid);
+    Library::flush_pending(inner).await;
+    assert_eq!(inner.lock().lib.lists.len(), 1);
     task.abort();
     let (fresh, _) = crate::App::new(dir.path());
     let started = Instant::now();
-    fresh
-        .inner
-        .lock()
-        .harmonic_start(fresh.inner.clone(), &pid, "smart");
+    fresh.inner.lock().harmonic_start(fresh.inner.clone(), &pid);
     let result = finished(&fresh.inner).await;
     assert_eq!(result["analyzed"], count, "{result}");
     eprintln!("after restart: {:?}", started.elapsed());
@@ -416,7 +400,7 @@ async fn bounded_analysis_keeps_track_order_and_reuses_finished_work() {
 
 #[tokio::test]
 #[ignore = "Uses two synthetic loopback WAV files."]
-async fn analyzes_synthetic_files_and_creates_a_separate_playlist() {
+async fn analyzes_synthetic_files_and_reorders_only_the_source_playlist() {
     use axum::{Router, routing::get};
     let c = wav(&synthetic([261.63, 329.63, 392.00], 120, 2, 3));
     let a = wav(&synthetic([220., 261.63, 329.63], 100, 1, 0));
@@ -456,10 +440,7 @@ async fn analyzes_synthetic_files_and_creates_a_separate_playlist() {
             "Viewer".into(),
         );
         e.orders.push_back(order);
-        assert_eq!(
-            e.harmonic_start(inner.clone(), &pid, "bpm")["state"],
-            "running"
-        );
+        assert_eq!(e.harmonic_start(inner.clone(), &pid)["state"], "running");
     }
     // Cancel with one completed track, one unsupported track and one
     // outstanding request. A restart must reuse only the valid profile.
@@ -475,7 +456,7 @@ async fn analyzes_synthetic_files_and_creates_a_separate_playlist() {
         let job = e.harmonic.id;
         assert_eq!(e.harmonic_cancel(job)["state"], "cancelled");
         assert_eq!(e.lib.lists.len(), 1);
-        let resumed = e.harmonic_start(inner.clone(), &pid, "bpm");
+        let resumed = e.harmonic_start(inner.clone(), &pid);
         assert_eq!(resumed["processed"], 1);
         assert_eq!(resumed["analyzed"], 1);
         assert!(resumed["eta_seconds"].is_null());
@@ -488,25 +469,39 @@ async fn analyzes_synthetic_files_and_creates_a_separate_playlist() {
     assert_eq!(result["processed"], 3);
     assert_eq!(result["analyzed"], 2);
     let output = result["result_pid"].as_str().unwrap();
-    assert_ne!(output, pid);
+    assert_eq!(output, pid);
     {
         let e = inner.lock();
         assert_eq!(e.lib.active, pid);
-        assert_eq!(*e.lib.get(&pid).unwrap().tracks, tracks);
+        assert_eq!(e.lib.lists.len(), 1);
+        assert!(e.lib.get(&pid).unwrap().smart_mix());
         assert_eq!(e.orders.len(), 1);
         assert_eq!(e.orders[0].user, "Viewer");
         let new = &e.lib.get(output).unwrap().tracks;
-        assert_eq!(new[0]["title"], "A");
-        assert_eq!(new[0]["mix_key"], "8A");
-        assert_eq!(new[0]["mix_bpm"], 100);
-        assert_eq!(new[1]["title"], "C");
-        assert_eq!(new[1]["mix_key"], "8B");
-        assert_eq!(new[1]["mix_bpm"], 120);
+        assert_eq!(new[0]["title"], "C");
+        assert_eq!(new[0]["mix_key"], "8B");
+        assert_eq!(new[0]["mix_bpm"], 120);
+        assert_eq!(new[1]["title"], "A");
+        assert_eq!(new[1]["mix_key"], "8A");
+        assert_eq!(new[1]["mix_bpm"], 100);
         assert_eq!(new[2], tracks[1]);
     }
-    assert!(Library::load(dir.path()).get(output).is_some());
+    assert!(Library::load(dir.path()).get(output).unwrap().smart_mix());
+    inner.lock().harmonic_off(&pid);
+    assert_eq!(inner.lock().harmonic_status()["state"], "idle");
+    assert!(
+        inner
+            .lock()
+            .lib
+            .get(&pid)
+            .unwrap()
+            .tracks
+            .iter()
+            .zip(&tracks)
+            .all(|(row, src)| row["url"] == src["url"])
+    );
     // Repeat against the same snapshot with the HTTP server gone.
-    inner.lock().harmonic_start(inner.clone(), &pid, "key");
+    inner.lock().harmonic_start(inner.clone(), &pid);
     assert_eq!(finished(inner).await["state"], "done");
 }
 

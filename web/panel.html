@@ -1142,7 +1142,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   <button id="mini-back" class="icon" title="Сначала или предыдущий" aria-label="Сначала или предыдущий"><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button>
   <button id="mini-play" class="icon" title="Пауза" aria-label="Пауза"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></button><button id="mini-next" class="icon" title="Следующий" aria-label="Следующий"><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
 </div>
-<nav class="dockNav glass" aria-label="Разделы">
+<nav id="dock-nav" class="dockNav glass" aria-label="Разделы">
   <button class="tab on" data-tab="now" title="Сейчас" aria-label="Сейчас"><svg class="i" aria-hidden="true"><use href="#i-wave"/></svg><span>Сейчас</span></button>
   <button class="tab" data-tab="lists" title="Плейлисты" aria-label="Плейлисты"><svg class="i" aria-hidden="true"><use href="#i-lists"/></svg><span>Плейлисты</span></button>
   <button class="tab" data-tab="hist" title="История" aria-label="История"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span>История</span></button>
@@ -1313,6 +1313,8 @@ let tab = "now", detail = false;
 function setDetail(open) {
   if (detail && !open) {
     // Drop the row handlers and images while the playlist editor is hidden.
+    Studio.leavePlaylist();
+    stopPlaylistMotion();
     $("pl-tracks").replaceChildren();
     $("pl-cover").replaceChildren();
   }
@@ -1980,7 +1982,7 @@ function art(src, large = false) {
   };
   return image;
 }
-function newTrackRow(t, pid, instance, current=false) {
+function newTrackRow(t, pid, instance, current=false, mixed=false) {
   const q = pid == null, manual = t.kind === "manual" || t.kind === "test";
   const identity = q ? {eid:t.eid,instance} : {id:pid,url:t.url,instance};
   const key = q ? {"data-eid":t.eid} : {"data-pid":pid,"data-url":t.url};
@@ -1989,6 +1991,9 @@ function newTrackRow(t, pid, instance, current=false) {
   const paid = t.kind === "donation";
   const flag = q && !manual && !paid && t.refundable === false ? tr("Без возврата баллов") : "";
   const line = h("li",{class:"item song"+(q?" request":""),"data-lane":q?"queue":"list","data-instance":instance,...key});
+  let facts = mixed && Studio.mixFacts(t);
+  if (mixed) line.dataset.mixed = "true";
+  if (facts) line.classList.add("analyzed");
   const remove = q ? paid ? tr("Убрать без возврата денег") : manual ? tr("Убрать из очереди") : flag ? tr("Убрать без возврата баллов") : tr("Убрать и запросить возврат баллов") : tr("Убрать из плейлиста");
   const deleteTrack = () => {
     if (t.kind === "manual" && q) return cmd("remove",identity);
@@ -2001,8 +2006,8 @@ function newTrackRow(t, pid, instance, current=false) {
     if (i < 0 || S?.instance !== instance) return;
     const choices = [choice("play",tr("Включить сейчас"),play)];
     if (q && !manual && t.user) choices.push(choice("user",tr("Ограничить заказы зрителя"),()=>Studio.restrict(t.user,identity)));
-    if (i > 0) choices.push(choice("up",tr("На позицию выше"), () => moveRow(ul,line,items[i-1],false)));
-    if (i < items.length-1) choices.push(choice("down",tr("На позицию ниже"), () => moveRow(ul,line,items[i+1],true)));
+    if (!mixed && i > 0) choices.push(choice("up",tr("На позицию выше"), () => moveRow(ul,line,items[i-1],false)));
+    if (!mixed && i < items.length-1) choices.push(choice("down",tr("На позицию ниже"), () => moveRow(ul,line,items[i+1],true)));
     if (!q) choices.push(choice("plus",tr("В конец очереди"),async () => {
       const r = await cmd("q_add",identity);
       toast(r.ok ? tr("Трек добавлен в очередь") : r.error);
@@ -2010,21 +2015,52 @@ function newTrackRow(t, pid, instance, current=false) {
     openMenu(t.title,choices);
   };
   const button = (name,title,click,cls) => h("button",{class:cls,title,"aria-label":title,onclick:click},icon(name,name==="play"));
+  const grip = () => button("grip",tr("Перетащите или нажмите для изменения порядка · Alt + ↑/↓"),actions,"icon grip");
+  let info = facts || (user ? h("span",{class:"requested"},icon(paid?"gift":manual?"user":"twitch"),h("span",{class:"cut",text:user})) : h("span",{}));
   line.append(
     h("button",{class:"artbox",title:tr("Включить сейчас"),"aria-label":tr("Включить {0}", t.title),onclick:play},
       art(t.thumbnail),h("span",{class:"over"},icon("play",true))),
     h("button",{class:"tracktxt",onclick:actions,title:t.title,"aria-label":tr("Действия · ")+t.title},
       h("b",{class:"cut",text:t.title}),
-      !q && (t.mix_bpm || t.mix_key || t.mix_intro!=null || t.mix_outro!=null) ? h("span",{class:"mix-tag",text:[t.mix_bpm && t.mix_bpm+" BPM",t.mix_key,t.mix_intro>0 && "↗ "+t.mix_intro+" s",t.mix_outro>0 && "↘ "+t.mix_outro+" s"].filter(Boolean).join(" · ")}) : null,
       h("small",{class:"who"},h("span",{class:"cut",text:t.artist || (q ? "" : t.site)}),
         user ? h("span",{class:"inlineuser",text:(t.artist?"· ":"")+user}) : null),
       flag ? h("span",{class:"flag",text:flag}) : null,
       current ? h("span",{class:"tag small",text:tr("Приоритет")}) : null),
-    user ? h("span",{class:"requested"},icon(paid?"gift":manual?"user":"twitch"),h("span",{class:"cut",text:user})) : h("span",{}),
+    info,
     h("span",{class:"dur",text:t.duration ? fmt(t.duration) : ""}),
     h("div",{class:"actions"},
       button("trash",remove+" · "+t.title,deleteTrack,"icon remove-track"),
-      button("grip",tr("Перетащите или нажмите для изменения порядка · Alt + ↑/↓"),actions,"icon grip")));
+      !mixed && grip()));
+  if (!q && !user) {
+    // Keep thumbnails, labels and handlers when only the order, playback
+    // position or analysis changed. Closing the list releases these rows.
+    const language = PanelI18n.lang;
+    line.updateTrack = (next, on) => {
+      if (language !== PanelI18n.lang || next.title !== t.title || next.artist !== t.artist ||
+          next.site !== t.site || next.thumbnail !== t.thumbnail || next.duration !== t.duration ||
+          next.user !== t.user || next.kind !== t.kind) return false;
+      if (mixed !== on || (on && (t.mix_bpm !== next.mix_bpm || t.mix_key !== next.mix_key ||
+          t.mix_intro !== next.mix_intro || t.mix_outro !== next.mix_outro))) {
+        facts = on && Studio.mixFacts(next);
+        const replacement = facts || h("span",{});
+        info.replaceWith(replacement);
+        info = replacement;
+        line.classList.toggle("analyzed",!!facts);
+        if (mixed !== on) {
+          if (on) {
+            line.dataset.mixed = "true";
+            line.lastChild.lastChild.remove();
+          } else {
+            delete line.dataset.mixed;
+            line.lastChild.append(grip());
+          }
+          mixed = on;
+        }
+      }
+      t = next;
+      return true;
+    };
+  }
   return line;
 }
 function markPending(row) {
@@ -2058,10 +2094,11 @@ function renderQueue(s) {
   const next = $("next");
   next.classList.toggle("hidden", !s.next && !s.upcoming?.length);
   next.querySelector("b").textContent = s.active_name || s.next || "";
-  const upcoming = JSON.stringify([s.active,s.upcoming]);
+  const mixed = !!s.smart_mix;
+  const upcoming = JSON.stringify([s.active,s.upcoming,mixed]);
   if (upcomingKey !== upcoming) {
     upcomingKey = upcoming;
-    $("upcoming").replaceChildren(...(s.upcoming || []).map(t => newTrackRow(t,s.active,s.instance)));
+    $("upcoming").replaceChildren(...(s.upcoming || []).map(t => newTrackRow(t,s.active,s.instance,false,mixed)));
   }
   for (const id of ["queue","personal-queue","upcoming"]) for (const row of $(id).children) markPending(row);
 }
@@ -2077,14 +2114,16 @@ function moveRow(ul, row, target, after, undo=true) {
   const i = index(id), j = index(end);
   if (i < 0 || j < 0 || (!q && (ul === $("pl-tracks") ? viewPl : S.active) !== list))
     return toast(tr("Очередь уже изменилась"));
-  if (i === j || i === j + (after ? 1 : -1)) return;
+  if (rows[i].dataset.mixed || i === j || i === j + (after ? 1 : -1)) return;
   row = rows[i]; target = rows[j];
   const anchor = (rows[i+1] || rows[i-1]).dataset[col], beforeEnd = !rows[i+1];
-  const from = rows.map(x => x.getBoundingClientRect().top);
+  const settle = ul === $("pl-tracks") ? playlistMotion(ul) : null;
+  const from = !settle && rows.map(x => x.getBoundingClientRect().top);
   if (after) {
     if (rows[j+1]) ul.insertBefore(row,rows[j+1]); else ul.append(row);
   } else ul.insertBefore(row,target);
-  rows.forEach((el,k) => {
+  if (settle) settle();
+  else rows.forEach((el,k) => {
     const dy = from[k] - el.getBoundingClientRect().top;
     if (dy) animate(el,[{translate:"0 "+dy+"px"},{translate:"0 0"}]);
   });
@@ -2115,24 +2154,39 @@ function sortable(ul) {
     else if (d.y > bottom-32) main.scrollTop += Math.min(13,(d.y-bottom+32)/3);
     const dy = d.y-d.start, scroll = main.scrollTop-d.top;
     d.ghost.style.translate = "0 "+Math.min(bottom-d.box.bottom+10,Math.max(1-d.box.top,dy))+"px";
-    const pointer = d.box.top + d.box.height/2 + dy + scroll;
-    let to = d.from;
-    while (to > 0 && pointer < d.boxes[to-1].bottom) to--;
-    while (to < d.items.length-1 && pointer > d.boxes[to+1].top) to++;
+    const pointer = Math.max(0,Math.min(bottom,d.box.top + d.box.height/2 + dy)) + scroll;
+    // Measure a neighbor once, before shifting it. Use the scroll offset
+    // at drag start as our coordinate system as the list auto-scrolls.
+    const box = i => {
+      if (!d.boxes.has(i)) {
+        const {top,height} = d.items[i].getBoundingClientRect();
+        d.boxes.set(i,{top:top+scroll,bottom:top+height+scroll});
+      }
+      return d.boxes.get(i);
+    };
+    let to = d.to;
+    while (to > 0 && pointer < box(to-1).bottom) to--;
+    while (to < d.items.length-1 && pointer > box(to+1).top) to++;
     if (to !== d.to) {
-      d.items.forEach((x,i) => {
+      for (let i=Math.min(to,d.to); i<=Math.max(to,d.to); i++) {
+        if (i===d.from) continue;
+        const x=d.items[i], rect=box(i);
         const shift = i>d.from && i<=to ? -1 : i<d.from && i>=to ? 1 : 0;
+        d.touched.add(x);
+        x.style.transition = !d.reduced && rect.bottom>scroll && rect.top<scroll+bottom
+          ? "transform .19s cubic-bezier(.2,.72,.26,1)" : "none";
         x.style.transform = "translateY("+shift*d.box.height+"px)";
-      });
+      }
       d.to = to;
     }
-    const y = to > d.from ? d.boxes[to].bottom-d.box.height : d.boxes[to].top;
+    const y = to > d.from ? box(to).bottom-d.box.height : box(to).top;
     d.zone.style.top = y-scroll+2+"px";
     d.frame = requestAnimationFrame(follow);
   }
   ul.addEventListener("pointerdown", ev => {
+    if (ul === $("pl-tracks")) stopPlaylistMotion();
     const row = ev.target.closest(".item");
-    if (ev.button !== 0 || !row || sorting || ul.children.length < 2 || ev.isPrimary === false) return;
+    if (ev.button !== 0 || !row || row.dataset.mixed || sorting || ul.children.length < 2 || ev.isPrimary === false) return;
     if (ev.target.closest(".remove-track") || ev.pointerType === "touch" && !ev.target.closest(".grip")) return;
     const items = [...ul.children], from = items.indexOf(row);
     drag = {row,items,from,to:from,id:ev.pointerId,start:ev.clientY};
@@ -2144,8 +2198,10 @@ function sortable(ul) {
     if (!d || d.id !== ev.pointerId) return;
     d.y = ev.clientY;
     if (d.ghost || Math.abs(d.y-d.start)<5) return;
-    d.boxes = d.items.map(x => x.getBoundingClientRect());
-    d.box = d.boxes[d.from]; d.top = $("content").scrollTop;
+    d.box = d.row.getBoundingClientRect(); d.top = $("content").scrollTop;
+    d.boxes = new Map([[d.from,d.box]]);
+    d.touched = new Set();
+    d.reduced = typeof matchMedia !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (ev.isTrusted && ev.buttons) ul.setPointerCapture(ev.pointerId);
     d.ghost = d.row.cloneNode(true);
     d.ghost.querySelector("img")?.setAttribute("loading","eager");
@@ -2158,7 +2214,6 @@ function sortable(ul) {
     }
     document.body.classList.add("grabbing");
     d.row.classList.add("gaprow");
-    for (const item of d.items) item.style.transition = "transform .19s cubic-bezier(.2,.72,.26,1)";
     animate(d.ghost,[{scale:"1",rotate:"0deg"},{scale:"1.027",rotate:"-.8deg"}],190);
     follow();
   });
@@ -2171,7 +2226,7 @@ function sortable(ul) {
     const final = d.ghost.getBoundingClientRect();
     d.ghost.remove(); d.zone.remove(); document.body.classList.remove("grabbing");
     d.row.classList.remove("gaprow");
-    for (const item of d.items) { item.style.transition = "none"; item.style.transform = ""; }
+    for (const item of d.touched) { item.style.transition = "none"; item.style.transform = ""; }
     if (!cancel && d.to !== d.from) moveRow(ul,d.row,d.items[d.to],d.to>d.from);
     else if (S) { renderQueue(S); if (lib) renderLists(); }
     const dy = final.top - d.row.getBoundingClientRect().top;
@@ -2188,7 +2243,7 @@ function sortable(ul) {
   ul.addEventListener("keydown", e => {
     if (!e.altKey || !["ArrowUp","ArrowDown"].includes(e.key)) return;
     const row = e.target.closest(".item"), down = e.key === "ArrowDown";
-    if (!row) return;
+    if (!row || row.dataset.mixed) return;
     e.preventDefault();
     moveRow(ul,row,down ? row.nextElementSibling : row.previousElementSibling,down);
     row.querySelector(".grip").focus();
@@ -2362,6 +2417,70 @@ $("w-expand").addEventListener("change", e => { cmd("widget_expand", {value: +e.
 
 /* --- плейлисты --- */
 let viewPl = null, confirmDel = null, libraryRequest = 0, libraryApplied = 0;
+const movingRows = new Set();
+let motionScroll = 0;
+function stopPlaylistMotion() {
+  for (const animation of movingRows) animation.cancel();
+  movingRows.clear();
+}
+$("content").addEventListener("scroll",() => {
+  if (movingRows.size && $("content").scrollTop !== motionScroll) stopPlaylistMotion();
+},{passive:true});
+function playlistMotion(list) {
+  stopPlaylistMotion();
+  const main = $("content"), scroll = main.scrollTop;
+  const restore = () => { if (main.scrollTop !== scroll) main.scrollTop = scroll; };
+  if (document.hidden || typeof matchMedia !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches)
+    return restore;
+  const viewport = main.getBoundingClientRect();
+  const top = Math.max(0,viewport.top);
+  let bottom = Math.min(innerHeight,viewport.bottom);
+  for (const bar of [$("mini"),$("dock-nav")]) {
+    const box = bar.getBoundingClientRect();
+    if (box.height > 0) bottom = Math.min(bottom,box.top);
+  }
+  // Rows have variable heights. Find the first visible one by binary
+  // search, then batch all measurements before starting any animation.
+  function visible() {
+    const rows = list.children, result = new Map();
+    let first = 0, end = rows.length;
+    while (first < end) {
+      const mid = (first+end) >>> 1;
+      if (rows[mid].getBoundingClientRect().bottom <= top) first = mid+1;
+      else end = mid;
+    }
+    for (let i=first; i<rows.length && i<first+40; i++) {
+      const row = rows[i], box = row.getBoundingClientRect();
+      if (box.top >= bottom) break;
+      if (box.height && box.bottom > top) result.set(row.dataset.url,{row,box,index:i});
+    }
+    return result;
+  }
+  const before = visible();
+  return () => {
+    restore();
+    if (!before.size) return;
+    // Narrow docks put the measurements on a second line. Retain the
+    // visible list position, even when every preceding row changes height.
+    const anchor = before.values().next().value;
+    const target = list.children[anchor.index];
+    if (target && anchor.box.top <= top) {
+      const shift = target.getBoundingClientRect().top - anchor.box.top;
+      if (Math.abs(shift) >= 1) main.scrollTop += shift;
+    }
+    motionScroll = main.scrollTop;
+    for (const [url,{row,box}] of visible()) {
+      const old = before.get(url);
+      const dy = old ? old.box.top-box.top : Math.min(20,box.height/3);
+      if (Math.abs(dy) < 1) continue;
+      const motion = animate(row,[{translate:"0 "+dy+"px",opacity:old?1:0},{translate:"0 0",opacity:1}],280);
+      if (motion) {
+        movingRows.add(motion);
+        motion.onfinish = motion.oncancel = () => movingRows.delete(motion);
+      }
+    }
+  };
+}
 const importHelp = $("pl-status").textContent?.trim().replace(/\s+/g," ") || "";
 function showPlaylist(pid, refresh = false) {
   if (pid !== viewPl) {
@@ -2459,8 +2578,13 @@ function renderLists() {
   if (!detail) return;
   const p = lib.lists.find(x => x.id === viewPl);
   if (!p) return;
+  const list = $("pl-tracks"), previous = list.children[0]?.dataset;
+  const sameList = previous?.pid === p.id && String(previous.instance) === String(S?.instance);
+  const changed = sameList && !!previous.mixed !== !!p.smart_mix;
+  const settle = changed ? playlistMotion(list) : null;
   text("pl-name",p.name);
   Studio.playlist(p);
+  $("pl-shuffle").classList.toggle("hidden",!!p.smart_mix);
   text("pl-summary",(p.id === lib.active ? tr("Текущий плейлист · ") : "")+trackCount(p.tracks.length));
   $("pl-background").classList.toggle("hidden",p.id === lib.active || !p.tracks.length);
   $("pl-cover").replaceChildren(art(p.tracks[0]?.thumbnail, true));
@@ -2470,9 +2594,24 @@ function renderLists() {
   $("pl-src").title = p.source || "";
   $("pl-del").classList.toggle("hidden",lib.lists.length < 2);
   if (!p.tracks.length) $("pl-import").classList.remove("hidden");
-  const rows = p.tracks.map(t=>newTrackRow(t,p.id,S?.instance));
-  $("pl-tracks").replaceChildren(...(rows.length ? rows : [h("li",{class:"empty",text:tr("Здесь пока нет музыки")})]));
+  const existing = new Map();
+  // A narrow list adds a line for the measurements. Fresh rows there
+  // prevent content-visibility from reusing the previous intrinsic height.
+  if (sameList && !(changed && list.clientWidth <= 740))
+    for (const row of list.children) existing.set(row.dataset.url,row);
+  const rows = p.tracks.map(t => {
+    const row = existing.get(t.url);
+    if (row && row.updateTrack?.(t,!!p.smart_mix)) {
+      existing.delete(t.url);
+      return row;
+    }
+    return newTrackRow(t,p.id,S?.instance,false,!!p.smart_mix);
+  });
+  if (!rows.length) list.replaceChildren(h("li",{class:"empty",text:tr("Здесь пока нет музыки")}));
+  else if (rows.length !== list.children.length || rows.some((row,i)=>row!==list.children[i]))
+    list.replaceChildren(...rows);
   markCurrent(true);
+  settle?.();
 }
 let markedUrl, markedPending;
 function markCurrent(force = false) {

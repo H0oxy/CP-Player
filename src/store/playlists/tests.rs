@@ -1,6 +1,59 @@
 use super::*;
 use tempfile::tempdir;
 
+#[test]
+fn mix_survives_restart_and_restores_edits_and_cursor_in_place() -> Result<()> {
+    let temp = tempdir()?;
+    let mut lib = Library::load(temp.path());
+    let pid = lib.active.clone();
+    let row = |id: usize| json!({"url": format!("https://example.test/{id}"),"title": id});
+    let original = (0..5).map(row).collect::<Vec<_>>();
+    lib.add(&pid, original.clone());
+    let order = vec![0, 3, 1, 4, 2];
+    let mixed = order.iter().copied().map(row).collect();
+    lib.apply_mix(&pid, mixed, order, "https://example.test/1");
+    lib.flush_on_exit();
+    let mut lib = Library::load(temp.path());
+    let playlist = lib.get(&pid).unwrap();
+    assert_eq!(playlist.pos, 3);
+    assert_eq!(lib.peek().unwrap().0.tracks[3]["title"], 4);
+    let api = json!(playlist);
+    assert_eq!(api["smart_mix"], true);
+    assert!(api.get("original_order").is_none());
+    lib.remove(&pid, "https://example.test/3");
+    lib.add(&pid, vec![row(5), row(2)]);
+    lib.update_tracks(
+        &pid,
+        vec![(2, "https://example.test/4".into(), json!({"duration":123}))],
+    );
+    lib.restore_order(&pid, "https://example.test/1");
+    lib.flush_on_exit();
+    let lib = Library::load(temp.path());
+    assert_eq!(lib.lists.len(), 1);
+    let p = lib.get(&pid).unwrap();
+    assert!(json!(p).get("smart_mix").is_none());
+    assert_eq!(p.pos, 2);
+    assert!(
+        p.tracks
+            .iter()
+            .zip([0, 1, 2, 4, 5])
+            .all(|(item, id)| item["title"] == id)
+    );
+    assert_eq!(p.tracks[3]["duration"], 123);
+    Ok(())
+}
+
+#[test]
+fn invalid_mix_order_is_rejected_before_it_can_overwrite_a_playlist() {
+    for order in [vec![0], vec![1, 1], vec![0, 2]] {
+        let playlist: Playlist = serde_json::from_value(json!({
+            "id":"a", "name":"A", "tracks":[{},{}], "original_order":order
+        }))
+        .unwrap();
+        assert!(check_order(&playlist).is_err());
+    }
+}
+
 fn check_migration(source: &[u8]) -> Result<()> {
     let temp = tempdir()?;
     let path = temp.path().join("playlists.json");

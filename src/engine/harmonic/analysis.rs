@@ -1,8 +1,5 @@
 //! Mono s16 at 8 kHz, sampled only at the two ends of the track.
-use crate::{
-    audio::crossfade::{bpm, tempo_distance},
-    i18n::text,
-};
+use crate::audio::crossfade::{bpm, tempo_distance};
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
 
@@ -10,38 +7,6 @@ mod ordering;
 
 const RATE: usize = 8000;
 const FRAME: usize = RATE / 100;
-
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Mode {
-    Smart,
-    Bpm,
-    Key,
-    Intro,
-    Outro,
-}
-
-impl Mode {
-    pub(super) fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "" | "smart" => Self::Smart,
-            "bpm" => Self::Bpm,
-            "key" => Self::Key,
-            "intro" => Self::Intro,
-            "outro" => Self::Outro,
-            _ => return None,
-        })
-    }
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Smart => text("Микс", "Mix"),
-            Self::Bpm => "BPM",
-            Self::Key => "Camelot",
-            Self::Intro => text("Вступление", "Intro"),
-            Self::Outro => text("Концовка", "Outro"),
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Profile {
@@ -127,19 +92,11 @@ impl Profile {
                 .all(|edge| valid(edge.bpm, edge.key) && edge.level <= 40 && edge.bass <= 100)
     }
 
-    pub fn useful(self, mode: Mode) -> bool {
-        match mode {
-            Mode::Smart => {
-                self.bpm.is_some()
-                    || self.key.is_some()
-                    || self.intro.unwrap_or(0) > 0
-                    || self.outro.unwrap_or(0) > 0
-            }
-            Mode::Bpm => self.bpm.is_some(),
-            Mode::Key => self.key.is_some(),
-            Mode::Intro => self.intro.is_some(),
-            Mode::Outro => self.outro.is_some(),
-        }
+    pub fn useful(self) -> bool {
+        self.bpm.is_some()
+            || self.key.is_some()
+            || self.intro.unwrap_or(0) > 0
+            || self.outro.unwrap_or(0) > 0
     }
 
     fn annotate(self, mut track: Value) -> Value {
@@ -208,26 +165,19 @@ impl Profile {
     }
 }
 
-pub(super) fn arrange(tracks: &[Value], profiles: &[Profile], mode: Mode) -> Option<Vec<Value>> {
+pub(super) fn arrange(tracks: &[Value], profiles: &[Profile]) -> Option<(Vec<Value>, Vec<usize>)> {
     let (mut order, unknown): (Vec<_>, Vec<_>) =
-        (0..profiles.len()).partition(|&i| profiles[i].useful(mode));
+        (0..profiles.len()).partition(|&i| profiles[i].useful());
     if order.len() < 2 {
         return None;
     }
-    match mode {
-        Mode::Bpm => order.sort_by_key(|&i| profiles[i].bpm),
-        Mode::Key => order.sort_by_key(|&i| profiles[i].key),
-        Mode::Intro => order.sort_by_key(|&i| profiles[i].intro),
-        Mode::Outro => order.sort_by_key(|&i| profiles[i].outro),
-        Mode::Smart => ordering::optimize(&mut order, profiles),
-    }
-    Some(
-        order
-            .into_iter()
-            .chain(unknown)
-            .map(|i| profiles[i].annotate(tracks[i].clone()))
-            .collect(),
-    )
+    ordering::optimize(&mut order, profiles);
+    order.extend(unknown);
+    let rows = order
+        .iter()
+        .map(|&i| profiles[i].annotate(tracks[i].clone()))
+        .collect();
+    Some((rows, order))
 }
 
 fn levels(bytes: &[u8]) -> Vec<f32> {

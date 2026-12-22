@@ -955,16 +955,25 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     if matches!(cmd, "jam_add" | "mix_start") {
         return Ok(jam::add(&server, &d));
     }
-    if matches!(cmd, "harmonic_start" | "harmonic_cancel") {
-        let mut e = app.inner.lock();
-        if d["instance"] != e.instance {
-            return Ok(error(restarted()));
+    if matches!(cmd, "harmonic_start" | "harmonic_cancel" | "harmonic_off") {
+        let result = {
+            let mut e = app.inner.lock();
+            if d["instance"] != e.instance {
+                return Ok(error(restarted()));
+            }
+            match cmd {
+                "harmonic_start" => e.harmonic_start(app.inner.clone(), text(&d["pid"])),
+                "harmonic_off" => e.harmonic_off(text(&d["pid"])),
+                _ => e.harmonic_cancel(d["job"].as_u64().unwrap_or_default()),
+            }
+        };
+        if cmd == "harmonic_off" {
+            store::Library::flush_pending(&app.inner).await;
+            if let Some(reason) = app.inner.lock().lib.save_error() {
+                return Ok(error(reason));
+            }
         }
-        return Ok(response(if cmd == "harmonic_start" {
-            e.harmonic_start(app.inner.clone(), text(&d["pid"]), text(&d["mode"]))
-        } else {
-            e.harmonic_cancel(d["job"].as_u64().unwrap_or_default())
-        }));
+        return Ok(response(result));
     }
     if matches!(
         cmd,
@@ -1224,6 +1233,12 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
         }
         "pl_rename" => e.lib.rename(&pid, name),
         "pl_delete" => e.lib.delete(&pid),
+        "pl_shuffle" if e.lib.get(&pid).is_some_and(|p| p.smart_mix()) => {
+            return Ok(error(crate::i18n::text(
+                "Сначала выключите умный микс",
+                "Turn off Smart mix first",
+            )));
+        }
         "pl_shuffle" => e.lib.shuffle(&pid),
         "pl_remove" => e.lib.remove(&pid, text(&d["url"])),
         "bl_add" | "bl_remove" => {
@@ -2125,6 +2140,72 @@ mod tests {
             std::fs::read(saved["path"].as_str().unwrap()).unwrap(),
             bytes
         );
+    }
+
+    #[tokio::test]
+    async fn smart_mix_switch_uses_the_same_playlist_and_rejects_stale_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        let (pid, instance) = {
+            let mut e = app.inner.lock();
+            let pid = e.lib.active.clone();
+            let tracks = [120, 81, 120]
+                .into_iter()
+                .enumerate()
+                .map(|(i, bpm)| {
+                    json!({"url":format!("https://test.invalid/{i}"), "title":i,
+                    "mix_bpm":bpm,"mix_intro":0.0,"mix_outro":0.0})
+                })
+                .collect();
+            e.lib.add(&pid, tracks);
+            (pid, e.instance)
+        };
+        let command = |cmd, instance| {
+            post_request(
+                "/api/cmd",
+                json!({"cmd":cmd,"instance":instance,"pid":pid,"id":pid,"from":1,"to":0}),
+            )
+        };
+        let start = json_response(&router, command("harmonic_start", instance)).await;
+        assert_eq!(start["state"], "running");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while app.inner.lock().harmonic_status()["state"] == "running" {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let library = json_response(&router, get_request("/api/library")).await;
+        assert_eq!(library["lists"].as_array().unwrap().len(), 1);
+        assert_eq!(library["lists"][0]["id"], pid);
+        assert_eq!(library["lists"][0]["smart_mix"], true);
+        assert_eq!(library["lists"][0]["tracks"][1]["title"], 2);
+        assert_eq!(
+            json_response(&router, get_request("/api/state")).await["smart_mix"],
+            true
+        );
+        for cmd in ["pl_move", "pl_shuffle", "harmonic_start"] {
+            assert_eq!(
+                json_response(&router, command(cmd, instance)).await["ok"],
+                false
+            );
+        }
+        let stale = command("harmonic_off", instance.wrapping_add(1));
+        assert_eq!(json_response(&router, stale).await["error"], restarted());
+        assert!(app.inner.lock().lib.get(&pid).unwrap().smart_mix());
+        assert_eq!(
+            json_response(&router, command("harmonic_off", instance)).await["ok"],
+            true
+        );
+        assert_eq!(
+            json_response(&router, get_request("/api/state")).await["smart_mix"],
+            false
+        );
+        let saved = store::Library::load(dir.path());
+        let list = saved.get(&pid).unwrap();
+        assert!(!list.smart_mix());
+        assert_eq!(list.tracks[1]["title"], 1);
     }
 
     #[tokio::test]

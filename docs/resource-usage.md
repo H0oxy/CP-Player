@@ -14,6 +14,24 @@ uses the loaded library if its revision is current. The dock uses the
 state-only stream outside the visible player and gallery, so its hidden
 meter no longer asks the server for spectrum updates every 17 ms.
 
+Smart mix keeps one integer per track to restore the original order.
+The animation finds the first visible row by binary search and measures
+at most 40 consecutive rows in each layout. Only visible rows that move
+or enter the viewport animate. Scrolling cancels outstanding animations.
+Hidden documents and users who prefer reduced motion skip the effect.
+The dock keeps the full list for keyboard navigation. It reuses unchanged
+rows and lets the browser skip offscreen layout and paint. When switching
+in a narrow dock it recreates the rows so a cached single-line height
+cannot displace the second line of measurements. Dragging measures each
+neighbor on demand and updates only the slots it crosses.
+
+An isolated Edge run with 1,000 synthetic songs tested six viewport widths
+from 320 to 1,220 pixels at a height of 820 pixels. All 18 switches animated
+only visible targets, four to sixteen per switch. Synchronous list updates
+took 29 to 53 ms. The initial implementation at widths 355 and 1,220 took
+133 to 214 ms. These timings exclude audio analysis, network transfer and
+the 280 ms animation. The test used placeholder covers.
+
 In the Node fixture, one playing song, five upcoming songs, 24 other
 covers and a second state update produced 30 fetch calls instead of 36.
 The cache retained six decoded image references instead of twelve and zero
@@ -56,7 +74,8 @@ The original file was read once at startup but a position change rewrote
 every track. Format 2 keeps the active and liked IDs, playlist order,
 file names and positions in `playlists.json`. The `Playlists` directory
 contains a JSON file for each playlist with its ID, original display name,
-optional source and tracks. Copy the index and directory together. Older
+optional source, tracks and the original order while Smart mix is on.
+Copy the index and directory together. Older
 builds cannot read this format.
 
 Loading an inline library prepares the new files, flushes their contents

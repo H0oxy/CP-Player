@@ -37,7 +37,12 @@ function element() {
     getAttribute(k) { return this[k]; }, removeAttribute(k) { delete this[k]; },
     querySelector() { return this; }, closest(s) { return s === ".item" ? this : null; },
     getBoundingClientRect() { return {top: 0, height: 10, left: 0, width: 100}; },
-    replaceWith() {},
+    replaceWith(item) {
+      if (this.parentNode) {
+        this.parentNode.insertBefore(item,this);
+        this.remove();
+      }
+    },
     setPointerCapture() {}, load() {}
   };
 }
@@ -120,6 +125,29 @@ test("reorder and play use the same track even before the list refreshes", async
   assert.deepEqual(posts[0], {cmd: "pl_move", instance: 1, id: "p", target: "C", after: true, url: "A"});
   assert.equal(posts[1].cmd, "pl_play");
   assert.equal(posts[1].url, "A");
+});
+
+test("dragging across two neighbors does not measure or animate a thousand songs", async () => {
+  const tracks=Array.from({length:1000},(_,i)=>({url:String(i),title:String(i)}));
+  const data={"/api/state":{instance:1,rev:1,notices:[],queue:[]},
+    "/api/library":{rev:1,active:"x",blacklist:[],lists:[{id:"x",name:"Live",tracks}]}};
+  const {get,run}=await page("panel",data,{matchMedia:()=>({matches:false})});
+  await run("openPlaylist('x')");
+  const list=get("pl-tracks");
+  let reads=0;
+  list.children.forEach((row,i)=>{
+    row.getBoundingClientRect=()=>{
+      reads++;
+      const top=(i-498)*64;
+      return {top,bottom:top+64,height:64,left:0,width:400};
+    };
+  });
+  list.onpointerdown({button:0,clientY:160,target:list.children[500]});
+  list.onpointermove({clientY:288});
+  assert.ok(reads<=5);
+  assert.deepEqual(list.children.filter(r=>r.style.transform).map(r=>r.dataset.url),["501","502"]);
+  list.onpointercancel({});
+  assert.equal(list.children.filter(r=>r.style.transform).length,0);
 });
 
 test("panel preserves write errors, retries explicitly and never reports a failed reward as saved", async () => {
@@ -1124,15 +1152,16 @@ test("the last transition keeps its recorded curves and a shared amplitude scale
   assert.match(host.children[6].textContent,/конец −0.8 с · начало −1.3 с/);
 });
 
-test("a completed mix offers a one-click crossfade without changing any other setting",async()=>{
+test("a saved mix offers a one-click crossfade even after restarting the player",async()=>{
   const data={"/api/state":{instance:22,rev:3,queue:[],notices:[],crossfade_seconds:0},
-    "/api/library":{rev:3,active:"x",blacklist:[],lists:[{id:"x",name:"Work",tracks:[{url:"a"},{url:"b"}]}]},
-    "/api/harmonic":{state:"done",pid:"x",result_pid:"copy",analyzed:2,total:2,job:3},
+    "/api/library":{rev:3,active:"x",blacklist:[],lists:[{id:"x",name:"Work",smart_mix:true,tracks:[{url:"a"},{url:"b"}]}]},
+    "/api/harmonic":{state:"idle"},
     "/api/settings":{ok:true}};
   const {get,run,posts}=await page("panel",data);
   await run("openPlaylist('x')");
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(posts,[]);
+  assert.equal(get("mix-order").firstChild.firstChild["aria-checked"],"true");
   await get("mix-order").lastChild.lastChild.onclick();
   assert.deepEqual(posts,[{instance:22,crossfade_seconds:5}]);
 });
@@ -1200,12 +1229,126 @@ test("smart ordering is opt-in and targets the exact source playlist",async()=>{
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(posts,[]);
   const controls=get("mix-order").firstChild;
-  controls.firstChild.value="bpm";
+  assert.equal(controls.children.length,1);
+  assert.equal(controls.firstChild.role,"switch");
+  assert.equal(controls.firstChild["aria-checked"],"false");
   await controls.lastChild.onclick();
-  assert.deepEqual(posts[0],{cmd:"harmonic_start",instance:22,pid:"x",mode:"bpm"});
+  assert.deepEqual(posts[0],{cmd:"harmonic_start",instance:22,pid:"x"});
   await controls.lastChild.onclick();
   assert.equal(posts[1].cmd,"harmonic_cancel");
   assert.equal(posts[1].job,4);
+});
+
+test("Smart mix refreshes the same playlist, labels the measurements and restores its order",async()=>{
+  const tracks=[{url:"a",title:"A"},{url:"b",title:"B",mix_bpm:113,mix_key:"8A",mix_intro:1.8,mix_outro:3.2}];
+  const library=on=>({rev:on?4:3,active:"x",blacklist:[],lists:[{id:"x",name:"Live",smart_mix:on,tracks:on?[...tracks].reverse():tracks}]});
+  const data={"/api/state":{instance:22,rev:3,queue:[],notices:[],crossfade_seconds:5},
+    "/api/library":library(false),"/api/harmonic":{state:"idle"},
+    "/api/cmd":{ok:true,state:"running",pid:"x",job:4,total:2,processed:0}};
+  const {get,run,timers,posts}=await page("panel",data);
+  const wait=()=>new Promise(resolve=>setImmediate(resolve));
+  await run("openPlaylist('x')");await wait();
+  const toggle=()=>get("mix-order").firstChild.firstChild;
+  const list=get("pl-tracks");
+  const initialRow=list.lastChild;
+  assert.ok(!list.lastChild.classList.contains("analyzed"));
+  await toggle().onclick();
+  data["/api/library"]=library(true);
+  data["/api/harmonic"]={state:"done",job:4,pid:"x",result_pid:"x"};
+  timers.get(100)();await wait();
+  assert.equal(run("viewPl"),"x");
+  assert.equal(toggle()["aria-checked"],"true");
+  assert.ok(get("pl-shuffle").classList.contains("hidden"));
+  assert.equal(list.firstChild.dataset.url,"b");
+  assert.equal(list.firstChild,initialRow);
+  assert.equal(list.firstChild.lastChild.children.length,1);
+  const facts=list.firstChild.children[2];
+  assert.equal(facts.firstChild.lastChild.firstChild,"113 BPM");
+  assert.equal(facts.children[1].lastChild.firstChild,"Ля минор");
+  assert.equal(facts.children[1].lastChild.lastChild.textContent,"8A");
+  assert.equal(facts.children[2].lastChild.firstChild,"1,8 с");
+  assert.equal(facts.children[3].lastChild.firstChild,"3,2 с");
+  list.onkeydown({altKey:true,key:"ArrowDown",target:list.firstChild});
+  assert.equal(posts.length,1);
+  run("PanelI18n.setLanguage('en');renderLists()");
+  await wait();
+  assert.equal(toggle().children[1].textContent,"Smart mix");
+  assert.equal(list.firstChild.children[2].children[1].lastChild.firstChild,"A minor");
+  assert.equal(list.firstChild.children[2].children[2].lastChild.firstChild,"1.8 s");
+  data["/api/cmd"]={ok:true};
+  data["/api/library"]=library(false);
+  await toggle().onclick();await wait();
+  assert.deepEqual(posts.at(-1),{cmd:"harmonic_off",instance:22,pid:"x"});
+  assert.equal(toggle()["aria-checked"],"false");
+  assert.ok(!get("pl-shuffle").classList.contains("hidden"));
+  assert.equal(list.firstChild.dataset.url,"a");
+  assert.ok(!list.lastChild.classList.contains("analyzed"));
+  assert.ok(!timers.has(1000));
+});
+
+test("Smart mix moves only visible rows in both directions on a 1000-song playlist",async()=>{
+  const tracks=Array.from({length:1000},(_,i)=>({url:String(i),title:String(i)}));
+  const shifted=tracks.slice();
+  [shifted[500],shifted[501],shifted[502],shifted[980]]=[tracks[501],tracks[500],tracks[980],tracks[502]];
+  const library=on=>({rev:on?2:1,active:"x",blacklist:[],lists:[{id:"x",name:"Live",smart_mix:on,tracks:on?shifted:tracks}]});
+  const data={"/api/state":{instance:22,rev:1,queue:[],notices:[],crossfade_seconds:5},
+    "/api/library":library(false),"/api/harmonic":{state:"idle"}};
+  let reduced=false,measured=0,cancelled=0,height=64;
+  const {get,run}=await page("panel",data,{matchMedia:()=>({matches:reduced})});
+  await run("openPlaylist('x')");
+  const list=get("pl-tracks"),main=get("content"),motions=[];
+  main.scrollTop=500*64;
+  main.getBoundingClientRect=()=>({top:0,bottom:400,height:400});
+  get("mini").getBoundingClientRect=()=>({height:0});
+  get("dock-nav").getBoundingClientRect=()=>({height:80,top:320});
+  function instrument(){
+    list.children.forEach((row,i)=>{
+      row.getBoundingClientRect=()=>{
+        measured++;
+        const top=i*height-main.scrollTop;
+        return {top,bottom:top+height,height};
+      };
+      row.animate=(frames,options)=>{
+        motions.push([row.dataset.url,frames[0].translate,options.duration]);
+        return {cancel(){cancelled++;}};
+      };
+    });
+  }
+  instrument();
+  const original=list.replaceChildren;
+  let nextHeight=height;
+  list.replaceChildren=function(...children){
+    original.apply(this,children);
+    main.scrollTop=0;
+    height=nextHeight;
+    instrument();
+  };
+  for(const on of [true,false]){
+    data["/api/library"]=library(on);
+    await run("loadLibrary()");
+    assert.equal(main.scrollTop,500*64);
+    assert.ok(measured<=34,"Binary search and visible rows only: "+measured);
+    assert.deepEqual(motions,[[on?"501":"500","0 64px",280],[on?"500":"501","0 -64px",280],[on?"980":"502","0 20px",280]]);
+    measured=0;motions.length=0;
+  }
+  assert.equal(cancelled,3);
+  main.scrollTop+=5;main.onscroll();
+  assert.equal(cancelled,6);
+  // Every visible song is replaced and the metrics wrap in the narrow dock.
+  nextHeight=108;
+  data["/api/library"]=library(true);
+  data["/api/library"].lists[0].tracks=tracks.slice(400).concat(tracks.slice(0,400));
+  await run("loadLibrary()");
+  assert.equal(main.scrollTop,500*108+5);
+  assert.deepEqual(motions.map(m=>m[0]),["900","901","902","903"]);
+  assert.ok(measured<=36);
+  measured=0;motions.length=0;
+  reduced=true;
+  data["/api/library"]=library(false);
+  await run("loadLibrary()");
+  assert.equal(measured,0);
+  assert.equal(motions.length,0);
+  assert.equal(main.scrollTop,500*108+5);
 });
 
 test("history updates hearts when only the library changes and sends the displayed revision", async () => {

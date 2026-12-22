@@ -1516,6 +1516,12 @@ impl Engine {
                 let item = self.orders.remove(i).unwrap();
                 self.orders.insert(to, item);
             }
+            "pl_move" if self.lib.get(&pid).is_some_and(|p| p.smart_mix()) => {
+                return Some(error(
+                    "Сначала выключите умный микс",
+                    "Turn off Smart mix first",
+                ));
+            }
             "pl_move" if d.get("upcoming").is_some() => {
                 let Some(urls) = d["upcoming"].as_array().filter(|urls| {
                     d["id"] == self.lib.active
@@ -1737,11 +1743,8 @@ impl Engine {
             .first()
             .map(|t| string(t, "title"))
             .unwrap_or_default();
-        let active_name = self
-            .lib
-            .get(&self.lib.active)
-            .map(|p| p.name.as_str())
-            .unwrap_or_default();
+        let active = self.lib.get(&self.lib.active);
+        let active_name = active.map(|p| p.name.as_str()).unwrap_or_default();
         let boundary = self.personal_start();
         let mut queue = Vec::with_capacity(boundary);
         let mut personal = Vec::with_capacity(self.orders.len() - boundary);
@@ -1763,6 +1766,7 @@ impl Engine {
             "history_blocked":self.history_blocked,"history_dirty":self.history_dirty,
             "next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
             "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
+            "smart_mix":active.is_some_and(|p| p.smart_mix()),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
             "ducking_status":self.ducker().status(),
             "crossfade_seconds":self.s["crossfade_seconds"],
