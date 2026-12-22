@@ -1,6 +1,79 @@
 use super::*;
 use serde_json::json;
 
+#[tokio::test]
+async fn plain_transition_keeps_silent_edges_without_measuring_tempo() {
+    let p = Playback::new();
+    p.buffers.lock().pcm.extend(vec![0; 5 * RATE * FRAME]);
+    let head = vec![0; 5 * RATE * FRAME];
+    let plan = p
+        .plan_fade(&head, 5., &json!({"crossfade_seconds":0}))
+        .await
+        .unwrap();
+    assert_eq!(plan.frames, 5 * RATE);
+    assert_eq!((plan.leading, plan.trailing), (0, 0));
+    assert!(plan.info.get("bpm_in").is_none());
+    assert_eq!(plan.info["simple"], true);
+    for [outgoing, incoming, x, y] in plan.curve {
+        assert!((outgoing * outgoing + incoming * incoming - 1.).abs() < 0.00001);
+        assert_eq!((x, y), (0., 0.));
+    }
+}
+
+#[test]
+fn automatic_request_ramps_keep_every_frame_on_both_devices() {
+    let p = Playback::new();
+    p.require_stream();
+    p.volume(1., 1.);
+    {
+        let mut b = p.buffers.lock();
+        b.mirror = Some(VecDeque::new());
+        b.pcm.extend(12000i16.to_le_bytes().repeat(RATE * 2));
+    }
+    p.soften_start(5000, 1.);
+    p.soften_end(5000);
+    let mut samples = Vec::new();
+    for _ in 0..100 {
+        let mut b = p.buffers.lock();
+        let mut own = [0; 882];
+        let mut mirror = [0; 882];
+        assert_eq!(b.render(&mut own), 441);
+        assert_eq!(b.render_mirror(&mut mirror), 441);
+        assert_eq!(own, mirror);
+        samples.extend(own);
+    }
+    assert_eq!(samples[0], 0);
+    assert_eq!(samples[RATE], 12000);
+    assert_eq!(samples.last(), Some(&0));
+    assert!(samples[..RATE].windows(2).all(|s| s[0] <= s[1]));
+    assert!(samples[RATE..].windows(2).all(|s| s[0] >= s[1]));
+    assert_eq!(p.heard(), 1.);
+    assert_eq!(p.played(), 1.);
+    assert_eq!(
+        p.successor().buffers.lock().edges.apply([1000; 2], 0),
+        [1000; 2]
+    );
+}
+
+#[test]
+fn priority_handoff_uses_buffered_pcm_only_and_honors_the_off_switch() {
+    let p = Playback::new();
+    p.airtime_block(false);
+    p.buffers
+        .lock()
+        .pcm
+        .extend(10000i16.to_le_bytes().repeat(RATE * 2));
+    assert!(p.priority_fade(0, 30., None).is_none());
+    let mut fade = p.priority_fade(5000, 30., None).unwrap();
+    assert_eq!(fade.frames, RATE);
+    let mut mix = fade.block();
+    assert_eq!(mix([0; 2]), [10000; 2]);
+    for _ in 1..RATE - 1 {
+        mix([0; 2]);
+    }
+    assert_eq!(mix([1234; 2]), [1234; 2]);
+}
+
 fn pulse(seconds: usize, every: usize, phase: usize) -> Vec<u8> {
     let mut pcm = Vec::new();
     for i in 0..seconds * 100 {

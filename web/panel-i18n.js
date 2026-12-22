@@ -18,6 +18,7 @@ const PanelI18n = (() => {
     "Без ввода текста": "No text input",
     "Выберите эту награду в настройках рулетки.": "Select this reward in the roulette settings.",
     "Умный кроссфейд": "Smart crossfade",
+    "Переходы между треками": "Track transitions",
     "Приглушение при речи": "Voice ducking",
     "Бесконечный джем": "Endless Jam",
     "Ограничить заказы зрителя": "Restrict viewer requests",

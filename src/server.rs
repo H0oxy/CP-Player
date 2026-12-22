@@ -649,7 +649,9 @@ fn update_settings(e: &mut Engine, apply: impl FnOnce(&mut Value)) -> Json<Value
     }
     if store::MIX_KEYS.iter().any(|k| e.s[*k] != old[*k]) {
         e.ducker().configure(&e.s);
-        if e.s["crossfade_seconds"] != old["crossfade_seconds"] {
+        if e.s["crossfade_seconds"] != old["crossfade_seconds"]
+            || e.s["switch_fade_ms"] != old["switch_fade_ms"]
+        {
             e.reserve_mix();
         }
     }
@@ -2719,6 +2721,7 @@ mod tests {
         assert_eq!(initial["ducking_release_ms"], 900);
         assert!(initial["input_devices"].is_array());
         assert_eq!(initial["crossfade_seconds"], 5);
+        assert_eq!(initial["switch_fade_ms"], 5000);
         assert_eq!(initial["crossfade_curve"], "auto");
         assert_eq!(initial["crossfade_bass"], true);
         assert_eq!(initial["crossfade_beat"], true);
@@ -2726,6 +2729,10 @@ mod tests {
             json!({"crossfade_seconds":-1}),
             json!({"crossfade_seconds":11}),
             json!({"crossfade_seconds":2.5}),
+            json!({"switch_fade_ms":-1}),
+            json!({"switch_fade_ms":99}),
+            json!({"switch_fade_ms":5001}),
+            json!({"switch_fade_ms":300.5}),
             json!({"crossfade_curve":"unknown"}),
             json!({"crossfade_beat":1}),
             json!({"crossfade_bass":"false"}),
@@ -2747,7 +2754,7 @@ mod tests {
         assert_eq!(app.inner.lock().ducker().status(), "off");
         let prefs = json!({
             "ducking":true, "ducking_device":"fixture", "ducking_threshold":-45,
-            "ducking_reduction":16, "ducking_monitor":true, "crossfade_seconds":10,
+            "ducking_reduction":16, "ducking_monitor":true, "crossfade_seconds":10,"switch_fade_ms":600,
             "ducking_hold_ms":1800, "ducking_release_ms":1300,
             "crossfade_curve":"rise", "crossfade_bass":false, "crossfade_beat":false
         });
@@ -2773,13 +2780,14 @@ mod tests {
         assert_eq!(
             json_response(
                 &router,
-                post(json!({"ducking":false,"crossfade_seconds":0}))
+                post(json!({"ducking":false,"crossfade_seconds":0,"switch_fade_ms":0}))
             )
             .await["ok"],
             true
         );
         assert_eq!(app.inner.lock().ducker().status(), "off");
         assert_eq!(store::settings(dir.path())["crossfade_seconds"], 0);
+        assert_eq!(store::settings(dir.path())["switch_fade_ms"], 0);
     }
 
     #[tokio::test]

@@ -3,7 +3,9 @@
 use super::*;
 
 mod analysis;
+mod switching;
 pub(crate) use analysis::{Plan, bpm, tempo_distance};
+pub(super) use switching::Edges;
 #[cfg(test)]
 mod tests;
 
@@ -50,21 +52,31 @@ impl Playback {
         seconds: f64,
         settings: &serde_json::Value,
     ) -> Option<Plan> {
-        let tail = {
+        let simple = settings["crossfade_seconds"] == 0;
+        let max = (seconds * RATE as f64) as usize;
+        let plan = if simple {
             let b = self.buffers.lock();
-            if b.stream_required
-                || b.pcm.len() < RATE * FRAME / 3
-                || !b.pcm.len().is_multiple_of(FRAME)
-            {
+            if b.stream_required || !b.pcm.len().is_multiple_of(FRAME) {
                 return None;
             }
-            let mut bytes = Vec::with_capacity(b.pcm.len());
-            let (a, b) = b.pcm.as_slices();
-            bytes.extend_from_slice(a);
-            bytes.extend_from_slice(b);
-            bytes
+            Plan::plain(max.min(b.pcm.len() / FRAME).min(head.len() / FRAME))?
+        } else {
+            let tail = {
+                let b = self.buffers.lock();
+                if b.stream_required
+                    || b.pcm.len() < RATE * FRAME / 3
+                    || !b.pcm.len().is_multiple_of(FRAME)
+                {
+                    return None;
+                }
+                let mut bytes = Vec::with_capacity(b.pcm.len());
+                let (a, b) = b.pcm.as_slices();
+                bytes.extend_from_slice(a);
+                bytes.extend_from_slice(b);
+                bytes
+            };
+            Plan::new(&tail, head, max, settings)?
         };
-        let plan = Plan::new(&tail, head, (seconds * RATE as f64) as usize, settings)?;
         // Let normal output and error handling continue during this wait.
         // Recompute from the device cursor after each wake, never wall time.
         loop {
@@ -94,7 +106,12 @@ impl Output {
         let mut seconds = 0.;
         let swapped = devices.transition(&self.playback, &next, |old, new| {
             let frames = (old.pcm.len() / FRAME).saturating_sub(plan.trailing);
-            if frames < RATE / 4
+            let minimum = if plan.frames < RATE / 3 {
+                RATE / 25
+            } else {
+                RATE / 4
+            };
+            if frames < minimum
                 || frames * FRAME > head.len()
                 || old.stream_required
                 || old.failure.is_some()

@@ -27,6 +27,16 @@ async fn crossfade_reuses_the_output_counts_the_intro_and_survives_pause() {
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(1)
         .clamp(1, 10);
+    check_overlap(seconds, true).await;
+}
+
+#[tokio::test]
+#[ignore = "Checks automatic switching without analysis on muted Windows outputs"]
+async fn crossfade_plain_keeps_the_intro_and_skips_analysis() {
+    check_overlap(5, false).await;
+}
+
+async fn check_overlap(seconds: u32, smart: bool) {
     let duration = seconds * 3;
     let dir = tempfile::tempdir().unwrap();
     let (app, mut replies) = App::new(dir.path());
@@ -60,7 +70,8 @@ async fn crossfade_reuses_the_output_counts_the_intro_and_survives_pause() {
         let mut e = app.inner.lock();
         e.s["volume_self"] = json!(0.);
         e.s["volume_stream"] = json!(0.);
-        e.s["crossfade_seconds"] = json!(seconds);
+        e.s["crossfade_seconds"] = json!(if smart { seconds } else { 0 });
+        e.s["switch_fade_ms"] = json!(seconds.min(5) * 1000);
         e.s["normalize"] = json!(seconds > 1);
         e.s["device_stream"] = json!(crate::audio::devices()[0]);
         let mut old = regression::local(&mut e, Origin::Manual, a.clone());
@@ -91,7 +102,13 @@ async fn crossfade_reuses_the_output_counts_the_intro_and_survives_pause() {
     assert!(interval < Duration::from_millis(100));
     let paused = {
         let mut e = app.inner.lock();
-        assert!((e.position - 0.16).abs() < 0.011);
+        if smart {
+            assert!((e.position - 0.16).abs() < 0.011);
+        } else {
+            assert_eq!(e.position, 0.);
+            assert_eq!(e.last_mix["simple"], true);
+            assert!(e.last_mix.get("bpm_in").is_none());
+        }
         assert!(e.playback.crossfade_active());
         assert!(e.orders.is_empty());
         e.command(&json!({"cmd":"pause"}));
@@ -566,6 +583,11 @@ async fn burst_handoffs() {
                     assert_eq!(e.command(&json!({"cmd":"skip","eid":eid})), Some(json!({})));
                 }
                 let after = live(&app.inner, url).await;
+                assert!(
+                    !after.crossfade_active(),
+                    "manual Next must cut immediately"
+                );
+                assert!(!after.has_attack(), "manual Next must start at full gain");
                 let first = after.callback_times(false).0;
                 let action = first.duration_since(start).as_secs_f64() * 1000.;
                 actions.push(action);

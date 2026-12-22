@@ -1,15 +1,38 @@
-# Adaptive crossfade
+# Automatic track transitions
 
-## Playback
+## Smooth switching
 
-The default maximum overlap is 5 seconds. Set `crossfade_seconds` to
+The playback settings expose independent controls for ordinary transitions
+and smart crossfades. `switch_fade_ms` accepts 100–5000 ms, defaults to
+5000 ms and uses zero for off. Manual Next, chat skip, explicit selection,
+seeking and blocking do not use either transition. A skip during an overlap
+discards the outgoing audio when the next source is ready.
+
+When smart crossfade is off, automatic personal-track transitions use
+constant-power gains without tempo detection, bass processing or silence
+trimming. The already buffered audio and one third of each recording limit
+the overlap. A priority viewer request can take over buffered personal
+audio as soon as the request is ready. Viewer requests retain their own
+playback clocks. For a natural handoff involving a request, apply half
+the duration to the outgoing volume and half to the incoming volume with
+no early completion or discarded frames. The same ramps can smooth a
+repeat, resume or other non-overlapping handoff. Both outputs receive
+the same envelope before ducking and individual volume controls.
+
+Playback measurements for future Smart mix playlists are independent of
+these envelopes. The regular transition never waits for a measurement.
+
+## Smart crossfade
+
+The default maximum smart overlap is 5 seconds. Set `crossfade_seconds` to
 1–10 seconds or zero to turn it off. Saved values, including zero,
 survive upgrades. The switch and the shortcut on a completed mix both
 enable a five-second maximum. It applies to natural changes between personal tracks,
 including Jam and playlists. A viewer request on either side keeps its
 original start, final frame, priority and refund rules. A manual selection,
 a repeated recording or a track resuming partway through uses the standard
-handoff.
+handoff. When enabled, smart crossfade takes precedence over ordinary
+overlap for eligible personal tracks.
 
 The player prepares transitions after FFmpeg reaches a verified end.
 It keeps up to the configured interval plus one second of PCM per source,
@@ -92,6 +115,11 @@ in the second track's right channel. It verifies the 160 ms intro skip,
 a pause during overlap, the new clock and a complete second track.
 Set `CP_PLAYER_CROSSFADE_SECONDS=10` to repeat with 30-second sources,
 normalization and the maximum overlap.
+
+The ordinary variant checks that the same quiet intro stays intact and
+the transition has no BPM report. Pure PCM tests cover a five-second
+constant-power mix, priority handoff and every frame on both outputs for
+a short request. Burst tests check that manual Next never starts a fade.
 
 | Requested | Measured overlap | Time between adjacent device callbacks |
 | --- | --- | --- |

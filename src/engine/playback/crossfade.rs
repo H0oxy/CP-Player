@@ -33,16 +33,33 @@ impl Engine {
             self.playback.reserve_tail(seconds(item, &self.s));
         }
     }
+
+    // Keep requests on their own device clocks through the last frame.
+    // Explicit selections cut directly. Priority requests have a separate handoff.
+    pub(super) fn soften_automatic_end(&self) {
+        if self.target().is_none() && (!self.orders.is_empty() || self.lib.peek().is_some()) {
+            self.playback.soften_end(self.switch_fade_ms());
+        }
+    }
 }
 
 pub(super) fn seconds(item: &Entry, settings: &Value) -> f64 {
     if item.is_request() {
         return 0.;
     }
-    settings["crossfade_seconds"]
+    let smart = settings["crossfade_seconds"]
         .as_f64()
         .unwrap_or_default()
-        .clamp(0., 10.)
+        .clamp(0., 10.);
+    if smart > 0. {
+        smart
+    } else {
+        settings["switch_fade_ms"]
+            .as_u64()
+            .unwrap_or_default()
+            .min(5000) as f64
+            / 1000.
+    }
 }
 
 fn head(e: &mut Engine, generation: u64, settings: &Value) -> Option<Entry> {
@@ -55,6 +72,7 @@ fn head(e: &mut Engine, generation: u64, settings: &Value) -> Option<Entry> {
             "music_proxy",
             "normalize",
             "crossfade_seconds",
+            "switch_fade_ms",
             "crossfade_curve",
             "crossfade_bass",
             "crossfade_beat",
@@ -118,12 +136,19 @@ pub(super) async fn drain(
     playback: &Playback,
     length: f64,
 ) -> Result<bool> {
+    let soften = || {
+        let e = inner.lock();
+        if e.generation == generation {
+            e.soften_automatic_end();
+        }
+    };
     let ready = tokio::select! {
         biased;
         done = out.finish() => return done.map(|()| false),
         prepared = candidate(inner,generation,settings) => prepared,
     };
     let Some((item, mut start, requested)) = ready else {
+        soften();
         return out.finish().await.map(|()| false);
     };
     // Keep an unmodified start available for manual Next and for a
@@ -144,11 +169,19 @@ pub(super) async fn drain(
         Some(plan) = async {
             // Leave an unblended middle on short interludes.
             let seconds = seconds(&item, settings).min(length / 3.).min(start.expected / 3.);
-            if seconds < 0.4 {
+            let minimum = if settings["crossfade_seconds"] == 0 { 0.05 } else { 0.4 };
+            if seconds < minimum {
+                soften();
                 return None;
             }
-            let bytes = start.pcm.head(seconds).await?;
-            let plan = playback.plan_fade(bytes, seconds, settings).await?;
+            let Some(bytes) = start.pcm.head(seconds).await else {
+                soften();
+                return None;
+            };
+            let Some(plan) = playback.plan_fade(bytes, seconds, settings).await else {
+                soften();
+                return None;
+            };
             if let Some(tap) = &mut start.capture { tap.feed(bytes); }
             Some(plan)
         } => Some(plan),
@@ -196,6 +229,7 @@ pub(super) async fn drain(
         }
     }
     if !finished {
+        soften();
         out.finish().await?;
     }
     Ok(false)

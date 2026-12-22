@@ -2,8 +2,9 @@
 // Extra controls share Luma's dock, keyboard handling and settings writer.
 const Studio = (() => {
   const DEFAULT_FADE_SECONDS = 5;
+  const DEFAULT_SWITCH_MS = 5000;
   const L = (ru,en) => PanelI18n.lang==="en" ? en : ru;
-  const label = name => ({social:tr("Чат и рулетка"),viewers:tr("Блокировки зрителей"),fade:tr("Умный кроссфейд"),duck:tr("Приглушение при речи")})[name];
+  const label = name => ({social:tr("Чат и рулетка"),viewers:tr("Блокировки зрителей"),fade:tr("Переходы между треками"),duck:tr("Приглушение при речи")})[name];
   const api = (cmd,extra={}) => post("/api/cmd",{cmd,instance:S?.instance,...extra});
   const section = (...children) => h("div",{class:"tool-group"},children);
   const hint = message => h("p",{class:"tool-hint",text:message});
@@ -33,7 +34,9 @@ const Studio = (() => {
     badges();
   }
   function badges(){
-    text("fade-badge",prefs.crossfade_seconds ? prefs.crossfade_seconds+L(" с"," s"):tr("Выкл."));
+    const simple=prefs.switch_fade_ms??DEFAULT_SWITCH_MS;
+    text("fade-badge",prefs.crossfade_seconds ? prefs.crossfade_seconds+L(" с"," s"):
+      simple ? (simple/1000).toLocaleString(PanelI18n.lang)+L(" с"," s"):tr("Выкл."));
     text("duck-badge",prefs.ducking ? "−"+(prefs.ducking_reduction??12)+L(" дБ"," dB"):tr("Выкл."));
   }
   function change(key,value,el,delay=0){
@@ -140,15 +143,23 @@ const Studio = (() => {
       b.dataset.curve=key;presets.append(b);
     }
     const song=(name,bpm)=>h("div",{class:"mix-caption"},h("span",{class:"cut",text:name}),bpm?h("b",{text:bpm+" BPM"}):null);
-    const toggle=box(!!prefs.crossfade_seconds,L("Плавные переходы","Smooth transitions"),(v,el)=>{
+    const ms=prefs.switch_fade_ms??DEFAULT_SWITCH_MS;
+    const simple=box(ms>0,L("Плавная автосмена","Smooth automatic transitions"),(v,el)=>{
+      change("switch_fade_ms",v?DEFAULT_SWITCH_MS:0,el);fadeTools(host,report);
+    });
+    const toggle=box(!!prefs.crossfade_seconds,tr("Умный кроссфейд"),(v,el)=>{
       change("crossfade_seconds",v?DEFAULT_FADE_SECONDS:0,el);fadeTools(host,report);
     });
-    host.replaceChildren(section(toggle,prefs.crossfade_seconds?slider(L("Максимум","Maximum"),"crossfade_seconds",1,10,DEFAULT_FADE_SECONDS,L(" с"," s")):null),
+    host.replaceChildren(
+      section(simple,ms?slider(L("Длительность","Duration"),"switch_fade_ms",100,5000,DEFAULT_SWITCH_MS,L(" с"," s"),null,100):null),
+      hint(L("При автоматической смене громкость плавно переходит от одного трека к другому. Заказы зрителей звучат целиком. Кнопка «Далее» и команда скипа переключают сразу.",
+        "Volume changes smoothly when songs advance automatically. Viewer requests play in full. Next and the chat skip command switch immediately.")),
+      section(toggle,prefs.crossfade_seconds?slider(L("Максимум","Maximum"),"crossfade_seconds",1,10,DEFAULT_FADE_SECONDS,L(" с"," s")):null),
       song(report?.title_out || L("Конец трека","Outgoing"),report?.bpm_out),canvas,
       song(report?.title_in || L("Следующий трек","Incoming"),report?.bpm_in),note,presets,
       section(box(prefs.crossfade_bass!==false,L("Плавная смена баса","Bass swap"),(v,e)=>{change("crossfade_bass",v,e);redraw();}),
         box(prefs.crossfade_beat!==false,L("Совмещать удары","Align beats"),(v,e)=>change("crossfade_beat",v,e))),
-      hint(L("Только для своей музыки. Заказы зрителей звучат целиком. Если второй трек не готов, Luma дождётся его без затухания первого.","For personal music only. Requests play in full. If the next song isn't ready, the first song continues without fading.")));
+      hint(L("Умный кроссфейд сводит личные треки при автоматической смене. Отключите его, чтобы оставить только плавное переключение без подбора ритма.","Smart crossfade mixes personal tracks when they advance automatically. Turn it off to keep only smooth switching without beat matching.")));
     redraw();
   }
 

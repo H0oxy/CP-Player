@@ -1097,7 +1097,18 @@ test("the last transition keeps its recorded curves and a shared amplitude scale
     Studio.settings({crossfade_seconds:0,crossfade_curve:'auto',crossfade_bass:true});
     openSheet("fade")`);
   await new Promise(resolve=>setImmediate(resolve));
-  const host=get("extra-tools"), enabled=host.firstChild.firstChild.firstChild;
+  const host=get("extra-tools");
+  assert.equal(host.firstChild.firstChild.firstChild.checked,true);
+  const duration=host.firstChild.lastChild.lastChild;
+  assert.equal(Number(duration.value),5000);
+  assert.equal(Number(duration.max),5000);
+  duration.value=600;duration.oninput();
+  assert.equal(get("fade-badge").textContent,"0,6 с");
+  const quick=host.firstChild.firstChild.firstChild;
+  quick.checked=false;quick.onchange();
+  assert.equal(host.firstChild.firstChild.firstChild.checked,false);
+  assert.equal(get("fade-badge").textContent,"Выкл.");
+  const enabled=host.children[2].firstChild.firstChild;
   assert.equal(run("bars[0]/bars[1]"),4);
   const graph=()=>JSON.parse(run("JSON.stringify(lines)"));
   const recorded=graph();
@@ -1105,10 +1116,11 @@ test("the last transition keeps its recorded curves and a shared amplitude scale
   assert.ok(Math.abs(recorded[0].mid-448*.264)<1e-6);
   enabled.checked=true;enabled.onchange();
   assert.equal(get("fade-badge").textContent,"5 с");
-  assert.equal(host.firstChild.lastChild.lastChild.value,5);
-  host.children[5].children[1].onclick();
+  assert.equal(host.children[2].lastChild.lastChild.value,5);
+  assert.equal(host.firstChild.firstChild.firstChild.checked,false);
+  host.children[7].children[1].onclick();
   assert.deepEqual(graph(),recorded);
-  assert.doesNotMatch(host.children[4].textContent,/Жёлтая/);
+  assert.doesNotMatch(host.children[6].textContent,/Жёлтая/);
 });
 
 test("a completed mix offers a one-click crossfade without changing any other setting",async()=>{

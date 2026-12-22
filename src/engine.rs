@@ -269,6 +269,7 @@ pub struct Engine {
     generation: u64,
     session: u64,
     track_epoch: u64,
+    auto_attack_ms: u64,
     changed: Arc<Notify>,
     interrupted: Arc<Notify>,
     notices: VecDeque<Value>,
@@ -320,6 +321,7 @@ impl Engine {
             generation: 0,
             session: 0,
             track_epoch: 0,
+            auto_attack_ms: 0,
             changed: Arc::new(Notify::new()),
             interrupted: Arc::new(Notify::new()),
             notices: VecDeque::new(),
@@ -406,6 +408,7 @@ impl Engine {
     // A previous decoder finishing after a seek or replacement must never
     // finish the new entry, even when both entries refer to the same URL.
     fn interrupt(&mut self, pos: f64) {
+        self.auto_attack_ms = 0;
         self.close_airtime_segment();
         if let Some(item) = &mut self.current {
             item.heard += self.playback.heard();
@@ -710,6 +713,10 @@ impl Engine {
         self.orders.partition_point(Entry::is_request)
     }
 
+    fn switch_fade_ms(&self) -> u64 {
+        self.s["switch_fade_ms"].as_u64().unwrap_or(5000).min(5000)
+    }
+
     fn manual_full(&self) -> bool {
         // Rehearsals still share the dock's admission limit, separate from Twitch.
         self.orders
@@ -776,6 +783,7 @@ impl Engine {
     }
 
     fn take_next(&mut self) {
+        let attack = std::mem::take(&mut self.auto_attack_ms);
         self.mix.notify();
         if let Some(o) = self.orders.pop_front() {
             let at = o.resume_at;
@@ -792,6 +800,14 @@ impl Engine {
                 let at = e.resume_at;
                 self.select_entry(e, at);
             }
+        }
+        if attack > 0
+            && let Some(item) = &self.current
+        {
+            self.playback.soften_start(
+                attack.min(self.switch_fade_ms()),
+                (item.duration() - self.position).max(0.),
+            );
         }
     }
 
@@ -1085,7 +1101,13 @@ impl Engine {
             return;
         }
         self.keep_priority();
+        let attack = if completed && self.playback.has_release() && self.target().is_none() {
+            self.switch_fade_ms()
+        } else {
+            0
+        };
         self.finish_current(completed);
+        self.auto_attack_ms = attack;
     }
 
     fn finish_current(&mut self, completed: bool) {

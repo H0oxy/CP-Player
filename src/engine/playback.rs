@@ -243,7 +243,13 @@ pub(super) async fn prepare_head(
                     }
                     e.activate(choice, false);
                 } else {
+                    let fade = e.playback.priority_fade(
+                        e.switch_fade_ms(),
+                        start.expected - start.seek,
+                        start.live_gain.as_ref(),
+                    );
                     e.play_now(id);
+                    e.playback.resume_fade(fade);
                 }
                 e.current.as_mut().unwrap().ready = item.ready;
                 e.prepared = Some(start);
@@ -412,20 +418,24 @@ async fn attempt(
             let db = inner.lock().profiles.clone();
             db.learn(key.clone(), expected, tap);
         }
-        let mix_settings = if expected > 0. {
+        let mix_settings = {
             let mut e = inner.lock();
             if e.generation != generation {
                 return Ok(());
             }
-            e.draining = true;
-            e.changed.notify_one();
-            (crossfade::seconds(&item, &e.s) > 0.
+            if expected > 0. {
+                e.draining = true;
+                e.changed.notify_one();
+            }
+            let mix = expected > 0.
+                && crossfade::seconds(&item, &e.s) > 0.
                 && ["device_self", "device_stream", "music_proxy"]
                     .iter()
-                    .all(|k| e.s[*k] == settings[*k]))
-            .then(|| e.s.clone())
-        } else {
-            None
+                    .all(|k| e.s[*k] == settings[*k]);
+            if !mix {
+                e.soften_automatic_end();
+            }
+            mix.then(|| e.s.clone())
         };
         if let Some(mix) = mix_settings {
             if crossfade::drain(inner, generation, &mix, out, &playback, expected - seek).await? {

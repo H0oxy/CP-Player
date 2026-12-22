@@ -219,6 +219,26 @@ fn waveform(signal: &[f32], peak: f32) -> Vec<f32> {
 }
 
 impl Plan {
+    // Constant-power envelope with no trimming, waveform or beat analysis.
+    pub(super) fn plain(frames: usize) -> Option<Self> {
+        if frames < RATE / 20 {
+            return None;
+        }
+        let curve = (0..=64)
+            .map(|i| {
+                let (incoming, outgoing) = (i as f32 / 64. * std::f32::consts::FRAC_PI_2).sin_cos();
+                [outgoing, incoming, 0., 0.]
+            })
+            .collect();
+        Some(Self {
+            frames,
+            curve,
+            trailing: 0,
+            leading: 0,
+            info: json!({"simple":true,"curve":"auto","bass":false,"intro":0.,"matched":false}),
+        })
+    }
+
     pub(super) fn new(tail: &[u8], head: &[u8], max: usize, settings: &Value) -> Option<Self> {
         let old = Edge::new(tail, false)?;
         let new = Edge::new(head, true)?;

@@ -95,6 +95,7 @@ struct Buffers {
     pcm: VecDeque<u8>,
     limit: usize,
     fade: Option<crossfade::Fade>,
+    edges: crossfade::Edges,
     mirror: Option<VecDeque<[i16; 2]>>,
     bridge: Option<crate::bridge::Sender>,
     reconnect_bridge: bool,
@@ -127,6 +128,7 @@ impl Default for Buffers {
             pcm: VecDeque::with_capacity(CAPACITY),
             limit: CAPACITY,
             fade: None,
+            edges: Default::default(),
             mirror: None,
             bridge: None,
             reconnect_bridge: false,
@@ -176,7 +178,7 @@ impl Buffers {
         let mut bytes = self.pcm.drain(..n * FRAME);
         let mut duck = self.duck.block(self.broadcast_stream);
         let mut next = || i16::from_le_bytes([bytes.next().unwrap(), bytes.next().unwrap()]);
-        for pair in out[..n * 2].as_chunks_mut::<2>().0 {
+        for (i, pair) in out[..n * 2].as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let raw = [next(), next()];
             let frame = match &mut live {
                 Some(level) => level.apply(raw),
@@ -192,6 +194,7 @@ impl Buffers {
                 self.tail.pop_front();
             }
             self.tail.push_back(meter);
+            let frame = self.edges.apply(frame, self.frames + i as u64);
             let (own, frame) = duck.split(frame);
             if let Some(copy) = &mut self.mirror {
                 if copy.len() == MAX_LAG {
