@@ -218,11 +218,7 @@ fn fast_probe(url: &str) -> bool {
 }
 
 impl Source {
-    fn decoder(&self, stream: &Stream, seek: f64, fast: bool) -> Result<Child> {
-        let mut cmd = ffmpeg();
-        // Each parked decoder otherwise keeps a per-core worker pool for
-        // simple stereo conversion, volume and limiting.
-        cmd.args(["-filter_threads", "1"]);
+    fn input(&self, cmd: &mut Command, stream: &Stream, seek: f64, fast: bool) {
         if let Some(path) = &self.local {
             cmd.args(["-protocol_whitelist", "file"]);
             if seek > 0. {
@@ -238,10 +234,51 @@ impl Source {
                     cmd.args(["-seekable", "0"]);
                 }
             }
-            reconnect(&mut cmd);
-            music::direct::restrict(&mut cmd, &self.track);
-            remote(&mut cmd, stream, &self.track.proxy, seek);
+            reconnect(cmd);
+            music::direct::restrict(cmd, &self.track);
+            remote(cmd, stream, &self.track.proxy, seek);
         }
+    }
+
+    // Keep analysis off the playback decoder. This shares its file handles,
+    // proxy route, allowed protocols and direct-input restrictions.
+    pub(crate) async fn analysis_window(
+        &self,
+        cache: &Cache,
+        seek: f64,
+        seconds: u32,
+    ) -> Result<Vec<u8>> {
+        ensure!(seek.is_finite() && seek >= 0. && (1..=48).contains(&seconds));
+        let _slot = cache.analysis_slot().await;
+        let mut cmd = ffmpeg();
+        cmd.args(["-filter_threads", "1", "-threads", "1"]);
+        self.input(&mut cmd, &self.track.audio, seek, false);
+        let mut child = cmd
+            .args(["-vn", "-sn", "-dn", "-t"])
+            .arg(seconds.to_string())
+            .args(["-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let limit = seconds as usize * 8000 * 2;
+        let mut bytes = Vec::with_capacity(limit + 1);
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        ensure!(bytes.len() <= limit && child.wait().await?.success());
+        Ok(bytes)
+    }
+
+    fn decoder(&self, stream: &Stream, seek: f64, fast: bool) -> Result<Child> {
+        let mut cmd = ffmpeg();
+        // Each parked decoder otherwise keeps a per-core worker pool for
+        // simple stereo conversion, volume and limiting.
+        cmd.args(["-filter_threads", "1"]);
+        self.input(&mut cmd, stream, seek, fast);
         cmd.arg("-vn");
         if let Some(filter) = audio::filter(self.gain) {
             cmd.args(["-af", &filter]);
@@ -387,6 +424,35 @@ impl Backup<'_> {
 }
 
 impl Prepared {
+    // Keep reading the existing standby decoder. On a slow source the
+    // outgoing track wins the race and this entire preparation is dropped.
+    pub(crate) async fn head(&mut self, seconds: f64) -> Option<Vec<u8>> {
+        let target = audio::crossfade::head_bytes(seconds);
+        self.bytes
+            .reserve_exact(target.saturating_sub(self.bytes.len()));
+        while self.bytes.len() < target {
+            if self
+                .child
+                .stdout
+                .as_mut()?
+                .read_buf(&mut self.bytes)
+                .await
+                .ok()?
+                == 0
+            {
+                return None;
+            }
+        }
+        Some(std::mem::replace(
+            &mut self.bytes,
+            Vec::with_capacity(16384),
+        ))
+    }
+
+    pub(crate) fn skip_intro(&mut self, seconds: f64) {
+        self.seek += seconds;
+    }
+
     // A parked remote decoder may have lost its connection. Before
     // switching away from live audio, require another block of PCM and
     // keep the bytes for playback. Never wait for a normal network timeout.
@@ -459,13 +525,14 @@ impl Prepared {
         settings: &Value,
         notice: impl Fn(String) + Send + 'static,
         backup: &Backup<'_>,
-        draining: impl FnOnce(),
-    ) -> Result<()> {
+        continuation: Option<(Output, usize)>,
+    ) -> Result<Output> {
         let expected = self.expected;
         // A copy may have completed while a remote start was held for the
         // handoff. If the pipe is already stalled, select the file before
         // committing a single short block to the device clock.
-        if self._local.is_none()
+        if continuation.is_none()
+            && self._local.is_none()
             && let Some(file) = backup.cache.file(backup.key)
             && !self.still_readable().await
             && let Ok(Ok(start)) = timeout(
@@ -476,12 +543,18 @@ impl Prepared {
         {
             self = start;
         }
-        let mut out = Output::open(
-            playback.clone(),
-            string(settings, "device_self"),
-            string(settings, "device_stream"),
-            notice,
-        )?;
+        let (mut out, mut written) = match continuation {
+            Some(active) => active,
+            None => (
+                Output::open(
+                    playback.clone(),
+                    string(settings, "device_self"),
+                    string(settings, "device_stream"),
+                    notice,
+                )?,
+                0,
+            ),
+        };
         let origin = self.seek;
         let duration = || {
             if expected > 0. {
@@ -490,7 +563,6 @@ impl Prepared {
                 backup.duration()
             }
         };
-        let mut written = 0;
         let stream = loop {
             out.write(&self.bytes).await?;
             written += self.bytes.len();
@@ -542,12 +614,13 @@ impl Prepared {
             };
             self = copy;
         };
-        if stream.is_ok() && self.expected > 0. {
-            draining();
+        if let Err(error) = stream {
+            out.finish().await?;
+            return Err(error);
         }
-        out.finish().await?;
-        stream?;
-        check_duration(origin + playback.played(), duration())
+        // The stream and duration have passed validation, but several
+        // seconds may still be queued on the device.
+        Ok(out)
     }
 }
 
@@ -846,6 +919,12 @@ impl Cache {
     }
     pub fn gain(&self, key: &str) -> Option<f64> {
         self.data.lock().gains[key].as_f64()
+    }
+
+    // Both loudness and harmonic analysis share one background decoder.
+    // Playback and prefetch do not need this slot.
+    pub(crate) async fn analysis_slot(&self) -> SemaphorePermit<'_> {
+        self.analysis.acquire().await.unwrap()
     }
 
     fn reserve(&self, size: usize) -> Result<OwnedSemaphorePermit> {
@@ -1578,10 +1657,12 @@ mod tests {
             gain: 0.,
             probed: Default::default(),
         };
-        timeout(
-            Duration::from_secs(5),
-            pcm.play(playback.clone(), &json!({}), |_| {}, &backup, || {}),
-        )
+        timeout(Duration::from_secs(5), async {
+            let mut out = pcm
+                .play(playback.clone(), &json!({}), |_| {}, &backup, None)
+                .await?;
+            out.finish().await
+        })
         .await
         .unwrap()
         .unwrap();

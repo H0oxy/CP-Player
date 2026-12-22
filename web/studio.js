@@ -1,0 +1,523 @@
+"use strict";
+// Extra controls share Luma's dock, keyboard handling and settings writer.
+const Studio = (() => {
+  const L = (ru,en) => PanelI18n.lang==="en" ? en : ru;
+  const label = name => ({social:tr("Чат и рулетка"),viewers:tr("Блокировки зрителей"),fade:tr("Умный кроссфейд"),duck:tr("Приглушение при речи")})[name];
+  const api = (cmd,extra={}) => post("/api/cmd",{cmd,instance:S?.instance,...extra});
+  const section = (...children) => h("div",{class:"tool-group"},children);
+  const hint = message => h("p",{class:"tool-hint",text:message});
+  const heading = title => h("h3",{class:"tool-h",text:title});
+  const button = (text,onclick,cls="gbtn") => h("button",{class:cls,text,onclick,type:"button"});
+  const field = (title,el) => h("label",{class:"tool-field"},h("span",{text:title}),el);
+  const box = (value,title,changed) => {
+    const input=h("input",{type:"checkbox",onchange:()=>changed(input.checked,input)});
+    input.checked=!!value;
+    return h("label",{class:"check tool-check"},input,h("span",{text:title}));
+  };
+  function pick(opts,value,changed) {
+    const el=h("select",{class:"inp",onchange:()=>changed(el.value,el)});
+    el.append(...opts.map(([key,title])=>h("option",{value:key,text:title})));
+    el.value=String(value??"");
+    return el;
+  }
+  function input(value,limit,changed,attrs={}) {
+    const el=h("input",{class:"inp",type:"text",maxlength:limit,autocomplete:"off",...attrs,oninput:()=>changed(el.value)});
+    el.value=String(value ?? "");
+    return el;
+  }
+  let prefs={}, sheetRequest=0, mixKey="", studioLang="", air=false, airKey="", airRequest=0, choiceId=null;
+  const active = name=>sheet.open && sheet.dataset.view===name;
+  function settings(s){
+    prefs={...s};
+    badges();
+  }
+  function badges(){
+    text("fade-badge",prefs.crossfade_seconds ? prefs.crossfade_seconds+L(" с"," s"):tr("Выкл."));
+    text("duck-badge",prefs.ducking ? "−"+(prefs.ducking_reduction??12)+L(" дБ"," dB"):tr("Выкл."));
+  }
+  function change(key,value,el,delay=0){
+    el.id="s-"+key+(el.dataset.curve?"-"+el.dataset.curve:"");
+    prefs[key]=value;
+    queueEdit(el,key,value,delay);
+    badges();
+  }
+  function slider(title,key,min,max,defaultValue,suffix,redraw){
+    const value=prefs[key]??defaultValue;
+    const out=h("b",{text:value+suffix});
+    const range=h("input",{type:"range",min,max,step:1,"aria-label":title});
+    range.value=value;
+    const fill=()=>range.style.setProperty("--p",(Number(range.value)-min)/(max-min)*100+"%");
+    fill();
+    range.oninput=()=>{
+      fill();
+      out.textContent=range.value+suffix;
+      change(key,Number(range.value),range,240);
+      redraw?.();
+    };
+    return h("label",{class:"tool-range"},h("span",{text:title}),out,range);
+  }
+  function duckLabel(status){
+    const ru={off:"Микрофон выключен",connecting:"Подключаю микрофон…",listening:"Слушаю микрофон",speaking:"Музыка приглушена",unavailable:"Нет доступа к микрофону"};
+    const en={off:"Microphone off",connecting:"Connecting…",listening:"Listening",speaking:"Music ducked",unavailable:"Microphone unavailable"};
+    const el=$("mic-live");
+    if (el) {el.textContent=L(ru,en)[status]||"";el.dataset.mode=status||"";}
+  }
+  function duckTools(host){
+    const devices=[...(prefs.input_devices||[])];
+    if (prefs.ducking_device && !devices.includes(prefs.ducking_device)) devices.unshift(prefs.ducking_device);
+    const enable=box(prefs.ducking,L("Приглушать, когда я говорю","Lower music while I speak"),(v,e)=>change("ducking",v,e));
+    const select=pick([["",L("Системный микрофон","Default microphone")],...devices.map(d=>[d,d])],prefs.ducking_device,(v,e)=>change("ducking_device",v,e));
+    host.replaceChildren(section(enable,h("div",{id:"mic-live",role:"status"}),select),
+      section(slider(L("Порог речи","Speech threshold"),"ducking_threshold",-60,-10,-36,L(" дБ"," dB")),
+        slider(L("Приглушить на","Reduce by"),"ducking_reduction",3,30,12,L(" дБ"," dB")),
+        box(prefs.ducking_monitor,L("Также в наушниках","Also in headphones"),(v,e)=>change("ducking_monitor",v,e))),
+      hint(L("При одном выходе громкость меняется для всех. Luma измеряет уровень микрофона локально и не сохраняет голос.","A shared output affects everyone. Luma measures the microphone level locally without recording your voice.")));
+    duckLabel(S?.ducking_status || prefs.ducking_status);
+  }
+  function plot(canvas,report,curve,bass) {
+    const ctx=canvas.getContext?.("2d");
+    if(!ctx)return;
+    const w=canvas.width, height=canvas.height, W=w*.78, left=w*.11;
+    ctx.clearRect(0,0,w,height);
+    ctx.fillStyle="#ffffff06";ctx.fillRect(left,0,W,height);
+    for(let i=0;i<2;i++){
+      const y=height*(i?.736:.264), a=report?.[i?"incoming":"outgoing"];
+      ctx.fillStyle="#ffffff27";ctx.fillRect(0,y,w,1);
+      if (a?.length) {
+        const max=Math.max(.01,...a);
+        for(let n=0;n<a.length;n++){
+          const level=Math.min(1,a[n]/max)*height*.115;
+          ctx.fillStyle=i?"#91e5c992":"#ffb16d95";
+          ctx.fillRect(left+n*W/a.length,y-level,W/a.length-2,Math.max(1,level*2));
+        }
+      }
+      function line(color,fn) {
+        ctx.beginPath();
+        for(let j=0;j<=200;j++){
+          const t=j/200, v=fn(t);
+          ctx.lineTo(left+t*W,y+height*(.18-.36*v));
+        }
+        ctx.strokeStyle=color;ctx.lineWidth=4;ctx.stroke();
+      }
+      if(bass) line("#f6c650",t=>{
+        const x=Math.max(0,Math.min(1,(t-(report?.pivot??.5)+.2)*2.5)),s=x*x*(3-2*x);
+        return i?s:1-s;
+      });
+      line("#7bcbff",t=>{
+        if(curve==="auto")t+=(report?.bias||0)*4*t*(1-t);
+        if(curve==="linear")return i?t:1-t;
+        if(curve==="rise" && i)return 1-(1-t)**2;
+        if(curve==="fade" && !i)return 1-t;
+        return i?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);
+      });
+    }
+  }
+  function fadeTools(host,report) {
+    const canvas=h("canvas",{class:"mix-plot",width:800,height:448,"aria-label":L("Кривые громкости и баса","Volume and bass curves")});
+    const presets=h("div",{class:"preset-grid"});
+    const note=hint("");
+    const redraw=()=>{
+      const curve=prefs.crossfade_curve||"auto";
+      for(const b of presets.children)b.setAttribute("aria-pressed",String(curve===b.dataset.curve));
+      plot(canvas,report,curve,prefs.crossfade_bass!==false);
+      note.textContent=L("Голубая линия — громкость. Жёлтая — бас.","Blue shows volume. Yellow shows bass.")+" "+
+        (report ? L("Последний переход","Last transition")+" · "+Number(report.seconds).toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+L(" с"," s")+
+          (report.matched ? L(" · ритм совпал"," · beats aligned"):"")+
+          (report.intro>0 ? L(" · тишина −"," · silence −")+report.intro.toFixed(1)+L(" с"," s"):"")
+          :L("Схема перехода. После первого сведения здесь появятся реальные волны.","Preview. Actual waveforms appear after the first mix."));
+    };
+    for(const [key,name] of [["auto",tr("Авто")],["fade",L("Затухание","Fade")],["rise",L("Нарастание","Rise")],["linear",L("Линейно","Linear")]]){
+      const b=button(name,()=>{change("crossfade_curve",key,b);redraw();},"preset");
+      b.dataset.curve=key;presets.append(b);
+    }
+    const song=(name,bpm)=>h("div",{class:"mix-caption"},h("span",{class:"cut",text:name}),bpm?h("b",{text:bpm+" BPM"}):null);
+    const toggle=box(!!prefs.crossfade_seconds,L("Плавные переходы","Smooth transitions"),(v,el)=>{
+      change("crossfade_seconds",v?6:0,el);fadeTools(host,report);
+    });
+    host.replaceChildren(section(toggle,prefs.crossfade_seconds?slider(L("Максимум","Maximum"),"crossfade_seconds",1,10,6,L(" с"," s")):null),
+      song(report?.title_out || L("Конец трека","Outgoing"),report?.bpm_out),canvas,
+      song(report?.title_in || L("Следующий трек","Incoming"),report?.bpm_in),note,presets,
+      section(box(prefs.crossfade_bass!==false,L("Плавная смена баса","Bass swap"),(v,e)=>{change("crossfade_bass",v,e);redraw();}),
+        box(prefs.crossfade_beat!==false,L("Совмещать удары","Align beats"),(v,e)=>change("crossfade_beat",v,e))),
+      hint(L("Только для своей музыки. Заказы зрителей звучат целиком. Если второй трек не готов, Luma дождётся его без затухания первого.","For personal music only. Requests play in full. If the next song isn't ready, the first song continues without fading.")));
+    redraw();
+  }
+
+  function defaults(){
+    return {enabled:false,roulette:{playlist:"",avoid:5,reward:"",trigger:L("!рулетка","!spin"),points:false,donations:false},
+      commands:[["track","!трек","!song"],["queue","!очередь","!queue"],["when","!когда","!when"],["link","!ссылка","!link"],["skip","!скип","!skip"]]
+      .map(([action,ru,en])=>({name:L(ru,en),action,on:true,cooldown:10,access:action==="skip"?"mods":"all",reply:""}))};
+  }
+  function social(host,data,tw){
+    const c=data.config?.commands ? data.config:defaults(),r=c.roulette;
+    const note=hint(""),list=h("div"),status=h("div",{class:"status",role:"status"});
+    const save=button(L("Сохранить","Save"),async()=>{
+      save.disabled=true;
+      const response=await api("interaction_save",{config:c,instance:data.instance});
+      save.disabled=false;
+      status.textContent=response.ok?L("Сохранено","Saved"):response.error;
+      status.classList.toggle("err",!response.ok);
+      if(response.ok)describe();
+    },"pbtn");
+    function describe(){
+      note.textContent=!c.enabled?L("Команды выключены. Рулетка работает независимо от чата.","Chat is off. Roulette works independently.")
+        : !tw?.login?L("Сохраните настройки и войдите в Twitch для чтения и отправки сообщений.","Save and sign in to Twitch to read and send chat messages.")
+        : !tw.chat_access?L("Сохраните настройки и заново войдите в Twitch, чтобы разрешить чтение и отправку сообщений. Сначала завершите заказы за баллы.","Save, finish pending point requests and sign in to Twitch again for chat access.")
+        : tw.chat_online?L("Чат подключён","Chat connected"):L("Подключаю чат Twitch…","Connecting to Twitch chat…");
+    }
+    const rewards=[["",L("Команда в тексте заказа","Trigger in the request")],...(tw?.rewards||[]).map(t=>[t.id,t.title])];
+    if(r.reward&&!rewards.some(([key])=>key===r.reward))rewards.push([r.reward,L("Награда недоступна","Reward unavailable")]);
+    const playlists=[["",L("Выберите плейлист","Choose a playlist")],...data.lists.map(p=>[p.id,p.name+" · "+p.length])];
+    const slots=[["track",L("Сейчас играет","Now playing")],["queue",L("Очередь","Queue")],["when",L("Ожидание заказа","My wait time")],
+      ["link",L("Ссылка","Track link")],["skip",L("Пропустить","Skip")],["reply",L("Свой текст","Custom reply")]];
+    const access=[["all",L("Все","Everyone")],["subs",L("Сабы и модераторы","Subs & mods")],["mods",L("Модераторы","Moderators")],["owner",L("Только стример","Broadcaster only")]];
+    function render(){
+      list.replaceChildren(...c.commands.map((row,i)=>{
+        const title=h("b",{class:"cut",text:row.name}),desc=h("small",{text:slots.find(([v])=>v===row.action)?.[1]});
+        const warn=hint("");
+        const role=pick(access,row.access,v=>{row.access=v;safety();});
+        function safety(){
+          warn.textContent=row.action==="skip"&&!["mods","owner"].includes(row.access)?
+            L("Эта группа сможет пропускать и оплаченные заказы.","This group will be able to skip paid songs too."):"";
+          warn.classList.toggle("hidden",!warn.textContent);
+        }
+        safety();
+        const actions=pick(slots,row.action,v=>{
+          row.action=v;desc.textContent=slots.find(([k])=>k===v)[1];
+          if(v==="skip"){row.access="mods";role.value="mods";}safety();
+        });
+        return h("details",{class:"chat-rule"},
+          h("summary",{},title,desc),
+          box(row.on,L("Включена","Enabled"),v=>row.on=v),
+          field(L("Команда","Command"),input(row.name,32,v=>{row.name=v.trim();title.textContent=row.name;})),
+          field(L("Действие","Action"),actions),field(L("Доступ","Access"),role),warn,
+          field(L("Пауза, сек","Cooldown, sec"),input(row.cooldown,4,v=>row.cooldown=Number(v),{type:"number",min:0,max:3600})),
+          input(row.reply,350,v=>row.reply=v,{placeholder:L("Свой ответ или оставить стандартный","Custom reply or use default")}),
+          button(L("Удалить команду","Remove command"),()=>{c.commands.splice(i,1);render();},"remove-command"));
+      }));
+    }
+    render();describe();
+    const add=button(L("+ Добавить команду","+ Add command"),()=>{
+      if(c.commands.length>=24)return;
+      c.commands.push({name:"!",on:true,action:"reply",access:"all",cooldown:10,reply:""});
+      render();list.lastChild.open=true;
+    });
+    const signIn=button(L("Настроить Twitch","Twitch settings"),async()=>{
+      if(c.enabled){
+        const r=await api("interaction_save",{config:c,instance:data.instance});
+        if(!r.ok)return toast(r.error);
+      }
+      openSheet("tw");
+    },"tint");
+    host.replaceChildren(heading(L("Музыкальная рулетка","Music roulette")),
+      hint(L("Случайная песня из вашего плейлиста. Действуют фильтры заказов и суммы из правил донатов.","Pick a random song from a playlist. Request filters and donation amounts apply.")),
+      section(pick(playlists,r.playlist,v=>r.playlist=v),
+        box(r.points,L("За баллы Twitch","Channel Points"),v=>r.points=v),
+        field(L("Награда","Reward"),pick(rewards,r.reward,v=>r.reward=v)),
+        box(r.donations,L("За донат","Donations"),v=>r.donations=v),
+        field(L("Команда рулетки","Spin command"),input(r.trigger,32,v=>r.trigger=v.trim())),
+        field(L("Избегать последних треков","Avoid last tracks"),input(r.avoid,3,v=>r.avoid=Number(v),{type:"number",min:0,max:100}))),
+      hint(L("Для рулетки в один клик создайте награду без ввода текста. Для доната отправьте команду без названия песни.","Create a reward without text input for one-click spins. For a donation, use just the spin command.")),
+      heading(L("Команды чата Twitch","Twitch chat commands")),
+      section(box(c.enabled,L("Отвечать в чате от моего имени","Reply in chat as me"),v=>{c.enabled=v;describe();}),note,signIn),
+      list,add,hint(L("Подстановки в ответах","Reply placeholders")+" · {user}, {title}, {artist}, {link}, {count}, {queue}, {position}, {eta}"),
+      h("div",{class:"tool-save"},status,save));
+  }
+  function viewers(host,data){
+    const title=L("Разрешить заказы","Allow requests");
+    const name=input("",100,()=>{},{placeholder:L("Ник на всех площадках","Name on all platforms")});
+    const rows=data.bans.map(b=>{
+      const until=b.until?L("До ","Until ")+new Date(b.until*1000).toLocaleString(PanelI18n.lang):L("Бессрочно","Permanent");
+      return h("li",{class:"item"},h("div",{class:"it"},h("b",{text:b.name}),h("div",{class:"s",text:(b.source==="*"?L("Все площадки","All services"):b.source)+" · "+until})),
+        button(L("Снять","Unblock"),async()=>{
+          const r=await api("user_unban",{instance:data.instance,key:b.key});
+          if(!r.ok)return toast(r.error);
+          if(active("viewers"))viewers(host,r);
+        },"tint"));
+    });
+    host.replaceChildren(h("div",{class:"field"},name,button(L("Ограничить","Restrict"),()=>{
+      if(name.value.trim())restrict(name.value.trim(),{instance:data.instance,name:name.value.trim()});
+    },"pbtn")),hint(L("Блокируются новые заказы. Для Twitch из истории учитывается ID, для донатов — имя на площадке. Донат не возвращается автоматически.","Blocks new requests. History uses a Twitch ID when available, or a donor name on the service. Donations aren't automatically refunded.")),
+      heading(title+" · "+rows.length),h("ul",{class:"list"},rows.length?rows:hint(L("Блокировок нет","No restrictions"))));
+  }
+  function restrict(user,ref){
+    const save=async minutes=>{
+      const r=await cmd("user_ban",{...ref,minutes});
+      if(!r.ok)return;
+      if(active("viewers"))viewers($("extra-tools"),r);
+      toast(L("Заказы ограничены · ","Requests restricted · ")+user);
+    };
+    const custom=input(30,6,()=>{},{type:"number",min:1,max:525600,"aria-label":L("Минуты","Minutes")});
+    openMenu(user,[
+      ...[[10,L("Мут на 10 минут","Mute for 10 minutes")],[60,L("Мут на час","Mute for an hour")],[1440,L("Мут на сутки","Mute for a day")]]
+        .map(([n,title])=>choice("user",title,()=>save(n))),
+      h("div",{class:"field"},custom,button(L("Минут","Minutes"),()=>{
+        const n=Number(custom.value);
+        if(Number.isInteger(n)&&n>=1&&n<=525600){menu.close();save(n);}
+      })),
+      choice("ban",L("Запретить заказы навсегда","Block requests permanently"),()=>save(0),true),
+      choice("user",tr("Блокировки зрителей"),()=>openSheet("viewers"))]);
+  }
+  function viewer(row,instance){
+    return h("button",{class:"viewer-link",title:tr("Ограничить заказы зрителя"),onclick:()=>restrict(row.user,{hid:row.id,instance})},icon("user"),row.user);
+  }
+  function block(row,instance){
+    const title=row.blocked?L("Убрать из стоп-листа","Unblock song"):L("В стоп-лист","Block song");
+    return h("button",{class:"heart stop"+(row.blocked?" on":""),title,"aria-label":title,onclick:async()=>{
+      const result=await cmd(row.blocked?"bl_remove":"bl_add",{instance,hid:row.id});
+      if(result.ok)loadHistory();
+    }},icon("ban"));
+  }
+  async function open(name){
+    const host=$("extra-tools"),seq=++sheetRequest;
+    host.replaceChildren(hint(tr("Загрузка…")));
+    if(name==="duck")return duckTools(host);
+    const [data,tw]=await Promise.all([api(name==="fade"?"transition_preview":"interaction"),name==="social"?read("/api/twitch").catch(()=>null):null]);
+    if(seq!==sheetRequest||!active(name))return;
+    if(!data.ok)return host.replaceChildren(hint(data.error));
+    if(name==="fade")fadeTools(host,data.preview);
+    if(name==="social")social(host,data,tw);
+    if(name==="viewers")viewers(host,data);
+  }
+  function waits(items,shift=0){
+    const rows=$("queue").children;
+    items.forEach((item,i)=>{
+      const row=rows[i];
+      if(!row || item.kind==="test" || !Object.hasOwn(item,"eta"))return;
+      if(!row.etaLabel){
+        row.etaLabel=h("span",{class:"waiting"});
+        row.children[1]?.append(row.etaLabel);
+      }
+      const n=item.eta==null?null:Math.max(0,item.eta-shift);
+      const title=n==null?L("Ожидание —","ETA —"):n<=1?L("Следующий","Up next"):L("Через ≈ ","In ≈ ")+fmt(Math.ceil(n));
+      if(row.etaLabel.textContent!==title)row.etaLabel.textContent=title;
+    });
+  }
+  function jam(result,instance){
+    const start=$("jam-loop");
+    start.classList.remove("hidden");
+    start.disabled=false;
+    start.onclick=async()=>{
+      start.disabled=true;
+      const r=await cmd("mix_start",{instance,search_id:result.search_id});
+      if(r.ok && S?.instance===instance) {
+        menu.close();
+        toast(L("Бесконечный джем включён","Endless Jam started"));
+      }
+      start.disabled=false;
+    };
+  }
+  function showJam(s){
+    const k=JSON.stringify([s.instance,s.mix,PanelI18n.lang]);
+    if(k===mixKey)return;
+    mixKey=k;
+    const slot=$("mix-running");
+    slot.classList.toggle("hidden",!s.mix);
+    if(!s.mix)return;
+    const msg=s.mix.retry ? L("Попробую найти ещё треки","Retrying recommendations") : tr("Бесконечный джем");
+    slot.replaceChildren(icon("jam"),h("div",{class:"it"},h("b",{text:msg}),h("small",{class:"cut",text:s.mix.title})),
+      button(L("Стоп","Stop"),()=>cmd("mix_stop",{epoch:s.mix.epoch,instance:s.instance}),"tint"));
+  }
+  let jobSeq=0,jobTimer,jobPid="";
+  function playlist(p){
+    const root=$("mix-order");
+    root.classList.toggle("hidden",p.tracks.length<2);
+    if(p.tracks.length<2){jobPid="";return;}
+    const pid=p.id,instance=S?.instance;
+    const stamp=JSON.stringify([instance,pid,PanelI18n.lang,p.tracks.length]);
+    if(stamp===jobPid)return;
+    jobPid=stamp;
+    const seq=++jobSeq;
+    clearTimeout(jobTimer);
+    const opts=[["smart",L("Умный микс","Smart mix")],["bpm",L("По BPM","By BPM")],["key",L("По тональности","By key")],["intro",L("По вступлению","By intro")],["outro",L("По концовке","By outro")]];
+    const mode=pick(opts,"smart",()=>{});
+    mode.setAttribute("aria-label",L("Порядок треков","Track order"));
+    const status=hint(""),controls=h("div",{class:"field"});
+    root.replaceChildren(controls,status);
+    const ready=()=>seq===jobSeq&&S?.instance===instance&&viewPl===pid;
+    let lastJob=null;
+    async function run(action,job){
+      const res=action==="harmonic_status"?await read("/api/harmonic").catch(()=>({})):await api(action,{instance,pid,mode:mode.value,job});
+      if(!ready())return;
+      clearTimeout(jobTimer);
+      if(res.state==="running") {
+        lastJob=res.job;
+        const percent=Math.round(100*res.processed/Math.max(1,res.total));
+        controls.replaceChildren(h("progress",{max:100,value:percent,"aria-label":L("Анализ","Analysis")}),
+          button(tr("Отмена"),()=>run("harmonic_cancel",res.job)));
+        status.textContent=L("Анализ","Analyzing")+" · "+res.processed+" / "+res.total+" · "+percent+"%";
+        jobTimer=setTimeout(()=>{if(ready()&&tab==="lists"&&detail)run("harmonic_status");else jobPid="";},1000);
+        return;
+      }
+      const make=button(L("Создать","Create"),()=>{
+        make.disabled=true;return run("harmonic_start");
+      },"pbtn");
+      controls.replaceChildren(mode,make);
+      status.textContent=L("Отдельная копия с подбором по темпу, тональности и стыкам. Анализ может занять несколько минут.","A separate copy matched by tempo, key and transitions. Analysis can take several minutes.");
+      if(res.state==="done"&&res.pid===pid&&res.result_pid){
+        const id=res.result_pid;
+        status.replaceChildren(L("Распознано ","Analyzed ")+res.analyzed+" / "+res.total+" · ",
+          button(L("Открыть микс","Open mix"),()=>openPlaylist(id),"tint"));
+        if(!S.crossfade_seconds&&!edits.has("crossfade_seconds")){
+          const enable=button(L("Включить кроссфейд · 6 с","Enable crossfade · 6 s"),async()=>{
+            if(!ready()||enable.disabled)return;
+            enable.disabled=true;
+            const result=await post("/api/settings",{instance,crossfade_seconds:6});
+            if(!result.ok){enable.disabled=false;toast(result.error);return;}
+            enable.remove();
+            toast(L("Кроссфейд включён","Crossfade enabled"));
+            tick();
+          },"tint");
+          status.append(" · ",enable);
+        }
+        if(lastJob===res.job)toast(L("Микс готов","Mix ready"));
+      } else if(res.error)status.textContent=res.error;
+      else if(res.state==="cancelled"&&res.pid===pid)status.textContent=L("Анализ отменён","Analysis canceled");
+    }
+    run("harmonic_status");
+  }
+  const stamp=t=>new Date(t*1000).toLocaleString(PanelI18n.lang,{year:"numeric",month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
+  function duration(n){
+    n=Math.floor(n||0);
+    return n>=3600?Math.floor(n/3600)+L(" ч ","h ")+Math.floor(n%3600/60)+L(" мин","m"):fmt(n);
+  }
+  function wrapped(s){
+    const canvas=h("canvas",{class:"wrapped",width:1080,height:1350,role:"img","aria-label":"Luma Wrapped · "+stamp(s.started)});
+    const g=canvas.getContext?.("2d");
+    if(!g)return canvas;
+    const gradient=g.createLinearGradient(0,0,1080,1350);
+    gradient.addColorStop(0,"#331859");gradient.addColorStop(.52,"#180e31");gradient.addColorStop(1,"#0e122a");
+    g.fillStyle=gradient;g.fillRect(0,0,1080,1350);
+    // A fan of grooves, with spacing driven by the track count.
+    g.save();g.translate(951,117);g.rotate(-.56);
+    for(let i=0;i<36;i++){
+      g.beginPath();g.ellipse(0,0,95+i*9,54+i*4+Math.sin(i*.18+s.count)*13,0,0,Math.PI*2);
+      g.strokeStyle=i%6===0?"#faaa85":"#b691ff88";g.lineWidth=i%6===0?4:2;g.stroke();
+    }
+    g.restore();
+    const write=(t,x,y,size,color="#fff",weight=650,max=936)=>{
+      g.fillStyle=color;g.font=weight+" "+size+"px Segoe UI, sans-serif";
+      let txt=String(t??""),chars=Array.from(txt);
+      if(g.measureText(txt).width>max){
+        while(chars.length>1&&g.measureText(chars.join("")+"…").width>max)chars.pop();
+        txt=chars.join("")+"…";
+      }
+      g.fillText(txt,x,y);
+    };
+    write("Luma",69,105,63,"#e4d7ff",700);
+    write("Wrapped",65,229,112,"#ffffff",800);
+    write(stamp(s.started),74,306,36,"#d1bee9",450);
+    [[s.count,L("треков","tracks")],[duration(s.seconds),L("музыки","music")],[s.requests,L("заказов","requests")]].forEach(([value,title],i)=>{
+      const x=[72,358,812][i];
+      write(value,x,470,i===1?61:84,i===1?"#ffbb96":"#c3a2ff",750,i===1?442:228);
+      write(title,x,522,35,"#ebdcff",450);
+    });
+    write(L("Треки эфира","Top tracks"),72,636,47);
+    (s.top_tracks||[]).slice(0,5).forEach((t,i)=>{
+      write("0"+(i+1),74,717+i*67,32,"#b494ed");
+      write(t.title,155,717+i*67,36,"#ffffff",610,727);
+      write("×"+t.count,931,717+i*67,35,"#ffbe99");
+    });
+    g.fillStyle="#ffffff30";g.fillRect(72,1046,936,2);
+    write(L("Артист эфира","Top artist"),72,1123,32,"#ccafea",480);
+    write(s.artist||"—",72,1190,45,"#fff",700,450);
+    write(L("Больше всего заказов","Top requester"),568,1123,32,"#ccafea",480);
+    write(s.top_user||"—",568,1190,45,"#fff",700,434);
+    write("LUMA   /   "+L("МУЗЫКА ЭФИРА","STREAM SOUNDTRACK"),72,1300,24,"#b094dc",620);
+    return canvas;
+  }
+  let showSongs=false,chosenStream=null;
+  function showStream(data){
+    const host=$("airtime"), sessions=data.sessions||[];
+    host.replaceChildren();
+    if(data.error)host.append(hint(data.error));
+    if(data.streaming==null){
+      host.append(section(heading("Luma Bridge"),hint(S?.bridge?.online?
+        L("Обновите Bridge при закрытом OBS, чтобы Luma видела начало эфира.","Update Bridge with OBS closed to detect the stream."):
+        L("Bridge сам определяет начало и конец эфира. Если он установлен, запустите OBS.","Bridge detects stream start and end. If installed, open OBS.")),
+        S?.bridge?.online ? hint(L("Оставьте Luma открытой и перезапустите OBS после эфира.","Leave Luma open and restart OBS after your stream.")) :
+          button(S?.bridge?.installed?L("Проверить Bridge","Check Bridge"):L("Установить Bridge","Install Bridge"),()=>bridgePrompt("history"))));
+    }else if(!sessions.length){
+      host.append(hint(data.streaming?L("Эфир идёт. Включите музыку.","Live. Start playing music."):L("После начала трансляции в OBS музыка появится здесь автоматически.","Music appears here automatically when you go live in OBS.")));
+    }
+    const s=sessions.find(x=>x.id===choiceId)||sessions[0];
+    if(!s)return;
+    chosenStream=s;
+    const nav=pick(sessions.map(x=>[x.id,(x.ended==null?"● ":"")+stamp(x.started)]),s.id,id=>{choiceId=id;showStream(data);});
+    nav.setAttribute("aria-label",L("Выбрать эфир","Select stream"));
+    const instance=data.instance;
+    const save=button(s.playlist_id ? L("Обновить плейлист","Update playlist"):L("Сохранить в плейлист","Save as playlist"),async()=>{
+      save.disabled=true;
+      const r=await cmd("airtime_save",{instance,session:s.id,name:L("Эфир · ","Stream · ")+stamp(s.started)});
+      save.disabled=false;
+      if(r.ok){
+        toast(L("Треков добавлено · ","Tracks added · ")+r.added);
+        s.playlist_id=r.id;showStream(data);
+      }
+    },"pbtn");
+    save.disabled=!s.count;
+    host.append(nav,hint([trackCount(s.count),duration(s.seconds),L("Заказов ","Requests ")+s.requests,L("За донаты ","Donations ")+s.donations].join(" · ")),
+      h("div",{class:"stream-actions"},save,s.playlist_id?button(L("Открыть","Open"),()=>openPlaylist(s.playlist_id)):null,
+        button(showSongs?"Luma Wrapped":L("Все треки","All tracks"),()=>{showSongs=!showSongs;showStream(data);})));
+    if(!s.count)return;
+    if(!showSongs){
+      const cover=wrapped(s);
+      const download=button(L("Сохранить PNG","Save PNG"),async()=>{
+        download.disabled=true;
+        try{
+          const blob=await new Promise(resolve=>cover.toBlob(resolve,"image/png"));
+          if(!blob)throw Error(L("Не удалось создать PNG","Could not render PNG"));
+          const res=await fetch("/api/wrapped?instance="+instance+"&session="+encodeURIComponent(s.id),
+            {method:"POST",headers:{"X-Luma":"1"},body:blob});
+          if(!res.ok)throw Error(tr("Ошибка запроса ({0})",res.status));
+          const r=await res.json();
+          if(!r.ok)throw Error(r.error);
+          result.textContent=r.path;
+        }catch(e){toast(e.message);}finally{download.disabled=false;}
+      },"pbtn");
+      const result=hint("");
+      host.append(h("div",{class:"wrapped-box"},cover,download,result));
+    }else{
+      const list=h("ul",{class:"list"});
+      host.append(list);
+      api("airtime_tracks",{instance,session:s.id}).then(r=>{
+        if(!r.ok)return list.append(hint(r.error));
+        if(s!==chosenStream)return;
+        list.replaceChildren(...r.tracks.map(t=>h("li",{class:"item"},thumb(t.thumbnail),
+          h("div",{class:"it"},h("div",{class:"t",text:t.title}),h("div",{class:"s",text:[t.artist,t.user,when(t.time)].filter(Boolean).join(" · ")})),h("small",{text:duration(t.seconds)}))));
+      });
+    }
+  }
+  async function history(force=false){
+    $("hist-list").classList.toggle("hidden",air);
+    $("airtime").classList.toggle("hidden",!air);
+    $("air-tab").setAttribute("aria-pressed",String(air));
+    $("orders-tab").setAttribute("aria-pressed",String(!air));
+    if(!air||tab!=="hist"||S?.instance==null)return;
+    const key=JSON.stringify([S.instance,S.airtime_rev,S.rev,S.bridge?.streaming,PanelI18n.lang]);
+    if(key===airKey&&!force)return;
+    airKey=key;
+    const seq=++airRequest;
+    const data=await api("airtime");
+    if(seq!==airRequest||!air||data.instance!==S?.instance&&data.ok)return;
+    if(!data.sessions)return $("airtime").replaceChildren(hint(data.error));
+    showStream(data);
+  }
+  function state(s){
+    if(air&&tab==="hist")history();
+    if(active("duck"))duckLabel(s.ducking_status);
+    showJam(s);
+    if(studioLang!==PanelI18n.lang){
+      studioLang=PanelI18n.lang;
+      badges();
+      if(sheet.open&&label(sheet.dataset.view)&&sheet.dataset.view!=="social")open(sheet.dataset.view);
+    }
+  }
+  function init(){
+    $("air-tab").onclick=()=>{air=true;return history(true);};
+    $("orders-tab").onclick=()=>{air=false;history();};
+    $("users-tab").onclick=$("ban-viewers").onclick=()=>openSheet("viewers");
+    for(const name of ["social","fade","duck"])$("open-"+name).onclick=()=>openSheet(name);
+  }
+  return {init,settings,state,history,label,open,playlist,jam,waits,restrict,viewer,block};
+})();

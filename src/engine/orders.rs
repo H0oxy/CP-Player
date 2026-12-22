@@ -106,7 +106,8 @@ impl Engine {
         }
         self.traces.push_back((item.id, start));
         timing(item.trace(), "received");
-        self.event(&item, "received");
+        // A redemption is still an unverified query. Keep the playing song
+        // on screen until we can show the final track or a decline.
         self.checking.insert(oid.into(), item);
     }
 
@@ -179,6 +180,7 @@ impl Engine {
             return;
         }
         let checked = result.and_then(|(meta, track)| {
+            self.check_viewer(&self.checking[&oid])?;
             music::recheck(&text, &meta, &self.s)?;
             Ok((meta, track))
         });
@@ -487,7 +489,7 @@ async fn local_request(inner: Shared, text: String, user: String, origin: Origin
         }
         let item = e.entry(origin, json!({"title":text}), user);
         if let Origin::Donation(donation) = &item.origin
-            && let Err(error) = check_donation(&e.s, donation)
+            && let Err(error) = check_donation(&e.s, donation).and_then(|_| e.check_viewer(&item))
         {
             // The payment was already accepted before the settings changed.
             e.record("refused", &item, &error.to_string());
@@ -497,7 +499,23 @@ async fn local_request(inner: Shared, text: String, user: String, origin: Origin
         e.event(&item, "received");
         item
     };
-    let result = check_request(inner.clone(), None, &text).await;
+    let chosen = {
+        let e = inner.lock();
+        if matches!(item.origin, Origin::Donation(_) | Origin::Test)
+            && roulette_trigger(&e.s, &text, "donations")
+        {
+            e.spin()
+        } else {
+            Ok(text)
+        }
+    };
+    let (text, result) = match chosen {
+        Ok(text) => {
+            let result = check_request(inner.clone(), None, &text).await;
+            (text, result)
+        }
+        Err(e) => (String::new(), Err(e)),
+    };
     let mut e = inner.lock();
     let result = result.and_then(|(meta, track)| {
         if matches!(item.origin, Origin::Test) {
@@ -507,6 +525,7 @@ async fn local_request(inner: Shared, text: String, user: String, origin: Origin
             );
         } else if let Origin::Donation(donation) = &item.origin {
             check_donation(&e.s, donation)?;
+            e.check_viewer(&item)?;
         }
         music::recheck(&text, &meta, &e.s)?;
         Ok((meta, track))

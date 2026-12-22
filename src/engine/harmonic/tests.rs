@@ -1,0 +1,316 @@
+use super::*;
+use std::f64::consts::TAU;
+
+fn synthetic(hz: [f64; 3], bpm: usize, lead: usize, tail: usize) -> Vec<u8> {
+    let mut pcm = vec![0; lead * 16000];
+    for i in 0..8000 * 12 {
+        let t = i as f64 / 8000.;
+        let beat = (t * bpm as f64 / 60.).fract();
+        let envelope = if beat < 0.08 { 1. } else { 0.15 };
+        let tone = hz.iter().map(|pitch| (t * TAU * pitch).sin()).sum::<f64>();
+        pcm.extend(((tone * 8000. * envelope) as i16).to_le_bytes());
+    }
+    pcm.resize(pcm.len() + tail * 16000, 0);
+    pcm
+}
+
+#[test]
+fn recognizes_synthetic_tempo_relative_keys_and_soft_sections() {
+    for (hz, bpm, key) in [
+        ([261.63, 329.63, 392.00], 120, (8, 'B')),
+        ([220., 261.63, 329.63], 100, (8, 'A')),
+        ([196., 246.94, 293.66], 150, (9, 'B')),
+    ] {
+        let pcm = synthetic(hz, bpm, 2, 3);
+        let profile = measure(&pcm, None, true);
+        assert_eq!(profile.bpm, Some(bpm as u32), "{profile:?}");
+        assert_eq!(profile.key, Some(key), "{profile:?}");
+        assert_eq!(profile.intro, Some(20));
+        // The soft sustain after the final beat counts toward the outro.
+        assert_eq!(profile.outro, Some((30 + 600 / bpm - 1) as u16));
+    }
+    assert!(!measure(&[0; 32000], None, true).valid());
+}
+
+#[test]
+fn smart_order_uses_tempo_camelot_and_energy_and_keeps_unknown_songs() {
+    let tracks: Vec<_> = (0..6).map(|id| json!({"title":id})).collect();
+    let first = Profile {
+        bpm: Some(120),
+        key: Some((12, 'A')),
+        intro: Some(0),
+        outro: Some(40),
+    };
+    let profiles = [
+        first,
+        Profile::default(),
+        Profile {
+            key: Some((6, 'A')),
+            intro: Some(40),
+            ..first
+        },
+        Profile {
+            key: Some((1, 'A')),
+            intro: Some(40),
+            ..first
+        },
+        Profile {
+            key: Some((12, 'B')),
+            intro: Some(100),
+            bpm: Some(122),
+            ..first
+        },
+        Profile::default(),
+    ];
+    let ids = |mode| {
+        arrange(&tracks, &profiles, mode)
+            .unwrap()
+            .iter()
+            .map(|t| t["title"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(Mode::Smart), [0, 3, 4, 2, 1, 5]);
+    assert_eq!(ids(Mode::Bpm), [0, 2, 3, 4, 1, 5]);
+    assert_eq!(ids(Mode::Key), [3, 2, 0, 4, 1, 5]);
+    assert_eq!(ids(Mode::Intro), [0, 2, 3, 4, 1, 5]);
+    assert_eq!(ids(Mode::Outro), [0, 2, 3, 4, 1, 5]);
+    assert!(arrange(&tracks[..2], &profiles[..2], Mode::Smart).is_none());
+    assert!(tracks[0].get("mix_bpm").is_none());
+}
+
+async fn finished(inner: &Shared) -> Value {
+    timeout(Duration::from_secs(12), async {
+        loop {
+            let status = inner.lock().harmonic_status();
+            if status["state"] != "running" {
+                return status;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn cancelled_stale_and_unrecognized_jobs_never_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let inner = &app.inner;
+    let pid = inner.lock().lib.active.clone();
+    {
+        let mut e = inner.lock();
+        assert_eq!(e.harmonic_status()["state"], "idle");
+        e.lib.add(
+            &pid,
+            vec![
+                json!({"url":"https://unknown.invalid/1"}),
+                json!({"url":"https://unknown.invalid/2"}),
+            ],
+        );
+        assert!(e.harmonic_start(inner.clone(), &pid, "bad")["error"].is_string());
+        let start = e.harmonic_start(inner.clone(), &pid, "smart");
+        let job = start["job"].as_u64().unwrap();
+        assert_eq!(start["total"], 2);
+        assert!(e.harmonic_start(inner.clone(), &pid, "bpm")["error"].is_string());
+        assert_eq!(e.harmonic_cancel(job + 1)["state"], "running");
+        assert_eq!(e.harmonic_cancel(job)["state"], "cancelled");
+        e.harmonic_start(inner.clone(), &pid, "key");
+        e.lib
+            .add(&pid, vec![json!({"url":"https://unknown.invalid/3"})]);
+    }
+    assert_eq!(finished(inner).await["state"], "error");
+    inner.lock().harmonic_start(inner.clone(), &pid, "intro");
+    let status = finished(inner).await;
+    assert_eq!(status["state"], "error");
+    assert_eq!(status["processed"], 3);
+    assert_eq!(status["analyzed"], 0);
+    assert_eq!(inner.lock().lib.lists.len(), 1);
+}
+
+#[tokio::test]
+async fn blocked_library_keeps_the_result_and_reports_failure_until_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let inner = &app.inner;
+    let path = dir.path().join("playlists.json");
+    let pid = inner.lock().lib.active.clone();
+    {
+        let mut e = inner.lock();
+        e.lib.add(
+            &pid,
+            vec![
+                json!({"url":"https://unknown.invalid/1"}),
+                json!({"url":"https://unknown.invalid/2"}),
+            ],
+        );
+        e.harmonic.source = Arc::downgrade(&e.lib.get(&pid).unwrap().tracks);
+        let known = Profile {
+            bpm: Some(120),
+            intro: Some(4),
+            ..Default::default()
+        };
+        e.harmonic.measurements = Arc::new(vec![known, known]);
+        std::fs::rename(&path, dir.path().join("previous.json")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        e.harmonic_start(inner.clone(), &pid, "bpm");
+    }
+    let status = finished(inner).await;
+    assert_eq!(status["state"], "error");
+    assert!(status["error"].is_string());
+    let output = status["result_pid"].as_str().unwrap();
+    let mut e = inner.lock();
+    assert_eq!(e.lib.get(output).unwrap().tracks.len(), 2);
+    assert!(e.lib.can_retry());
+    assert!(e.harmonic_start(inner.clone(), &pid, "bpm")["error"].is_string());
+    std::fs::remove_dir(&path).unwrap();
+    e.lib.retry_save();
+    assert_eq!(e.harmonic_status()["state"], "done");
+    assert_eq!(
+        Library::load(dir.path()).get(output).unwrap().tracks.len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn shutdown_cancels_analysis_waiting_for_the_shared_ffmpeg_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let inner = &app.inner;
+    let cache = inner.lock().cache.clone();
+    let slot = cache.analysis_slot().await;
+    {
+        let mut e = inner.lock();
+        let pid = e.lib.active.clone();
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        e.lib.add(
+            &pid,
+            vec![
+                json!({"url":"http://127.0.0.1:0/a.wav"}),
+                json!({"url":"http://127.0.0.1:0/b.wav"}),
+            ],
+        );
+        e.harmonic_start(inner.clone(), &pid, "smart");
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(inner.lock().harmonic_status()["processed"], 0);
+    inner.lock().stop_harmonic();
+    drop(slot);
+    tokio::task::yield_now().await;
+    assert_eq!(inner.lock().harmonic_status()["state"], "cancelled");
+    assert_eq!(inner.lock().lib.lists.len(), 1);
+}
+
+fn wav(pcm: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::from(b"RIFF".as_slice());
+    bytes.extend((36 + pcm.len() as u32).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes()); // signed PCM
+    bytes.extend(1u16.to_le_bytes()); // mono
+    bytes.extend(8000u32.to_le_bytes());
+    bytes.extend(16000u32.to_le_bytes());
+    bytes.extend(2u16.to_le_bytes());
+    bytes.extend(16u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend((pcm.len() as u32).to_le_bytes());
+    bytes.extend(pcm);
+    bytes
+}
+
+#[tokio::test]
+#[ignore = "Uses bundled FFmpeg on two synthetic loopback WAV files."]
+async fn ffmpeg_analyzes_synthetic_files_and_creates_a_separate_playlist() {
+    use axum::{Router, routing::get};
+    let c = wav(&synthetic([261.63, 329.63, 392.00], 120, 2, 3));
+    let a = wav(&synthetic([220., 261.63, 329.63], 100, 1, 0));
+    let server = Router::new()
+        .route("/a.wav", get(move || async move { a }))
+        .route("/c.wav", get(move || async move { c }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let inner = &app.inner;
+    let pid = inner.lock().lib.active.clone();
+    let tracks = vec![
+        json!({"url":format!("http://{addr}/c.wav"),"title":"C"}),
+        json!({"url":"https://unknown.invalid/","title":"?"}),
+        json!({"url":format!("http://{addr}/a.wav"),"title":"A"}),
+    ];
+    {
+        let mut e = inner.lock();
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        assert_eq!(e.lib.add(&pid, tracks.clone()), 3);
+        let order = e.entry(
+            Origin::Order("purchase".into()),
+            json!({"url":"https://example.test/paid"}),
+            "Viewer".into(),
+        );
+        e.orders.push_back(order);
+        assert_eq!(
+            e.harmonic_start(inner.clone(), &pid, "bpm")["state"],
+            "running"
+        );
+    }
+    let result = finished(inner).await;
+    task.abort();
+    assert_eq!(result["state"], "done", "{result}");
+    assert_eq!(result["processed"], 3);
+    assert_eq!(result["analyzed"], 2);
+    let output = result["result_pid"].as_str().unwrap();
+    assert_ne!(output, pid);
+    {
+        let e = inner.lock();
+        assert_eq!(e.lib.active, pid);
+        assert_eq!(*e.lib.get(&pid).unwrap().tracks, tracks);
+        assert_eq!(e.orders.len(), 1);
+        assert_eq!(e.orders[0].user, "Viewer");
+        let new = &e.lib.get(output).unwrap().tracks;
+        assert_eq!(new[0]["title"], "A");
+        assert_eq!(new[0]["mix_key"], "8A");
+        assert_eq!(new[0]["mix_bpm"], 100);
+        assert_eq!(new[1]["title"], "C");
+        assert_eq!(new[1]["mix_key"], "8B");
+        assert_eq!(new[1]["mix_bpm"], 120);
+        assert_eq!(new[2], tracks[1]);
+    }
+    assert!(Library::load(dir.path()).get(output).is_some());
+    // Repeat against the same snapshot with the HTTP server gone.
+    inner.lock().harmonic_start(inner.clone(), &pid, "key");
+    assert_eq!(finished(inner).await["state"], "done");
+}
+
+#[tokio::test]
+#[ignore = "Uses bundled FFmpeg and a cached synthetic 57 second recording."]
+async fn offline_cache_analyzes_separate_head_and_tail_windows() {
+    use axum::{Router, routing::get};
+    let notes = [261.63, 329.63, 392.00];
+    let mut pcm = synthetic(notes, 120, 2, 0);
+    pcm.extend(vec![0; 28 * 16000]);
+    pcm.extend(synthetic(notes, 120, 0, 3));
+    let data = wav(&pcm);
+    let server = Router::new().route("/song.wav", get(move || async move { data }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let page = format!("http://{}/song.wav", socket.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::new(dir.path());
+    let track = music::direct::playlist(&page, &json!({"music_sites":["127.0.0.1"]}))
+        .await
+        .unwrap();
+    let key = url_key(&page);
+    cache.fetch(key.clone(), Arc::new(track), 57., false);
+    timeout(Duration::from_secs(8), cache.wait_for_file(&key))
+        .await
+        .unwrap();
+    task.abort();
+    let profile = scan(&cache, &json!({"url":page}), &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(profile.bpm, Some(120));
+    assert_eq!(profile.key, Some((8, 'B')));
+    assert_eq!(profile.intro, Some(20));
+    assert_eq!(profile.outro, Some(34));
+}

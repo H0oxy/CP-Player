@@ -31,6 +31,8 @@ Click the current cover to open the track. **Jam** finds up to 50 similar songs.
 
 **Let chat pick the next song.** Take requests through Twitch Channel Points, DonationAlerts, DonateX, Donatty, DonatePay or Donatello. Set your own limits and let paid requests go next without cutting off the current viewer's song.
 
+**In the development build**, create a [mix by tempo and key](docs/harmonic.md), enable [adaptive crossfades](docs/crossfade.md) or keep your personal queue going with [Endless Jam](docs/interactions.md). You can also [lower the music while speaking](docs/ducking.md), configure Twitch commands and roulette, and [save an OBS stream as a playlist or Luma Wrapped card](docs/airtime.md).
+
 ## What your viewers see
 
 Pick from **nine widget designs**. Watch how a request lands and the next track takes over.

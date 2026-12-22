@@ -1,0 +1,158 @@
+use super::*;
+use serde_json::json;
+
+fn pulse(seconds: usize, every: usize, phase: usize) -> Vec<u8> {
+    let mut pcm = Vec::new();
+    for i in 0..seconds * 100 {
+        let level = if i % every == phase { 20000i16 } else { 350 };
+        pcm.extend(level.to_le_bytes().repeat(RATE / 100 * 2));
+    }
+    pcm
+}
+
+#[test]
+fn confident_beats_shift_the_start_and_drifting_beats_shorten_the_overlap() {
+    let outgoing = pulse(6, 50, 12);
+    let incoming = pulse(6, 50, 31);
+    let drifting = pulse(6, 75, 31);
+    let plan = Plan::new(&outgoing, &incoming, 4 * RATE, &json!({})).unwrap();
+    assert_eq!(plan.info["matched"], true);
+    assert_eq!(plan.info["bpm_out"], 120);
+    assert_eq!(plan.info["bpm_in"], 120);
+    // At 120 BPM the initial 190 ms disagreement becomes zero.
+    let start = 6 * RATE - plan.frames;
+    assert_eq!((start / (RATE / 100) + 31) % 50, 12);
+    assert_eq!(plan.frames, 369 * RATE / 100);
+    let drift = Plan::new(&outgoing, &drifting, 4 * RATE, &json!({})).unwrap();
+    assert_eq!(drift.info["matched"], false);
+    assert_eq!(drift.info["bpm_in"], 80);
+    assert_eq!(drift.frames, 2 * RATE);
+    let manual = Plan::new(
+        &outgoing,
+        &drifting,
+        4 * RATE,
+        &json!({"crossfade_beat":false}),
+    )
+    .unwrap();
+    assert_eq!(manual.frames, 4 * RATE);
+    assert_eq!(manual.info["incoming"].as_array().unwrap().len(), 64);
+}
+
+#[test]
+fn realistic_fractional_tempos_keep_their_beat_over_ten_seconds() {
+    for tempo in [85, 110, 120, 126, 128, 134, 157, 175] {
+        let mut onset = vec![0.; 1000];
+        for i in 0..tempo {
+            let at = 8 + (i as f64 * 6000. / tempo as f64).round() as usize;
+            if at >= onset.len() {
+                break;
+            }
+            onset[at] = 9000.;
+        }
+        assert!(
+            bpm(&onset).is_some_and(|measured| measured.abs_diff(tempo) <= 1),
+            "expected {tempo}, got {:?}",
+            bpm(&onset)
+        );
+    }
+}
+
+#[test]
+fn trim_sustained_silence_leave_quiet_notes_and_account_for_the_offset() {
+    let silence = vec![0; RATE * FRAME / 2];
+    let content = 40i16.to_le_bytes().repeat(RATE * 2);
+    let intro = [silence.clone(), content.clone()].concat();
+    let end = [content.clone(), silence.clone()].concat();
+    let plan = Plan::new(&end, &intro, RATE / 2, &json!({})).unwrap();
+    assert!((plan.offset() - 0.46).abs() < 0.00001);
+    assert_eq!(plan.trailing, 46 * RATE / 100);
+    assert_eq!(plan.frames, RATE / 2);
+    assert_eq!(plan.info["bpm_in"], serde_json::Value::Null);
+    assert!(Plan::new(&end, &silence, RATE, &json!({})).is_none());
+    assert!(Plan::new(&content, &intro, 100, &json!({})).is_none());
+}
+
+fn mixed(from: [i16; 2], to: [i16; 2], settings: serde_json::Value) -> Vec<[i16; 2]> {
+    let bytes = |frame: [i16; 2]| {
+        [frame[0].to_le_bytes(), frame[1].to_le_bytes()]
+            .concat()
+            .repeat(RATE)
+    };
+    let old = bytes(from);
+    let plan = Plan::new(&old, &bytes(to), RATE / 2, &settings).unwrap();
+    let mut fade = Fade {
+        pcm: old.into(),
+        gain: None,
+        index: 0,
+        frames: plan.frames,
+        curve: plan.curve,
+        low: [[0.; 2]; 2],
+        limit: 1.,
+    };
+    let mut block = fade.block();
+    (0..=plan.frames).map(|_| block(to)).collect()
+}
+
+#[test]
+fn real_pcm_overlap_has_exact_edges_and_no_wrap_at_full_amplitude() {
+    let old = [10000, 0];
+    let new = [0, 10000];
+    let mix = mixed(old, new, json!({"crossfade_bass":false}));
+    assert_eq!(mix[0], old);
+    assert_eq!(mix[mix.len() - 2], new);
+    assert_eq!(mix[mix.len() - 1], new);
+    assert!(mix[RATE / 4].iter().all(|v| (7069..=7073).contains(v)));
+    let full = mixed(
+        [32767, -32767],
+        [32767, -32767],
+        json!({"crossfade_bass":false}),
+    );
+    assert!(full.iter().all(|v| v[0] >= 32765 && v[1] <= -32765));
+    let linear = mixed(
+        old,
+        new,
+        json!({"crossfade_curve":"linear","crossfade_bass":false}),
+    );
+    let fade = mixed(
+        old,
+        new,
+        json!({"crossfade_curve":"fade","crossfade_bass":false}),
+    );
+    let rise = mixed(
+        old,
+        new,
+        json!({"crossfade_curve":"rise","crossfade_bass":false}),
+    );
+    assert!((linear[RATE / 4][0] - 5000).abs() < 2);
+    assert!(fade[RATE / 4][0] < mix[RATE / 4][0]);
+    assert!(rise[RATE / 4][1] > mix[RATE / 4][1]);
+}
+
+#[test]
+fn bass_crosses_in_the_middle_and_loud_intros_get_a_gentler_entrance() {
+    let mix = mixed([10000, 0], [0, 10000], json!({"crossfade_bass":true}));
+    assert!(mix[RATE / 8][1] < 5);
+    assert!(mix[RATE / 4].iter().all(|v| (4995..=5005).contains(v)));
+    assert!(mix[3 * RATE / 8][0] < 5);
+    let loud = mixed([1000, 0], [0, 10000], json!({"crossfade_bass":false}));
+    assert!(loud[RATE / 4][1] < 6000);
+    assert_eq!(loud[RATE / 2], [0, 10000]);
+}
+
+#[test]
+fn crossfade_mirror_keeps_queued_audio_without_advancing_the_new_clock() {
+    let mut buf = Buffers {
+        mirror: Some(VecDeque::from([[100; 2], [200; 2]])),
+        volume: [1.; 2],
+        ..Default::default()
+    };
+    buf.pcm.extend(300i16.to_le_bytes().repeat(2));
+    let mut frame = [0i16; 2];
+    assert_eq!(buf.render(&mut frame), 1);
+    for sample in [100, 200, 300] {
+        assert_eq!(buf.render_mirror(&mut frame), 1);
+        assert_eq!(frame, [sample; 2]);
+        assert_eq!(buf.stream_frames, u64::from(sample == 300));
+        assert_eq!(buf.stream_position, buf.stream_frames);
+    }
+}

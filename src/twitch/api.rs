@@ -35,6 +35,8 @@ pub(super) struct Api {
     pub retry_save: Notify,
     pub bid: String,
     pub login: String,
+    pub request_chat: bool,
+    pub chat: bool,
 }
 
 struct Token {
@@ -80,6 +82,8 @@ impl Api {
             retry_save: Notify::new(),
             bid: String::new(),
             login: String::new(),
+            request_chat: false,
+            chat: false,
         })
     }
 
@@ -121,7 +125,7 @@ impl Api {
         Ok(())
     }
 
-    async fn identity(&self, access: &str) -> Result<Option<(String, String)>> {
+    async fn identity(&self, access: &str) -> Result<Option<(String, String, bool)>> {
         if access.is_empty() {
             return Ok(None);
         }
@@ -161,7 +165,10 @@ impl Api {
                 "Twitch did not confirm the channel details"
             )
         );
-        Ok(Some((bid.into(), login.into())))
+        let chat = ["user:read:chat", "user:write:chat"]
+            .iter()
+            .all(|scope| scopes.iter().any(|v| v == scope));
+        Ok(Some((bid.into(), login.into(), chat)))
     }
 
     async fn validate(&mut self) -> Result<bool> {
@@ -169,7 +176,8 @@ impl Api {
             .as_str()
             .unwrap_or("")
             .to_owned();
-        if let Some((bid, login)) = self.identity(&access).await? {
+        if let Some((bid, login, chat)) = self.identity(&access).await? {
+            self.chat = chat;
             self.bid = bid;
             self.login = login;
             return Ok(true);
@@ -187,7 +195,7 @@ impl Api {
             .unwrap_or("")
             .to_owned();
         for attempt in 0..2 {
-            if let Some((bid, _)) = self.identity(&access).await? {
+            if let Some((bid, _, _)) = self.identity(&access).await? {
                 return Ok(bid == self.bid);
             }
             if attempt != 0 || !self.refresh(Some(&access)).await? {
@@ -255,7 +263,10 @@ impl Api {
         if !interactive {
             return Ok(false);
         }
-        let scopes = SCOPES.join(" ");
+        let mut scopes = SCOPES.join(" ");
+        if self.request_chat {
+            scopes.push_str(" user:read:chat user:write:chat");
+        }
         let params = [
             ("client_id", self.client_id.as_str()),
             ("scopes", scopes.as_str()),

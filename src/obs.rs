@@ -68,6 +68,9 @@ pub async fn run(shared: Shared) {
                     }
                 }
             }
+            if e.s["obs_bridge"] != true {
+                e.observe_broadcast(None);
+            }
             e.s["obs_bridge"] == true || e.obs.removal.is_some()
         };
         if using_bridge {

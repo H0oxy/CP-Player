@@ -20,7 +20,9 @@ const CAPACITY: usize = 4 * RATE * FRAME;
 const MAX_LAG: usize = RATE / 4;
 const KEEP: usize = RATE / 10;
 const WINDOW: usize = 2048;
+pub(crate) mod crossfade;
 mod devices;
+pub(crate) mod duck;
 mod normalize;
 mod spectrum;
 use devices::Devices;
@@ -91,12 +93,16 @@ pub fn filter(gain: f64) -> Option<String> {
 
 struct Buffers {
     pcm: VecDeque<u8>,
+    limit: usize,
+    fade: Option<crossfade::Fade>,
     mirror: Option<VecDeque<[i16; 2]>>,
     bridge: Option<crate::bridge::Sender>,
     reconnect_bridge: bool,
     bridge_offset: u64,
     tail: VecDeque<[i16; 2]>,
     frames: u64,
+    broadcast_stream: bool,
+    audible_frames: u64,
     stream_required: bool,
     stream_frames: u64,
     stream_position: u64,
@@ -109,6 +115,7 @@ struct Buffers {
     silence: (usize, usize),
     last_frame: Option<Instant>,
     volume: [f32; 2],
+    duck: duck::Ducker,
     live_gain: Option<LiveGain>,
     failure: Option<String>,
     warning: Option<String>,
@@ -118,12 +125,16 @@ impl Default for Buffers {
     fn default() -> Self {
         Self {
             pcm: VecDeque::with_capacity(CAPACITY),
+            limit: CAPACITY,
+            fade: None,
             mirror: None,
             bridge: None,
             reconnect_bridge: false,
             bridge_offset: 0,
             tail: VecDeque::with_capacity(WINDOW),
             frames: 0,
+            broadcast_stream: false,
+            audible_frames: 0,
             stream_required: false,
             stream_frames: 0,
             stream_position: 0,
@@ -134,6 +145,7 @@ impl Default for Buffers {
             silence: (0, 0),
             last_frame: None,
             volume: [0.5, 0.7],
+            duck: duck::Ducker::default(),
             live_gain: None,
             failure: None,
             warning: None,
@@ -156,18 +168,31 @@ impl Buffers {
         if let Some(level) = &mut live {
             level.prime(&self.pcm);
         }
+        let mut fade = self
+            .fade
+            .as_mut()
+            .filter(|f| !f.done())
+            .map(crossfade::Fade::block);
         let mut bytes = self.pcm.drain(..n * FRAME);
+        let mut duck = self.duck.block(self.broadcast_stream);
         let mut next = || i16::from_le_bytes([bytes.next().unwrap(), bytes.next().unwrap()]);
         for pair in out[..n * 2].as_chunks_mut::<2>().0 {
-            let frame = [next(), next()];
+            let raw = [next(), next()];
+            let frame = match &mut live {
+                Some(level) => level.apply(raw),
+                None => raw,
+            };
+            let (frame, meter) = if let Some(mix) = &mut fade {
+                let mixed = mix(frame);
+                (mixed, mixed)
+            } else {
+                (frame, raw)
+            };
             if self.tail.len() == WINDOW {
                 self.tail.pop_front();
             }
-            self.tail.push_back(frame);
-            let frame = match &mut live {
-                Some(level) => level.apply(frame),
-                None => frame,
-            };
+            self.tail.push_back(meter);
+            let (own, frame) = duck.split(frame);
             if let Some(copy) = &mut self.mirror {
                 if copy.len() == MAX_LAG {
                     copy.drain(..MAX_LAG - KEEP);
@@ -177,7 +202,7 @@ impl Buffers {
             if let Some(bridge) = &mut self.bridge {
                 bridge.send(scale(frame, self.volume[1]));
             }
-            *pair = scale(frame, self.volume[0]);
+            *pair = scale(own, self.volume[0]);
         }
         self.frames += n as u64;
         self.last_frame = Some(Instant::now());
@@ -189,10 +214,13 @@ impl Buffers {
         if let Some(copy) = &mut self.mirror {
             let n = copy.len().min(out.len() / 2);
             if n > 0 {
-                self.stream_frames += n as u64;
+                // A crossfade keeps the device's queued suffix intact. Frames
+                // ahead of our first sample still belong to the previous song.
+                let previous = copy.len().saturating_sub(self.frames as usize);
+                self.stream_frames += n.saturating_sub(previous) as u64;
                 // The queue is a contiguous suffix, even after dropping lag.
                 // A dropped frame advances the source cursor, never points.
-                self.stream_position = self.frames - (copy.len() - n) as u64;
+                self.stream_position = self.frames.saturating_sub((copy.len() - n) as u64);
             }
             for (pair, frame) in out.as_chunks_mut::<2>().0.iter_mut().zip(copy.drain(..n)) {
                 *pair = scale(frame, self.volume[1]);
@@ -222,10 +250,16 @@ impl Playback {
 
     // Keep devices engine-local, but never share audio, clocks or errors.
     pub fn successor(&self) -> Self {
-        Self {
+        let next = Self {
             idle: Some(self.idle.clone().unwrap_or_default()),
             ..Self::new()
-        }
+        };
+        next.buffers.lock().duck = self.ducker();
+        next
+    }
+
+    pub fn ducker(&self) -> duck::Ducker {
+        self.buffers.lock().duck.clone()
     }
 
     #[cfg(test)]
@@ -276,6 +310,10 @@ impl Playback {
         frames as f64 / RATE as f64
     }
 
+    pub fn audible_seconds(&self) -> f64 {
+        self.buffers.lock().audible_frames as f64 / RATE as f64
+    }
+
     pub fn live(&self) -> bool {
         self.buffers
             .lock()
@@ -324,6 +362,7 @@ impl Playback {
             b.bridge = Some(tx);
             b.reconnect_bridge = false;
         }
+        let before = b.stream_frames;
         let n = if mirror {
             b.render_mirror(out)
         } else {
@@ -346,6 +385,15 @@ impl Playback {
                     .into(),
                 );
             }
+        }
+        // The stream's gain and clock are independent from headphone volume.
+        // Count only frames the output accepted, including Bridge acknowledgements.
+        if b.broadcast_stream {
+            if b.volume[1] > 0. {
+                b.audible_frames += b.stream_frames.saturating_sub(before);
+            }
+        } else if !mirror && b.volume[0] > 0. {
+            b.audible_frames += n as u64;
         }
         #[cfg(test)]
         if n > 0 {
@@ -396,6 +444,7 @@ impl Output {
         stream: &str,
         notice: impl Fn(String) + Send + 'static,
     ) -> Result<Self> {
+        playback.buffers.lock().broadcast_stream = !stream.is_empty();
         let devices = Devices::open(&playback, own, stream, &notice)?;
         Ok(Self {
             playback,
@@ -450,7 +499,10 @@ impl Output {
         while !pcm.is_empty() {
             let n = {
                 let mut buf = self.playback.buffers.lock();
-                let n = pcm.len().min(CAPACITY - buf.pcm.len());
+                if buf.fade.as_ref().is_some_and(crossfade::Fade::done) {
+                    buf.fade = None;
+                }
+                let n = pcm.len().min(buf.limit.saturating_sub(buf.pcm.len()));
                 buf.pcm.extend(&pcm[..n]);
                 n
             };
@@ -548,6 +600,21 @@ mod tests {
     }
 
     impl Playback {
+        // Drive the real callback with 10 ms of source audio and no device.
+        pub(crate) fn airtime_block(&self, mirror: bool) {
+            if !mirror {
+                self.buffers.lock().pcm.extend([1; FRAME * 441]);
+            }
+            self.render_output(
+                &mut [0; 882],
+                mirror,
+                OutputStreamTimestamp {
+                    callback: StreamInstant::from_millis(0),
+                    playback: StreamInstant::from_millis(10),
+                },
+            );
+        }
+
         // Feed 10 ms output callbacks and let the stream device lag independently.
         pub(crate) async fn test_mirror(&self, seconds: usize, mirror_every: usize) {
             self.require_stream();
@@ -568,6 +635,29 @@ mod tests {
             }
             out.finish().await.unwrap();
         }
+    }
+
+    #[test]
+    fn airtime_uses_the_unmuted_broadcast_output_only() {
+        let p = Playback::new();
+        p.volume(0., 1.);
+        p.airtime_block(false);
+        assert_eq!(p.audible_seconds(), 0.);
+        p.volume(1., 0.);
+        p.airtime_block(false);
+        assert_eq!(p.audible_seconds(), 0.01);
+        let p = p.successor();
+        p.buffers.lock().broadcast_stream = true;
+        p.buffers.lock().mirror = Some(VecDeque::new());
+        p.airtime_block(false);
+        assert_eq!(p.audible_seconds(), 0.);
+        p.airtime_block(true);
+        p.airtime_block(true);
+        assert_eq!(p.audible_seconds(), 0.01);
+        p.volume(1., 0.);
+        p.airtime_block(false);
+        p.airtime_block(true);
+        assert_eq!(p.audible_seconds(), 0.01);
     }
 
     #[test]

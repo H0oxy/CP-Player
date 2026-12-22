@@ -145,6 +145,9 @@ impl Rules {
             crate::i18n::text("Сумма вне диапазона", "Amount outside the allowed range")
         );
         let text = payment.message.trim();
+        if crate::engine::roulette_trigger(settings, text, "donations") {
+            return Ok(text.to_owned());
+        }
         let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let command =
             !self.command.is_empty() && first.to_lowercase() == self.command.to_lowercase();
@@ -200,6 +203,27 @@ fn looks_like_link(link: &str) -> bool {
     host.split_once('/').is_some_and(|(host, path)| {
         !path.is_empty() && host.contains('.') && !link.contains(char::is_whitespace)
     })
+}
+
+#[test]
+fn roulette_does_not_bypass_donation_currency_and_minimum() {
+    let rule = Rules::default();
+    let settings =
+        serde_json::json!({"interaction":{"roulette":{"trigger":"!spin","donations":true}}});
+    let mut payment = Payment {
+        donatex_test: false,
+        id: "fixture".into(),
+        user: "Guest".into(),
+        message: "!Spin".into(),
+        currency: "RUB".into(),
+        amount: "99.99".into(),
+        link: None,
+    };
+    assert!(rule.select(&payment, &settings).is_err());
+    payment.amount = "100".into();
+    assert_eq!(rule.select(&payment, &settings).unwrap(), "!Spin");
+    payment.currency = "USD".into();
+    assert!(rule.select(&payment, &settings).is_err());
 }
 
 pub struct Payment {

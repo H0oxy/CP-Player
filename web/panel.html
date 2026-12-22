@@ -639,7 +639,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 #mode-tip.show{opacity:1;transform:none;transition-delay:.24s}
 @container (max-width:320px){#wmode button{font-size:12px;padding-inline:1px}}
 @container (max-width:235px){#wmode{flex-wrap:wrap}#wmode button{flex-basis:28%}}
-</style></head>
+</style><link rel="stylesheet" href="/studio.css"></head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
   <symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
@@ -758,6 +758,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       <div class="barHead between personal-head"><h2>Моя очередь <span class="num" id="personal-count">0</span></h2>
         <button id="q-add" class="add" aria-label="Добавить в очередь"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Добавить</button>
       </div>
+      <div id="mix-running" class="hidden"></div>
       <ul class="list sortable" id="personal-queue"></ul>
       <section id="next" class="following hidden">
         <div class="between barHead"><h2>Далее</h2><button class="hush chev" id="next-list"><b class="cut"></b><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></button></div>
@@ -844,12 +845,18 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       Порядок — перетаскиванием.</div>
 
     </div>
+    <div id="mix-order" class="hidden"></div>
     <ul class="list sortable" id="pl-tracks"></ul>
   </div>
 </section>
 <!-- ============ История заказов ============ -->
 <section id="t-hist" class="hidden canvas page"><div class="phead"><h1>История</h1></div>
-  <div class="hint">Последние 200 заказов зрителей: что, кто, когда и чем кончилось. ♥ — в свой плейлист.</div>
+  <div class="paid-tabs" id="history-tabs">
+    <button id="orders-tab" aria-pressed="true">Заказы</button>
+    <button id="air-tab" aria-pressed="false">Эфиры</button>
+    <button id="users-tab">Блокировки</button>
+  </div>
+  <section id="airtime" class="hidden"></section>
   <ul class="list" id="hist-list"></ul>
 </section>
 
@@ -860,6 +867,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <button id="sheet-close" class="icon" aria-label="Закрыть" title="Закрыть"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
   </header>
   <div id="sheet-scroll">
+<section id="extra-tools" class="hidden"></section>
 
 <section id="paid" class="hidden">
   <div class="paid-tabs">
@@ -931,6 +939,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
   </div>
   <div class="h">В списке <span class="count" id="bl-count">0</span></div>
   <ul class="list bl" id="bl-list"></ul>
+  <button class="gbtn" id="ban-viewers">Блокировки зрителей</button>
 </section>
 
 <!-- ============ Twitch ============ -->
@@ -982,6 +991,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     </div>
     <div><span class="lbl">Подсказка зрителю</span><input class="inp" id="tw-prompt" maxlength="200"
       value="Ссылка на YouTube или SoundCloud либо название песни"></div>
+    <label class="check"><input type="checkbox" id="tw-no-input"><span>Без ввода текста<small>Выберите эту награду в настройках рулетки.</small></span></label>
     <div class="field"><button class="pbtn" id="tw-save">Создать</button><button class="gbtn hidden" id="tw-cancel">Готово</button><span id="reward-status" class="save-note" role="status"></span><button type="button" class="tint hidden" id="reward-status-retry">Повторить</button></div>
     <div class="hint">Зритель пишет ссылку или название, трек встаёт в очередь «Сейчас». Для незавершённых заказов отказ,
       пропуск до 30 с воспроизведения или выход из Плеера запускают возврат баллов. Подтверждение — в «Истории».
@@ -1086,6 +1096,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
           <button class="pref-open" data-goto="tw" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-twitch"/></svg>Награды Twitch<small id="s-twitch"></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
           <button class="pref-open" id="open-donations" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-gift"/></svg>Заказы за донаты<small id="s-paid">Выкл.</small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
           <button class="pref-open" data-goto="ban" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-ban"/></svg>Стоп-лист<small id="s-banned"></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+          <button class="pref-open" id="open-social" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-twitch"/></svg>Чат и рулетка<small></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
           <label class="check"><input type="checkbox" id="s-first"><span>Заказ играет сразу
             <small>Плейлист продолжится после заказов. Заказы друг друга не прерывают.</small></span></label>
           <label class="pref-number">Минимум просмотров<input class="inp" type="number" inputmode="numeric" min="0" id="s-views" aria-describedby="error-music_min_views"></label><span class="field-error" id="error-music_min_views"></span>
@@ -1110,6 +1121,8 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
       <section>
         <h2 class="pref-head" style="--badge:#228c80"><svg aria-hidden="true"><use href="#i-wave"/></svg>Воспроизведение</h2>
         <div class="pref-box">
+          <button id="open-fade" class="pref-open" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-wave"/></svg>Умный кроссфейд<small id="fade-badge"></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+          <button id="open-duck" class="pref-open" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-sliders"/></svg>Приглушение при речи<small id="duck-badge"></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
           <label class="check"><input type="checkbox" id="s-norm"><span>Одинаковая громкость треков
             <small>Сглаживает разницу между тихими и громкими песнями со следующего трека.</small></span></label>
           <label class="pref-pick">Подготовить заранее<select id="s-prefetch">
@@ -1144,6 +1157,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
     <p id="jam-seed" class="cut"></p>
     <select id="jam-target" class="hidden" aria-label="Куда добавить треки"></select>
     <button class="pbtn hidden" id="jam-all"></button>
+    <button class="gbtn hidden" id="jam-loop">Бесконечный джем</button>
     <div id="jam-status" class="status" role="status"></div>
     <ul class="list found" id="jam-found"></ul>
   </div>
@@ -1158,6 +1172,7 @@ dialog .status{color:var(--dim)}.status.err,dialog .status.err{color:var(--dange
 </dialog>
 <script src="/widget-themes.js"></script>
 <script src="/panel-i18n.js"></script>
+<script src="/studio.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -1269,6 +1284,7 @@ sheet.addEventListener("close", () => {
   document.body.append($("toasts"));
 });
 function labelSheet(name) {
+  if (Studio.label(name)) return text("sheet-title",Studio.label(name));
   text("sheet-title",name === "paid" ? tr("Заказы за донаты") : name === "tw" ? tr("Награды Twitch") : tr("Стоп-лист"));
 }
 function openSheet(name) {
@@ -1279,11 +1295,14 @@ function openSheet(name) {
   labelSheet(name);
   $("paid").classList.toggle("hidden", !paid);
   $("t-tw").classList.toggle("hidden", !twitch);
-  $("t-ban").classList.toggle("hidden", twitch || paid);
+  const extra=!!Studio.label(name);
+  $("t-ban").classList.toggle("hidden", twitch || paid || extra);
+  $("extra-tools").classList.toggle("hidden",!extra);
   sheet.append($("toasts"));
   if (!sheet.open) sheet.showModal();
   $("sheet-scroll").scrollTop = 0;
-  if (paid) openPaidTab("rule");
+  if (extra) Studio.open(name);
+  else if (paid) openPaidTab("rule");
   else if (twitch) {
     $("tw-account").open = !S?.twitch?.login || !!edits.get("client_id")?.error;
     loadTwitch();
@@ -1323,7 +1342,7 @@ function go(name, open = false) {
     if (on) b.setAttribute("aria-current","page"); else b.removeAttribute("aria-current");
   });
   for (const t of ["now","lists","hist","set"]) $("t-" + t).classList.toggle("hidden",t !== name);
-  if (name === "hist") loadHistory();
+  if (name === "hist") {loadHistory();Studio.history();}
   if (name === "set") loadSettings();
   if (((name === "lists" && !open) || name === "set") && S && S.rev !== libRev) loadLibrary();
   if (name === "lists" && lib) markCurrent();
@@ -1664,6 +1683,7 @@ function applyState(s) {
   }
   S = s;
   syncLanguage(s);
+  Studio.state(s);
   if (tab==="set") updateBridge(s);
   // A scene change can bring the source back while the confirmation is still open.
   const add=menu.open && $("menu-items").lastChild;
@@ -1880,6 +1900,7 @@ function frame() {
   $("np-knob").style.left = pct;
   const elapsed = S?.now ? fmt(el) : "0:00", duration = dur > 0 ? "−" + fmt(Math.ceil(dur-el)) : "";
   if (elapsed !== $("np-el").textContent) {
+    if(S?.queue && !sorting && moving && seekTo===null)Studio.waits(S.queue,Math.max(0,el-base));
     sk.setAttribute("aria-valuenow",Math.floor(el)); sk.setAttribute("aria-valuemax",Math.ceil(dur));
   }
   if ($("np-el").textContent !== elapsed) $("np-el").textContent = elapsed;
@@ -1979,6 +2000,7 @@ function newTrackRow(t, pid, instance, current=false) {
     const items = [...ul.children], i = items.indexOf(line);
     if (i < 0 || S?.instance !== instance) return;
     const choices = [choice("play",tr("Включить сейчас"),play)];
+    if (q && !manual && t.user) choices.push(choice("user",tr("Ограничить заказы зрителя"),()=>Studio.restrict(t.user,identity)));
     if (i > 0) choices.push(choice("up",tr("На позицию выше"), () => moveRow(ul,line,items[i-1],false)));
     if (i < items.length-1) choices.push(choice("down",tr("На позицию ниже"), () => moveRow(ul,line,items[i+1],true)));
     if (!q) choices.push(choice("plus",tr("В конец очереди"),async () => {
@@ -1993,6 +2015,7 @@ function newTrackRow(t, pid, instance, current=false) {
       art(t.thumbnail),h("span",{class:"over"},icon("play",true))),
     h("button",{class:"tracktxt",onclick:actions,title:t.title,"aria-label":tr("Действия · ")+t.title},
       h("b",{class:"cut",text:t.title}),
+      !q && (t.mix_bpm || t.mix_key || t.mix_intro!=null || t.mix_outro!=null) ? h("span",{class:"mix-tag",text:[t.mix_bpm && t.mix_bpm+" BPM",t.mix_key,t.mix_intro>0 && "↗ "+t.mix_intro+" s",t.mix_outro>0 && "↘ "+t.mix_outro+" s"].filter(Boolean).join(" · ")}) : null,
       h("small",{class:"who"},h("span",{class:"cut",text:t.artist || (q ? "" : t.site)}),
         user ? h("span",{class:"inlineuser",text:(t.artist?"· ":"")+user}) : null),
       flag ? h("span",{class:"flag",text:flag}) : null,
@@ -2013,7 +2036,7 @@ function markPending(row) {
 let queueKey = "", personalKey = "", upcomingKey = "";
 function renderQueue(s) {
   if (sorting) return;
-  const key = JSON.stringify([s.instance,s.lang,s.queue,s.priority_eid]);
+  const key = JSON.stringify([s.instance,s.lang,s.queue,s.priority_eid],(k,v)=>k==="eta"?undefined:v);
   if (key !== queueKey) {
     queueKey = key;
     text("q-label",tr("Заказы зрителей"));
@@ -2023,6 +2046,7 @@ function renderQueue(s) {
     $("queue").replaceChildren(...(rows.length ? rows : [h("li",{class:"empty"},icon("note"),tr("Заказов пока нет"))]));
     if (rows.length) pop($("q-count"));
   }
+  Studio.waits(s.queue);
   const personal = s.personal_queue || [];
   const ownKey = JSON.stringify([s.instance,s.lang,personal]);
   if (ownKey !== personalKey) {
@@ -2436,6 +2460,7 @@ function renderLists() {
   const p = lib.lists.find(x => x.id === viewPl);
   if (!p) return;
   text("pl-name",p.name);
+  Studio.playlist(p);
   text("pl-summary",(p.id === lib.active ? tr("Текущий плейлист · ") : "")+trackCount(p.tracks.length));
   $("pl-background").classList.toggle("hidden",p.id === lib.active || !p.tracks.length);
   $("pl-cover").replaceChildren(art(p.tracks[0]?.thumbnail, true));
@@ -2476,6 +2501,8 @@ function clearJam() {
   jamRequest = null;
   $("jam-found").replaceChildren();
   $("jam-all").onclick = null;
+  $("jam-loop").onclick = null;
+  $("jam-loop").classList.add("hidden");
   $("jam-target").onchange = null;
   $("jam-target").replaceChildren();
   statusLabels.delete($("jam-status"));
@@ -2503,6 +2530,7 @@ $("b-jam").onclick = async () => {
     return;
   }
   const queueOption = h("option",{value:""});
+  Studio.jam(result,instance);
   target.replaceChildren(queueOption,...(result.playlists || []).map(p => h("option",{value:p.id,text:p.name})));
   target.value = "";
   const saved = new Map([["",new Set(result.queued || [])]]);
@@ -2510,6 +2538,7 @@ $("b-jam").onclick = async () => {
   let busy = false, error = "";
   function renderSelection() {
     const pid = target.value;
+    $("jam-loop").classList.toggle("hidden",!!pid);
     queueOption.textContent = tr("Моя очередь · без сохранения");
     const done = saved.get(pid);
     const count = done.size, total = buttons.size;
@@ -2688,9 +2717,10 @@ async function loadHistory() {
   $("hist-list").replaceChildren(...r.items.map(x => h("li", {class: "item"},
     thumb(x.thumbnail),
     h("div", {class: "it"}, h("div", {class: "t", text: x.title, title: x.title}),
-      h("div", {class: "s"}, h("em", {text: x.user}), x.donation ? " · " + x.donation : null, " · " + when(x.time) + " · ",
+      h("div", {class: "s"}, x.user ? Studio.viewer(x,instance) : null, x.donation ? " · " + x.donation : null, " · " + when(x.time) + " · ",
         h("span", {class: "st-" + x.status, text: STATUS[x.status] ? tr(STATUS[x.status]) : x.status}),
         x.reason ? h("span", {text: ": " + x.reason, title: x.reason}) : null)),
+    x.url ? Studio.block(x,instance) : null,
     x.url ? h("button", {class: "heart" + (x.liked ? " on" : ""), title: x.liked ? tr("Убрать из своего плейлиста") : tr("В свой плейлист"),
       onclick: async () => {
         const res = await cmd("hist_like", {hid: x.id, instance, library_rev});
@@ -2825,6 +2855,7 @@ async function loadTwitch() {
 function editReward(r) {
   if (edits.has("reward")) return toast(tr("Дождитесь сохранения награды или исправьте ошибку"));
   editRid = r.id;
+  $("tw-no-input").checked=!!r.no_input;
   $("tw-title").value = r.title; $("tw-cost").value = r.cost; $("tw-cd").value = r.cooldown; $("tw-prompt").value = r.prompt;
   $("tw-form-title").textContent = tr("Изменить «{0}»",r.title);
   $("tw-save").classList.add("hidden"); $("tw-cancel").classList.remove("hidden");
@@ -2832,6 +2863,7 @@ function editReward(r) {
 }
 function resetForm() {
   editRid = null;
+  $("tw-no-input").checked=false;
   $("reward-status").textContent = "";
   $("tw-save").classList.remove("hidden");
   $("tw-form-title").textContent = tr("Новая награда"); $("tw-cancel").classList.add("hidden");
@@ -2870,7 +2902,7 @@ $("tw-cancel").onclick = async () => {
 };
 function rewardBody() {
   return {title: $("tw-title").value, cost: +$("tw-cost").value || 1, cooldown: +$("tw-cd").value || 0,
-                prompt: $("tw-prompt").value};
+                prompt: $("tw-prompt").value,...($("tw-no-input").checked?{no_input:true}:{})};
 }
 $("tw-save").onclick = async () => {
   if (editRid) return;
@@ -2939,6 +2971,7 @@ async function loadSettings() {
   $("u-panel").textContent = s.panel_url; $("u-widget").textContent = s.widget_url;
   $("u-widget-hd").textContent = s.widget_url ? s.widget_url + "?scale=2" : "";
   settingsInstance = s.instance ?? S?.instance;
+  Studio.settings(s);
   $("s-fields").disabled = false;
 }
 // Каждый запрос содержит только изменённое поле. Более поздний ввод не затирается ответом.
@@ -3438,7 +3471,7 @@ function bridgePrompt(purpose) {
   const b=S?.bridge || {};
   const audio=purpose==="audio";
   const setup=audio && b.online;
-  const widget=!audio && b.api && S.obs_status==="missing";
+  const widget=purpose!=="history" && !audio && b.api && S.obs_status==="missing";
   const blocked=S?.obs_status==="busy" || !audio && !widget && b.online;
   const title=widget?tr("Добавить виджет"):setup?tr("Звук в OBS"):purpose==="glass"?tr("Жидкое стекло"):"Luma Bridge";
   const details=widget?
@@ -3607,7 +3640,7 @@ $("obs-forget").onclick = () => updateObsPassword(true);
   };
   field.onkeydown = e => { if (e.key === "Enter") field.blur(); };
 }
-for (const id of ["tw-title","tw-cost","tw-cd","tw-prompt"]) {
+for (const id of ["tw-title","tw-cost","tw-cd","tw-prompt","tw-no-input"]) {
   const field = $(id);
   field.oninput = () => {
     if (!editRid) return;
@@ -3677,6 +3710,7 @@ function syncLanguage(s) {
   saveStatus();
 }
 PanelI18n.capture();
+Studio.init();
 {  // вкладка из ссылки (/panel#lists) или последняя открытая
   let t = location.hash.slice(1);
   if (!t) try { t = localStorage.getItem("cp-tab"); } catch (e) {}

@@ -33,7 +33,7 @@ pub extern "C" fn obs_module_name() -> S {
 }
 #[no_mangle]
 pub extern "C" fn obs_module_description() -> S {
-    c"Luma: Liquid Glass, canvas positioning and direct music output".as_ptr()
+    c"Luma: Liquid Glass, canvas positioning and direct music output with stream status".as_ptr()
 }
 #[no_mangle]
 pub unsafe extern "C" fn obs_module_load() -> bool {
@@ -52,6 +52,10 @@ pub unsafe extern "C" fn obs_module_post_load() {
     l.active.store(0, SeqCst);
     l.rendered.store(0, SeqCst);
     l.setup.store(0, SeqCst);
+    if let Some(b) = link::broadcast() {
+        b.pulse.store(0, SeqCst);
+        b.ticket.store(0, SeqCst);
+    }
     let ok = glass::test();
     GLASS_OK.store(ok, SeqCst);
     blog(300, c"[Luma] Bridge loaded, shader=%d".as_ptr(), ok as i32);
@@ -62,6 +66,9 @@ pub unsafe extern "C" fn obs_module_post_load() {
 pub unsafe extern "C" fn obs_module_unload() {
     if READY.swap(false, SeqCst) {
         obs_remove_tick_callback(tick, null_mut());
+        if let Some(b) = link::broadcast() {
+            b.pulse.store(0, SeqCst);
+        }
         if let Some(l) = link::get() {
             l.active.store(0, SeqCst);
             l.obs.store(0, SeqCst)
@@ -286,6 +293,13 @@ unsafe fn migrate_names(port: u32) {
 unsafe extern "C" fn sync(_: P) {
     if READY.load(SeqCst) {
         let l = link::get().unwrap();
+        if let Some(b) = link::broadcast() {
+            b.publish(obs_frontend_streaming_active());
+        }
+        if !link::recent(&l.player) {
+            TASK.store(false, SeqCst);
+            return;
+        }
         let dims = dimensions();
         let mut scan = Scan {
             port: l.port.load(SeqCst),
@@ -351,7 +365,10 @@ unsafe extern "C" fn tick(_: P, _: f32) {
         return;
     }
     LAST.store(now, SeqCst);
-    if link::recent(&link::get().unwrap().player) && !TASK.swap(true, SeqCst) {
+    // Keep the ticket across a player restart, but end it if OBS stopped
+    // broadcasting while the player was closed. Recording alone never counts.
+    let active = link::broadcast().is_some_and(|b| b.ticket.load(SeqCst) != 0);
+    if (active || link::recent(&link::get().unwrap().player)) && !TASK.swap(true, SeqCst) {
         obs_queue_task(0, sync, null_mut(), false);
     }
 }

@@ -206,6 +206,30 @@ pub fn router(app: App) -> Router {
             get(async || Html(include_str!("../guide/Гайд.html"))),
         )
         .route(
+            "/api/harmonic",
+            get(async |State(server): State<Server>| {
+                Json(server.app.inner.lock().harmonic_status())
+            }),
+        )
+        .route(
+            "/studio.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/studio.js"),
+                )
+            }),
+        )
+        .route(
+            "/studio.css",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/studio.css"),
+                )
+            }),
+        )
+        .route(
             "/panel-i18n.js",
             get(async || {
                 (
@@ -266,6 +290,12 @@ pub fn router(app: App) -> Router {
         .route("/donations/auth", get(donation_auth))
         .route("/donations/donatex", get(donation_auth))
         .route("/api/history", get(history))
+        // A 1080 x 1350 RGBA canvas may need nearly 6 MB even as PNG.
+        // Keep the larger limit scoped to this binary upload.
+        .route(
+            "/api/wrapped",
+            post(wrapped_png).layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024)),
+        )
         .route("/api/settings", get(get_settings).post(post_settings))
         .route("/api/cmd", post(command))
         .route("/clip", get(clip))
@@ -516,16 +546,25 @@ async fn library(State(server): State<Server>) -> Json<LibraryView> {
 }
 
 async fn get_settings(State(server): State<Server>) -> Json<Value> {
-    let (devices, bridge_file) =
-        tokio::task::spawn_blocking(|| (audio::devices(), crate::bridge::installed()))
-            .await
-            .unwrap_or_default();
+    let (devices, inputs, bridge_file) = tokio::task::spawn_blocking(|| {
+        (
+            audio::devices(),
+            audio::duck::inputs(),
+            crate::bridge::installed(),
+        )
+    })
+    .await
+    .unwrap_or_default();
     let e = server.app.inner.lock();
     let base = format!("http://127.0.0.1:{}", e.s["port"]);
     let mut out = json!({
         "lang":crate::i18n::language(&e.s), "language":e.s["language"],
+        "input_devices":inputs, "ducking_status":e.ducker().status(),
         "instance":e.instance, "devices":devices,"bridge_present":bridge_file || e.s["obs_bridge"] == true,"panel_url":format!("{base}/panel"),"widget_url":format!("{base}/widget")
     });
+    for k in store::MIX_KEYS {
+        out[k] = e.s[k].clone();
+    }
     for k in [
         "client_id",
         "music_min_views",
@@ -594,6 +633,12 @@ fn update_settings(e: &mut Engine, apply: impl FnOnce(&mut Value)) -> Json<Value
     }
     if e.s["language"] != old["language"] {
         crate::i18n::activate(&e.s);
+    }
+    if store::MIX_KEYS.iter().any(|k| e.s[*k] != old[*k]) {
+        e.ducker().configure(&e.s);
+        if e.s["crossfade_seconds"] != old["crossfade_seconds"] {
+            e.reserve_mix();
+        }
     }
     e.wake();
     response(json!({}))
@@ -743,6 +788,14 @@ async fn post_settings(State(server): State<Server>, Json(d): Json<Value>) -> Re
         }
         changes.insert("widget_theme".into(), v.clone());
     }
+    for key in store::MIX_KEYS {
+        if let Some(value) = d.get(key) {
+            if !store::valid_mix_option(key, value) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            changes.insert(key.into(), value.clone());
+        }
+    }
     if let Some(v) = d.get("prefetch_count") {
         let count = v
             .as_u64()
@@ -833,14 +886,120 @@ async fn blocked_title(app: &App, d: &Value) -> Reply {
     Ok(response(json!({"title":e.s["blacklist_titles"][entry]})))
 }
 
+// OBS docks do not always support browser downloads. Export only a portrait
+// PNG into a fixed folder. Never interpret user text as a path or overwrite.
+fn save_wrapped(dir: std::path::PathBuf, data: &[u8]) -> anyhow::Result<String> {
+    use std::io::Write;
+    anyhow::ensure!(
+        data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x048\0\0\x05F")
+            && data.ends_with(b"IEND\xaeB\x60\x82")
+    );
+    let folder = dir.join("Wrapped");
+    std::fs::create_dir_all(&folder)?;
+    let target = folder.join(format!("Luma-{:016x}.png", rand::random::<u64>()));
+    let mut tmp = tempfile::NamedTempFile::new_in(&folder)?;
+    tmp.write_all(data)?;
+    tmp.persist_noclobber(&target)?;
+    Ok(target.display().to_string())
+}
+
+#[derive(Deserialize)]
+struct WrappedQuery {
+    instance: u32,
+    session: String,
+}
+
+async fn wrapped_png(
+    State(server): State<Server>,
+    Query(q): Query<WrappedQuery>,
+    data: axum::body::Bytes,
+) -> Reply {
+    let dir = {
+        let e = server.app.inner.lock();
+        if q.instance != e.instance || !e.has_broadcast(&q.session) {
+            return Ok(error(restarted()));
+        }
+        e.dir.clone()
+    };
+    let result = tokio::task::spawn_blocking(move || save_wrapped(dir, &data)).await;
+    Ok(match result {
+        Ok(Ok(path)) => response(json!({"path":path})),
+        _ => error(crate::i18n::text(
+            "Не удалось сохранить карточку в папке Wrapped",
+            "Could not save your card in the Wrapped folder",
+        )),
+    })
+}
+
 async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     let cmd = d["cmd"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
     let app = &server.app;
     if matches!(cmd, "open_track" | "jam") {
         return Ok(jam::current(&server, &d).await);
     }
-    if cmd == "jam_add" {
+    if matches!(cmd, "jam_add" | "mix_start") {
         return Ok(jam::add(&server, &d));
+    }
+    if matches!(cmd, "harmonic_start" | "harmonic_cancel") {
+        let mut e = app.inner.lock();
+        if d["instance"] != e.instance {
+            return Ok(error(restarted()));
+        }
+        return Ok(response(if cmd == "harmonic_start" {
+            e.harmonic_start(app.inner.clone(), text(&d["pid"]), text(&d["mode"]))
+        } else {
+            e.harmonic_cancel(d["job"].as_u64().unwrap_or_default())
+        }));
+    }
+    if matches!(
+        cmd,
+        "mix_stop"
+            | "interaction"
+            | "interaction_save"
+            | "user_ban"
+            | "user_unban"
+            | "airtime"
+            | "airtime_tracks"
+            | "airtime_save"
+            | "transition_preview"
+    ) {
+        let mut e = app.inner.lock();
+        if d["instance"] != e.instance {
+            return Ok(error(restarted()));
+        }
+        let id = text(&d["session"]);
+        let result = match cmd {
+            "transition_preview" => json!({"preview":e.transition_preview()}),
+            "mix_stop" => {
+                if e.mix_epoch() != d["epoch"] {
+                    return Ok(error(restarted()));
+                }
+                e.stop_mix();
+                json!({})
+            }
+            "airtime" => {
+                let mut summary = e.airtime_history();
+                summary["ok"] = json!(true);
+                return Ok(Json(summary));
+            }
+            "airtime_tracks" => e.airtime_tracks(id),
+            "airtime_save" => e.save_airtime(id, &clean(&d["name"])),
+            _ => {
+                let result = match cmd {
+                    "interaction_save" => e.save_interaction(&d["config"]),
+                    "user_ban" | "user_unban" => e.moderate(&d),
+                    _ => Ok(()),
+                };
+                if let Err(err) = result {
+                    return Ok(error(err));
+                }
+                if cmd == "interaction_save" {
+                    app.twitch.chat_changed.notify_one();
+                }
+                e.interaction_view()
+            }
+        };
+        return Ok(response(result));
     }
     if cmd == "bl_title" {
         return blocked_title(app, &d).await;
@@ -1057,7 +1216,23 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
                 return Err(StatusCode::BAD_REQUEST);
             }
             let adding = cmd == "bl_add";
-            let entry = if adding {
+            let entry = if let Some(hid) = d.get("hid") {
+                if d["instance"] != e.instance {
+                    return Ok(error(restarted()));
+                }
+                let Some(url) = e.history_url(hid) else {
+                    return Ok(error(restarted()));
+                };
+                let key = store::url_key(url);
+                e.s["blacklist"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .find(|s| s.contains('/') && store::url_key(s) == key)
+                    .unwrap_or(url)
+                    .to_owned()
+            } else if adding {
                 clean(&d["entry"])
             } else {
                 text(&d["entry"]).to_owned()
@@ -1564,6 +1739,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn points_widget_waits_for_the_queued_song_and_skips_the_checking_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        let poll = || get_request("/api/orders?after=0&poll=true");
+        {
+            let mut e = app.inner.lock();
+            e.received("one", "Alex", "raw search");
+            e.received("two", "Vic", "untrusted text");
+        }
+        assert_eq!(json_response(&router, poll()).await["events"], json!([]));
+        let song = json!({"title":"Matched song","artist":"Musician","duration":180.0,
+            "thumbnail":"https://i.ytimg.com/vi/abcdef12345/hqdefault.jpg",
+            "url":"https://www.youtube.com/watch?v=abcdef12345"});
+        {
+            let mut e = app.inner.lock();
+            e.commit_order("one".into(), "raw search".into(), Ok((song.clone(), None)));
+            e.reject_order("two", "blocked");
+        }
+        let batch = json_response(&router, poll()).await;
+        let events = batch["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["status"], "accepted");
+        assert_eq!(events[0]["user"], "Alex");
+        for field in ["title", "artist", "thumbnail"] {
+            assert_eq!(events[0][field], song[field]);
+        }
+        let state = json_response(&router, get_request("/api/state")).await;
+        assert_eq!(state["queue"][0]["eid"], events[0]["id"]);
+        assert_eq!(events[1]["status"], "rejected");
+        assert!(events[1].get("title").is_none());
+    }
+
+    #[tokio::test]
     async fn widget_stream_replays_in_order_and_only_exposes_accepted_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = App::new(dir.path());
@@ -1818,6 +2027,94 @@ mod tests {
         }
         assert_eq!(server.searches.lock().len(), MAX_SEARCHES);
         assert!(server.selected_track(&second, url, &settings).is_none());
+    }
+
+    #[tokio::test]
+    async fn wrapped_accepts_full_size_canvas_only_for_the_selected_session() {
+        let dir = tempfile::tempdir().unwrap();
+        store::write_json(
+            &dir.path().join("airtime.json"),
+            &json!([{
+                "id":"stream","ticket":1,"started":10,"last_seen":20,"ended":20,"tracks":[]
+            }]),
+        )
+        .unwrap();
+        let (app, _) = App::new(dir.path());
+        let instance = app.inner.lock().instance;
+        let router = router(app);
+        // Exercise the HTTP body limit and PNG envelope without decoding a bitmap.
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x048\0\0\x05F".to_vec();
+        bytes.resize(2_200_000, 0);
+        bytes.extend_from_slice(b"IEND\xaeB\x60\x82");
+        let upload = |id: &str| {
+            let mut req = post_request(
+                &format!("/api/wrapped?instance={instance}&session={id}"),
+                Value::Null,
+            );
+            req.headers_mut().insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("image/png"),
+            );
+            *req.body_mut() = Body::from(bytes.clone());
+            req
+        };
+        assert_eq!(json_response(&router, upload("expired")).await["ok"], false);
+        assert!(!dir.path().join("Wrapped").exists());
+        let saved = json_response(&router, upload("stream")).await;
+        assert_eq!(saved["ok"], true);
+        assert_eq!(
+            std::fs::read(saved["path"].as_str().unwrap()).unwrap(),
+            bytes
+        );
+    }
+
+    #[tokio::test]
+    async fn history_moderation_uses_recorded_identity_and_canonical_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let song = json!({"id":7,"status":"played","url":"https://youtu.be/0123456789a",
+            "user":"Alice","requester_id":"viewer42","title":"Test"});
+        store::write_json(&dir.path().join("history.json"), &json!([song])).unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        let instance = app.inner.lock().instance;
+        let command = |cmd, key: Value| {
+            post_request(
+                "/api/cmd",
+                json!({
+                    "instance":instance,"cmd":cmd,"hid":7,"name":"Other","minutes":10,"key":key
+                }),
+            )
+        };
+        let stale = post_request(
+            "/api/cmd",
+            json!({"cmd":"user_ban","instance":instance.wrapping_add(1),"hid":7,"minutes":0}),
+        );
+        assert_eq!(json_response(&router, stale).await["error"], restarted());
+        let result = json_response(&router, command("user_ban", Value::Null)).await;
+        assert_eq!(result["ok"], true);
+        let ban = &result["bans"][0];
+        assert_eq!(ban["name"], "Alice");
+        assert_eq!(ban["source"], "Twitch");
+        assert!(ban.get("uid").is_none());
+        assert!(ban["until"].as_u64().unwrap() > 0);
+        let cleared = json_response(&router, command("user_unban", ban["key"].clone())).await;
+        assert_eq!(cleared["bans"], json!([]));
+        let alias = "https://www.youtube.com/watch?v=0123456789a";
+        app.inner.lock().s["blacklist"] = json!([alias]);
+        for (cmd, expected) in [("bl_add", json!([alias])), ("bl_remove", json!([]))] {
+            assert_eq!(
+                json_response(&router, command(cmd, Value::Null)).await["ok"],
+                true
+            );
+            assert_eq!(app.inner.lock().s["blacklist"], expected);
+        }
+        let ledger = json_response(&router, command("airtime", Value::Null)).await;
+        assert_eq!(ledger["ok"], true);
+        assert_eq!(ledger["sessions"], json!([]));
+        let analysis = json_response(&router, get_request("/api/harmonic")).await;
+        assert_eq!(analysis["state"], "idle");
+        assert!(save_wrapped(dir.path().into(), b"not an image").is_err());
+        assert!(!dir.path().join("Wrapped").exists());
     }
 
     #[tokio::test]
@@ -2350,6 +2647,70 @@ mod tests {
         assert_eq!(e.s["obs_bridge"], false);
         assert_eq!(e.s["device_stream"], "");
         assert_eq!(e.s["widget_theme"], "island");
+    }
+
+    #[tokio::test]
+    async fn mix_settings_are_opt_in_validated_and_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app.clone());
+        let get = || get_request("/api/settings");
+        let post = |d| post_request("/api/settings", d);
+        let initial = json_response(&router, get()).await;
+        assert_eq!(initial["ducking_status"], "off");
+        assert!(initial["input_devices"].is_array());
+        assert_eq!(initial["crossfade_seconds"], 0);
+        assert_eq!(initial["crossfade_curve"], "auto");
+        assert_eq!(initial["crossfade_bass"], true);
+        assert_eq!(initial["crossfade_beat"], true);
+        for invalid in [
+            json!({"crossfade_seconds":-1}),
+            json!({"crossfade_seconds":11}),
+            json!({"crossfade_seconds":2.5}),
+            json!({"crossfade_curve":"unknown"}),
+            json!({"crossfade_beat":1}),
+            json!({"crossfade_bass":"false"}),
+            json!({"ducking":"true"}),
+            json!({"ducking_device":null,"ducking":true}),
+            json!({"ducking_monitor":"false"}),
+            json!({"ducking_threshold":-61}),
+            json!({"ducking_threshold":-9}),
+            json!({"ducking_reduction":2}),
+            json!({"ducking_reduction":31}),
+        ] {
+            let res = router.clone().oneshot(post(invalid)).await.unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(app.inner.lock().ducker().status(), "off");
+        let prefs = json!({
+            "ducking":true, "ducking_device":"fixture", "ducking_threshold":-45,
+            "ducking_reduction":16, "ducking_monitor":true, "crossfade_seconds":10,
+            "crossfade_curve":"rise", "crossfade_bass":false, "crossfade_beat":false
+        });
+        assert_eq!(
+            json_response(&router, post(prefs.clone())).await["ok"],
+            true
+        );
+        for saved in [
+            store::settings(dir.path()),
+            json_response(&router, get()).await,
+        ] {
+            for key in store::MIX_KEYS {
+                assert_eq!(saved[key], prefs[key], "{key}");
+            }
+        }
+        // App::new does not start the input worker or access a microphone.
+        let state = app.inner.lock().snapshot();
+        assert_eq!(state["ducking_status"], "connecting");
+        assert!(state.get("ducking_device").is_none());
+        let widget = app.inner.lock().widget_snapshot();
+        assert!(widget.get("ducking_status").is_none());
+        assert!(widget.get("ducking_device").is_none());
+        assert_eq!(
+            json_response(&router, post(json!({"ducking":false}))).await["ok"],
+            true
+        );
+        assert_eq!(app.inner.lock().ducker().status(), "off");
     }
 
     #[tokio::test]

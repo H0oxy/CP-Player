@@ -10,6 +10,8 @@
 
 [OBS Bridge and audio](bugs-bridge.md)
 
+[Crossfade](crossfade.md) · [BPM and keys](harmonic.md) · [Ducking](ducking.md) · [Viewer controls](interactions.md) · [Stream history](airtime.md)
+
 [OBS canvas placement](bugs-obs-canvas.md)
 
 [Widget transitions and seeking](bugs-widgets-082.md)
@@ -243,7 +245,7 @@ Numbers below refer to the December 20 audit of commit `6675d74`. See [Local lat
 
 - **Symptom** A second order could overwrite the first card. A failed video or level request could leave the widget stuck.
 - **Cause** Polling exposed only the last accepted song. Media errors and level request deadlines were missing.
-- **Fix** Send received, accepted and rejected updates over `/api/orders` with a stable numeric order ID and a 256-event replay window in 0.8.3. Show song details only after acceptance. Replace the current card for that order and queue other cards. Fall back to the cover for a failed playback session and time out stalled level requests.
+- **Fix** Use `/api/orders` with stable IDs and 256 events for replay. Twitch now skips the static checking card by keeping the initial query internal. Show the queued track on acceptance or a generic decline. Replace the current card for the same order and queue other cards. Fall back to the cover on playback failure and time out stalled level requests.
 - **Verification** Server tests cover cursor replay and data filtering. Node tests use the embedded scripts. An Edge fixture exercised EventSource, the visibility callback and paired notifications.
 
 ### Occupied port and inconsistent Windows bundles (8, 11)

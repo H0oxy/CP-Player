@@ -20,7 +20,7 @@ pub fn read_json(path: &Path, default: Value) -> Value {
         .unwrap_or(default)
 }
 
-fn prepare_json(
+pub(crate) fn prepare_json(
     path: &Path,
     data: &impl Serialize,
     format: impl serde_json::ser::Formatter,
@@ -147,6 +147,33 @@ pub fn try_settings(dir: &Path) -> Result<Value> {
     Ok(settings)
 }
 
+pub const MIX_KEYS: [&str; 9] = [
+    "crossfade_seconds",
+    "crossfade_curve",
+    "crossfade_bass",
+    "crossfade_beat",
+    "ducking",
+    "ducking_device",
+    "ducking_threshold",
+    "ducking_reduction",
+    "ducking_monitor",
+];
+
+pub fn valid_mix_option(key: &str, value: &Value) -> bool {
+    let within = |low, high| value.as_i64().is_some_and(|n| (low..=high).contains(&n));
+    match key {
+        "crossfade_seconds" => within(0, 10),
+        "crossfade_curve" => matches!(value.as_str(), Some("auto" | "fade" | "rise" | "linear")),
+        "crossfade_bass" | "crossfade_beat" | "ducking" | "ducking_monitor" => value.is_boolean(),
+        "ducking_threshold" => within(-60, -10),
+        "ducking_reduction" => within(3, 30),
+        "ducking_device" => value
+            .as_str()
+            .is_some_and(|name| name.len() <= 1024 && !name.contains(char::is_control)),
+        _ => false,
+    }
+}
+
 // Reading the port must not create files before this instance owns the listener.
 pub fn read_settings(dir: &Path) -> Result<(Value, bool)> {
     let path = dir.join("player.json");
@@ -155,6 +182,9 @@ pub fn read_settings(dir: &Path) -> Result<(Value, bool)> {
         "music_max_minutes": 10, "music_proxy": "",
         "music_sites": MUSIC_SITES, "donation_rules": crate::donations::Rules::default(),
         "device_self": "", "device_stream": "", "volume_self": 0.5, "volume_stream": 0.7,
+        "crossfade_seconds": 0, "crossfade_curve": "auto", "crossfade_bass": true, "crossfade_beat": true,
+        "ducking": false, "ducking_device": "",
+        "ducking_threshold": -36, "ducking_reduction": 12, "ducking_monitor": false,
         "widget_mode": "cover", "widget_theme": "island", "widget_expand": 8, "normalize": true, "orders_first": true,
         "obs_bridge": false, "obs_canvas": false, "obs_port": 4455,
         "cover_transition": true, "music_glow": false, "prefetch_count": 5,
@@ -170,8 +200,14 @@ pub fn read_settings(dir: &Path) -> Result<(Value, bool)> {
                     "Invalid player.json. Check your settings file and restart Luma.",
                 ),
             )?;
+            // A corrupted named input must not silently open the system microphone.
+            let bad_input = saved
+                .get("ducking_device")
+                .is_some_and(|v| !valid_mix_option("ducking_device", v));
             for (key, mut value) in saved {
                 let valid = match key.as_str() {
+                    "ducking" if bad_input => false,
+                    k if MIX_KEYS.contains(&k) => valid_mix_option(k, &value),
                     "obs_password" => false,
                     "port" | "obs_port" => value.as_u64().is_some_and(|n| (1..=65535).contains(&n)),
                     "volume_self" | "volume_stream" => {
@@ -651,6 +687,10 @@ impl Library {
         self.save_error.as_deref()
     }
 
+    pub(crate) fn write_pending(&self) -> bool {
+        self.dirty && self.path.is_some() && self.save_error.is_none()
+    }
+
     pub fn can_retry(&self) -> bool {
         self.save_error.is_some() && self.path.is_some()
     }
@@ -689,6 +729,40 @@ impl Library {
         }
         self.save();
         id
+    }
+
+    // Build the analysis copy off the playback path. The current playlist,
+    // order queue, personal cursor and source list are all independent.
+    pub(crate) fn save_mix(&mut self, name: &str, tracks: Vec<Value>) -> String {
+        let id = self.next_id.to_string();
+        self.next_id += 1;
+        self.lists.push(Playlist {
+            id: id.clone(),
+            name: name.chars().take(60).collect(),
+            pos: 0,
+            source: String::new(),
+            tracks: Arc::new(tracks),
+        });
+        self.save_later();
+        id
+    }
+
+    // The same broadcast always addresses the same personal playlist, even
+    // after a restart. Create it fully populated in one durable library edit.
+    pub(crate) fn save_broadcast(&mut self, id: &str, name: &str, tracks: Vec<Value>) -> usize {
+        if self.get(id).is_some() {
+            return self.add(id, tracks);
+        }
+        let count = tracks.len();
+        self.lists.push(Playlist {
+            id: id.into(),
+            name: name.chars().take(60).collect(),
+            pos: 0,
+            source: String::new(),
+            tracks: Arc::new(tracks),
+        });
+        self.save();
+        count
     }
 
     pub fn collection(&mut self, pid: &str, name: &str, source: &str) -> Option<String> {

@@ -1,8 +1,12 @@
 //! Queue ownership, player controls and order accounting.
 //! All state transitions hold the same short lock. No lock spans a network or audio wait.
+mod airtime;
 mod blacklist;
 mod handoff;
+mod harmonic;
 mod history;
+mod interact;
+mod mix;
 mod orders;
 mod playback;
 use crate::{
@@ -14,6 +18,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use handoff::{Mode, Selection};
+pub use interact::roulette_trigger;
 #[cfg(test)]
 use orders::order;
 pub use orders::{donation, queue_video, test_order, validate};
@@ -81,6 +86,7 @@ struct Entry {
     origin: Origin,
     meta: Value,
     user: String,
+    requester_id: String,
     ready: Ready,
     // Exact, accepted YouTube search. Never persisted or sent to the widget.
     search: Option<String>,
@@ -227,6 +233,8 @@ pub struct Engine {
     pub(crate) instance: u32,
     pub(crate) events: crate::server::OrderEvents,
     pub(crate) obs: crate::obs::Canvas,
+    airtime: airtime::Airtime,
+    harmonic: harmonic::Job,
     checking: HashMap<String, Entry>,
     checks: Vec<std::sync::Weak<orders::Check>>,
     traces: VecDeque<(u64, Instant)>,
@@ -264,6 +272,8 @@ pub struct Engine {
     added: Value,
     log: VecDeque<Value>,
     log_rev: u64,
+    mix: mix::Mix,
+    last_mix: Value,
     next_id: u64,
 }
 
@@ -273,6 +283,8 @@ impl Engine {
             instance: rand::random(),
             events: Default::default(),
             obs: Default::default(),
+            airtime: airtime::Airtime::load(dir),
+            harmonic: Default::default(),
             checking: HashMap::new(),
             checks: Vec::new(),
             traces: VecDeque::new(),
@@ -308,9 +320,12 @@ impl Engine {
             added: Value::Null,
             log: VecDeque::new(),
             log_rev: 1,
+            mix: Default::default(),
+            last_mix: Value::Null,
             next_id: 1,
         };
         engine.proxy = string(&engine.s, "music_proxy").into();
+        engine.ducker().configure(&engine.s);
         engine.load_history();
         engine
     }
@@ -326,6 +341,7 @@ impl Engine {
             origin,
             meta,
             user,
+            requester_id: String::new(),
             ready: Ready::default(),
             search: None,
             alternative: None,
@@ -361,6 +377,10 @@ impl Engine {
         }
     }
 
+    pub fn ducker(&self) -> crate::audio::duck::Ducker {
+        self.playback.ducker()
+    }
+
     pub fn sync_volume(&self) {
         self.playback.volume(
             self.s["volume_self"].as_f64().unwrap_or(0.5),
@@ -369,6 +389,7 @@ impl Engine {
     }
 
     pub fn wake(&self) {
+        self.mix.notify();
         self.events.state_changed();
         self.changed.notify_one();
     }
@@ -379,6 +400,7 @@ impl Engine {
     // A previous decoder finishing after a seek or replacement must never
     // finish the new entry, even when both entries refer to the same URL.
     fn interrupt(&mut self, pos: f64) {
+        self.close_airtime_segment();
         if let Some(item) = &mut self.current {
             item.heard += self.playback.heard();
         }
@@ -436,6 +458,9 @@ impl Engine {
             "oid":oid,"donation":donation,"reason":reason,
             "user":item.user,"title":string(&item.meta,"title"),"artist":string(&item.meta,"artist"),
             "thumbnail":string(&item.meta,"thumbnail"),"url":item.url(),"duration":item.duration()});
+        if !item.requester_id.is_empty() {
+            row["requester_id"] = json!(item.requester_id);
+        }
         if status == "pending"
             && let Some(reward) = &item.reward
         {
@@ -498,6 +523,7 @@ impl Engine {
             self.current.as_ref().map(|e| &e.origin),
             Some(Origin::Order(_))
         ) {
+            self.close_airtime_segment();
             let item = self.current.take().unwrap();
             self.interrupt(0.);
             self.record(
@@ -580,12 +606,22 @@ impl Engine {
         let mut items: Vec<_> = self.log.iter().rev().take(200).cloned().collect();
         let keys = store::track_keys(&items);
         let missing = self.lib.like_target().map(|p| p.missing_keys(&keys));
+        let blocked: HashSet<_> = self.s["blacklist"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|v| v.contains('/'))
+            .map(url_key)
+            .collect();
         for (row, key) in items.iter_mut().zip(&keys) {
+            row["blocked"] = json!(blocked.contains(key));
             if let Some(fields) = row.as_object_mut() {
                 fields.remove("oid");
                 fields.remove("decision");
                 fields.remove("broadcaster_id");
                 fields.remove("reward_id");
+                fields.remove("requester_id");
             }
             row["liked"] = Value::Bool(
                 !key.is_empty()
@@ -713,6 +749,7 @@ impl Engine {
     }
 
     fn take_next(&mut self) {
+        self.mix.notify();
         if let Some(o) = self.orders.pop_front() {
             let at = o.resume_at;
             self.select_entry(o, at);
@@ -1025,6 +1062,7 @@ impl Engine {
     }
 
     fn finish_current(&mut self, completed: bool) {
+        self.close_airtime_segment();
         let Some(e) = self.current.take() else { return };
         let played = e.heard + self.playback.heard();
         if completed || played > 5. {
@@ -1059,6 +1097,7 @@ impl Engine {
 
     fn failed(&mut self, reason: &str) {
         self.keep_priority();
+        self.close_airtime_segment();
         let Some(e) = self.current.take() else { return };
         self.interrupt(0.);
         if matches!(e.origin, Origin::Order(_) | Origin::Donation(_)) {
@@ -1097,6 +1136,7 @@ impl Engine {
         }
     }
     fn requeue(&mut self, at: f64) {
+        self.close_airtime_segment();
         if let Some(mut e) = self.current.take() {
             e.heard += self.playback.heard();
             match &e.origin {
@@ -1287,7 +1327,9 @@ impl Engine {
             "pause" => {
                 self.paused = !self.paused;
                 self.fails = 0;
-                self.interrupt(self.position + self.playback.resume_position());
+                let (played, fade) = self.playback.park();
+                self.interrupt(self.position + played);
+                self.playback.resume_fade(fade);
             }
             "seek" => {
                 if let Some(e) = &self.current {
@@ -1360,7 +1402,14 @@ impl Engine {
             }
             "hist_like" => {
                 result = if let Some(item) = self.log.iter().find(|x| x["id"] == d["hid"]) {
-                    self.lib.keep(item, name)
+                    self.lib.keep(
+                        item,
+                        if name.trim().is_empty() {
+                            crate::i18n::text("Избранное", "Favorites")
+                        } else {
+                            name
+                        },
+                    )
                 } else {
                     error("Нет в истории", "Not in history")
                 }
@@ -1647,9 +1696,12 @@ impl Engine {
         let boundary = self.personal_start();
         let mut queue = Vec::with_capacity(boundary);
         let mut personal = Vec::with_capacity(self.orders.len() - boundary);
+        let mut eta = self.request_delay();
         for item in &self.orders {
             if item.is_request() {
                 let mut view = item.view();
+                view["eta"] = json!(eta.map(f64::ceil));
+                eta = Self::after_request(eta, item);
                 if matches!(item.origin, Origin::Donation(Donation { test: true, .. })) {
                     view["donation_test"] = json!(true);
                 }
@@ -1663,6 +1715,8 @@ impl Engine {
             "next":next,"notices":self.notices,"rev":self.lib.rev,"active":self.lib.active,
             "active_name":active_name, "priority_eid":self.immediate().map(|e| e.id),
             "volume_self":self.s["volume_self"],"volume_stream":self.s["volume_stream"],
+            "ducking_status":self.ducker().status(),
+            "crossfade_seconds":self.s["crossfade_seconds"],
             "cover_transition":self.s["cover_transition"],"music_glow":self.s["music_glow"],
             "bridge":self.obs.bridge,"bridge_removing":self.obs.removal.is_some(),"glass_active":self.obs.bridge["drawing"]==true,
             "canvas":self.obs.views,"obs_status":self.obs.status,"obs_canvas":self.s["obs_canvas"],
@@ -1673,6 +1727,8 @@ impl Engine {
         state["now"] = self.now(true).unwrap_or_default();
         state["queue"] = Value::Array(queue);
         state["personal_queue"] = Value::Array(personal);
+        state["airtime_rev"] = json!(self.airtime.rev);
+        state["mix"] = self.mix.state();
         state["upcoming"] = Value::Array(upcoming);
         state["poster_cards"] = Value::Array(self.poster_cards());
         state["pending"] = self.pending_view().unwrap_or_default();
@@ -1688,6 +1744,7 @@ enum Failure {
 
 impl Engine {
     fn retry(&mut self, attempt: u8, error: &anyhow::Error) -> bool {
+        self.close_airtime_segment();
         let pos = self.position + self.playback.resume_position();
         let heard = self.playback.heard();
         crate::log(crate::tr!(
@@ -1744,6 +1801,13 @@ impl Engine {
 }
 
 pub async fn run(inner: Shared) {
+    tokio::select! {
+        _ = mix::run(inner.clone()) => {},
+        _ = run_playback(inner) => {},
+    }
+}
+
+async fn run_playback(inner: Shared) {
     let changed = inner.lock().changed.clone();
     loop {
         let generation = {

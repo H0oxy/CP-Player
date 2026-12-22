@@ -74,36 +74,64 @@ pub fn within(t: &Word, ms: u32) -> bool {
     v != 0 && now().wrapping_sub(v) < ms
 }
 pub fn get() -> Option<&'static Link> {
-    use std::sync::OnceLock;
-    static LINK: OnceLock<Option<&'static Link>> = OnceLock::new();
-    *LINK.get_or_init(|| {
-        #[cfg(windows)]
-        {
-            let name: Vec<u16> = r"Local\CPPlayerBridge_v1_04"
-                .encode_utf16()
-                .chain([0])
-                .collect();
-            // The kernel zeroes new sections. A mapping is held for the life of each
-            // process and contains only aligned atomics; no pointers or variable lengths.
-            unsafe {
-                let size = size_of::<Link>();
-                let h = CreateFileMappingW(-1, 0, 4, 0, size as u32, name.as_ptr());
-                if h == 0 {
-                    return None;
-                }
-                let view = MapViewOfFile(h, 6, 0, 0, size);
-                // Keep one handle open for the process lifetime. With only a view
-                // left the section can outlive its name and a later peer would
-                // open a separate mapping, depending on which app started first.
-                if view.is_null() {
-                    CloseHandle(h);
-                }
-                view.as_ref()
-            }
+    static LINK: std::sync::OnceLock<Option<&'static Link>> = std::sync::OnceLock::new();
+    *LINK.get_or_init(|| unsafe { mapping(r"Local\CPPlayerBridge_v1_04") })
+}
+
+// Leave the original layout, audio offsets and scene seqlock intact. An old
+// plug-in never publishes the second heartbeat, so its status stays unknown.
+#[repr(C)]
+#[derive(Default)]
+pub struct Broadcast {
+    pub pulse: Word,
+    pub ticket: std::sync::atomic::AtomicU64,
+}
+
+impl Broadcast {
+    // Called by the separately built OBS plug-in. The ticket is issued once
+    // per stream rather than once per heartbeat or per player connection.
+    #[allow(dead_code)]
+    pub fn publish(&self, active: bool) {
+        if !active {
+            self.ticket.store(0, SeqCst);
+        } else if self.ticket.load(SeqCst) == 0 {
+            let started = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            self.ticket.store(started.max(1), SeqCst);
         }
-        #[cfg(not(windows))]
-        {
-            None
+        self.pulse.store(now().max(1), SeqCst);
+    }
+}
+
+pub fn broadcast() -> Option<&'static Broadcast> {
+    static STATUS: std::sync::OnceLock<Option<&'static Broadcast>> = std::sync::OnceLock::new();
+    *STATUS.get_or_init(|| unsafe { mapping(r"Local\LumaBroadcast_v1") })
+}
+
+// SAFETY: Both peers must use the exact same repr(C) layout for a name,
+// consisting exclusively of aligned, zero-initializable atomic words.
+unsafe fn mapping<T>(_name: &str) -> Option<&'static T> {
+    #[cfg(windows)]
+    unsafe {
+        let name: Vec<u16> = _name.encode_utf16().chain([0]).collect();
+        let size = size_of::<T>();
+        let h = CreateFileMappingW(-1, 0, 4, 0, size as u32, name.as_ptr());
+        if h == 0 {
+            return None;
         }
-    })
+        let view = MapViewOfFile(h, 6, 0, 0, size).cast::<T>();
+        // Keep one handle open for the process lifetime. With only a view
+        // left the section can outlive its name and a later peer would
+        // open a separate mapping, depending on which app started first.
+        if view.is_null() {
+            CloseHandle(h);
+        }
+        view.as_ref()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }

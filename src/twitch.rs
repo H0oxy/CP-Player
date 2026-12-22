@@ -58,6 +58,7 @@ pub struct Twitch {
     commands: Arc<tokio::sync::Mutex<()>>,
     send_answers: Arc<Notify>,
     rescan: Arc<Notify>,
+    pub(crate) chat_changed: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -66,6 +67,7 @@ struct State {
     session: Option<JoinHandle<()>>,
     busy: bool,
     online: bool,
+    chat_online: bool,
     points_retry: Option<Arc<Notify>>,
     code: Value,
     rewards: Vec<Value>,
@@ -105,7 +107,7 @@ fn reward_body(d: &Value) -> Result<Value> {
     let cooldown = d["cooldown"].as_i64().unwrap_or(0).clamp(0, 604800);
     let mut body = json!({
         "title": title, "prompt": prompt, "cost": d["cost"].as_i64().unwrap_or(1).max(1),
-        "is_user_input_required": true, "is_global_cooldown_enabled": cooldown > 0
+        "is_user_input_required": d["no_input"] != true, "is_global_cooldown_enabled": cooldown > 0
     });
     if cooldown > 0 {
         body["global_cooldown_seconds"] = json!(cooldown);
@@ -120,6 +122,7 @@ fn reward_view(r: &Value) -> Value {
         "prompt":r["prompt"].as_str().unwrap_or(""),
         "enabled":r["is_enabled"].as_bool().unwrap_or(true),
         "auto_fulfill":r["should_redemptions_skip_request_queue"] == true,
+        "no_input":r["is_user_input_required"] == false,
         "cooldown": if gc["is_enabled"] == true { gc["global_cooldown_seconds"].as_u64().unwrap_or(0) } else { 0 }
     })
 }
@@ -132,6 +135,7 @@ impl Twitch {
             commands: Default::default(),
             send_answers: Default::default(),
             rescan: Default::default(),
+            chat_changed: Default::default(),
         }
     }
 
@@ -162,6 +166,7 @@ impl Twitch {
         let login = s.api.as_ref().map_or("", |api| api.login.as_str());
         json!({
             "login":login, "online":s.online, "busy":s.busy, "code":s.code, "client_id":client_id,
+            "chat_access":s.api.as_ref().is_some_and(|a|a.chat), "chat_online":s.chat_online,
             "rewards":s.rewards.iter().map(reward_view).collect::<Vec<_>>(),
             "unlinked":s.unlinked.iter().map(reward_view).collect::<Vec<_>>(),
             "points_unavailable":s.points_retry.is_some(), "unsaved":s.unsaved
@@ -206,6 +211,7 @@ impl Twitch {
                 Ok(Some(api)) => {
                     tokio::select! {
                         _ = this.listen(&api) => (),
+                        _ = this.chat_loop(&api) => unreachable!(),
                         _ = this.check_token(&api) => (),
                         _ = this.send_loop(&api) => unreachable!(),
                         _ = this.persist_login(&api) => unreachable!(),
@@ -232,6 +238,7 @@ impl Twitch {
 
     async fn connect(&self, cid: String, interactive: bool) -> Result<Option<Arc<Api>>> {
         let mut api = Api::new(cid, self.path())?;
+        api.request_chat = self.engine.lock().s["interaction"]["enabled"] == true;
         if !self.login(&mut api, interactive).await? {
             return Ok(None);
         }

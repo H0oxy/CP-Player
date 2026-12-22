@@ -1,8 +1,11 @@
 use super::*;
 use music::timing;
 
+mod crossfade;
+
 pub(super) struct Start {
     pcm: crate::media::Prepared,
+    continuation: Option<(crate::audio::Output, usize)>,
     track: Arc<Track>,
     key: String,
     local: bool,
@@ -155,6 +158,7 @@ async fn prepare(
         timing(item.trace(), "first_pcm");
         return Ok(Start {
             pcm,
+            continuation: None,
             track,
             key,
             local,
@@ -303,6 +307,7 @@ async fn attempt(
     };
     let Start {
         pcm,
+        continuation,
         track,
         key,
         local,
@@ -359,26 +364,60 @@ async fn attempt(
         }
         (e.cache.clone(), e.s.clone(), e.playback.clone())
     };
-    let notify = inner.clone();
+    let notify = Arc::downgrade(inner);
     let backup = crate::media::Backup {
         cache: &cache,
         key: &key,
         gain,
         probed: Default::default(),
     };
-    let play = pcm.play(
-        playback.clone(),
-        &settings,
-        move |text| notify.lock().notice(text),
-        &backup,
-        || {
+    let play = async {
+        let overlap = crossfade::seconds(&item, &settings);
+        playback.reserve_tail(overlap);
+        let mut out = pcm
+            .play(
+                playback.clone(),
+                &settings,
+                move |text| {
+                    if let Some(inner) = notify.upgrade() {
+                        inner.lock().notice(text);
+                    }
+                },
+                &backup,
+                continuation,
+            )
+            .await?;
+        let mix_settings = if expected > 0. {
             let mut e = inner.lock();
-            if e.generation == generation {
-                e.draining = true;
-                e.changed.notify_one();
+            if e.generation != generation {
+                return Ok(());
             }
-        },
-    );
+            e.draining = true;
+            e.changed.notify_one();
+            (crossfade::seconds(&item, &e.s) > 0.
+                && ["device_self", "device_stream", "music_proxy"]
+                    .iter()
+                    .all(|k| e.s[*k] == settings[*k]))
+            .then(|| e.s.clone())
+        } else {
+            None
+        };
+        if let Some(mix) = mix_settings {
+            if crossfade::drain(inner, generation, &mix, out, &playback, expected - seek).await? {
+                return Ok(());
+            }
+        } else {
+            out.finish().await?;
+        }
+        crate::media::check_duration(
+            seek + playback.played(),
+            if expected > 0. {
+                expected
+            } else {
+                backup.duration()
+            },
+        )
+    };
     tokio::pin!(play);
     // Fast starts defer the full download until the first output. A slow
     // YouTube open may already have started the same job in prepare().

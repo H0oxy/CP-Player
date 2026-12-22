@@ -193,6 +193,10 @@ fn reward_options() -> Result<()> {
     assert_eq!(body["cost"], 1);
     assert_eq!(body["global_cooldown_seconds"], 30);
     assert_eq!(body["is_user_input_required"], true);
+    assert_eq!(
+        reward_body(&json!({"title":"Spin","no_input":true}))?["is_user_input_required"],
+        false
+    );
     assert_ne!(body["prompt"], "");
     assert!(reward_body(&json!({"title":"  "})).is_err());
     Ok(())

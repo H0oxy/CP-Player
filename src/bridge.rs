@@ -122,15 +122,18 @@ fn deploy(dir: &Path) -> Result<()> {
     replace_dll(dir, old.is_some())
 }
 
-// Only pre-migration plug-ins lack this import. Do not downgrade a newer
-// build, reinstall a removed plug-in or create a second DLL on upgrade.
+// Recognize the two previous generations without downgrading later builds,
+// reinstalling a removed plug-in or creating a second DLL on upgrade.
 #[cfg(windows)]
 fn upgrade_existing(dir: &Path) -> Result<bool> {
     let Some(old) = removal::checked_file(dir)? else {
         return Ok(false);
     };
-    const IMPORT: &[u8] = b"obs_source_set_name\0";
-    if old == DLL || old.windows(IMPORT.len()).any(|s| s == IMPORT) {
+    const BEFORE_STATUS: &[u8] =
+        b"Luma: Liquid Glass, canvas positioning and direct music output\0";
+    const RENAME: &[u8] = b"obs_source_set_name\0";
+    let has = |needle: &[u8]| old.windows(needle.len()).any(|s| s == needle);
+    if old == DLL || (has(RENAME) && !has(BEFORE_STATUS)) {
         return Ok(false);
     }
     replace_dll(dir, true)?;
@@ -244,11 +247,20 @@ fn read_scene(l: &link::Link) -> Option<(Value, &'static str, bool)> {
 // Do not let a second Portable instance write to another player's cable.
 static PLAYER_PORT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+fn ticket(status: Option<&link::Broadcast>) -> Option<u64> {
+    let status = status?;
+    link::within(&status.pulse, 400).then(|| status.ticket.load(SeqCst))
+}
+
 pub fn sync(e: &mut Engine) {
-    let Some(l) = link::get() else { return };
+    let Some(l) = link::get() else {
+        e.observe_broadcast(None);
+        return;
+    };
     let port = e.s["port"].as_u64().unwrap_or(8735) as u32;
     if link::recent(&l.player) && l.port.load(SeqCst) != port {
         PLAYER_PORT.store(0, SeqCst);
+        e.observe_broadcast(None);
         if e.obs.status != "busy" {
             e.obs.status = "busy";
             e.obs.bridge = json!({"installed":true});
@@ -264,10 +276,21 @@ pub fn sync(e: &mut Engine) {
     l.port.store(port, SeqCst);
     l.player.store(link::now(), SeqCst);
     PLAYER_PORT.store(port, SeqCst);
-    let Some((mut views, mut status, eligible)) = read_scene(l) else {
+    let connected = link::recent(&l.obs);
+    let live = if connected {
+        ticket(link::broadcast())
+    } else {
+        None
+    };
+    e.observe_broadcast(live);
+    let scene = if connected {
+        read_scene(l)
+    } else {
+        Some((Value::Null, "offline", false))
+    };
+    let Some((mut views, mut status, eligible)) = scene else {
         return;
     };
-    let connected = link::recent(&l.obs);
     let api = connected && l.api.load(SeqCst) == 1;
     let shader = api && l.shader.load(SeqCst) == 1;
     let glass = eligible && shader;
@@ -282,7 +305,7 @@ pub fn sync(e: &mut Engine) {
     if e.s["obs_canvas"] != true {
         views = Value::Null
     }
-    let info = json!({"installed":true,"online":connected,"api":api,"shader":shader,"glass":glass,
+    let info = json!({"installed":true,"online":connected,"streaming":live.map(|id|id!=0),"api":api,"shader":shader,"glass":glass,
         "drawing":requested && link::recent(&l.rendered),"audio":audio,"receiving":connected && active});
     if e.obs.bridge != info || e.obs.views != views || e.obs.status != status {
         e.obs.bridge = info;
@@ -409,6 +432,28 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn broadcast_ticket_requires_a_fresh_status_from_a_compatible_bridge() {
+        assert_eq!(ticket(None), None);
+        let status = link::Broadcast::default();
+        assert_eq!(ticket(Some(&status)), None);
+        status.publish(false);
+        assert_eq!(ticket(Some(&status)), Some(0));
+        status.publish(true);
+        assert!(ticket(Some(&status)).unwrap() > 0);
+        status.ticket.store(123, SeqCst);
+        status.publish(true);
+        assert_eq!(ticket(Some(&status)), Some(123));
+        status.pulse.store(link::now().wrapping_sub(500), SeqCst);
+        assert_eq!(ticket(Some(&status)), None);
+        status.publish(false);
+        assert_eq!(ticket(Some(&status)), Some(0));
+        status.publish(true);
+        assert_ne!(ticket(Some(&status)), Some(123));
+    }
+
     #[test]
     fn source_lookup_keeps_both_locales_and_existing_scenes() {
         for audio in [false, true] {

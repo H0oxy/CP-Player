@@ -414,6 +414,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn upgrade_recognizes_the_last_luma_bridge_without_stream_status() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("plugins/luma-bridge");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dll_path(&dir);
+        let mut old = vec![0; 64];
+        old[..2].copy_from_slice(b"MZ");
+        old[60..].copy_from_slice(&64u32.to_le_bytes());
+        old.extend_from_slice(b"PE\0\0\x64\x86Luma Bridge\0Luma: Liquid Glass, canvas positioning and direct music output\0cp_player_glass\0cp_player_cable\0obs_module_load\0obs_source_set_name\0");
+        fs::write(&path, old).unwrap();
+        assert!(super::super::upgrade_existing(&dir).unwrap());
+        assert_eq!(fs::read(path).unwrap(), DLL);
+        assert!(!super::super::upgrade_existing(&dir).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn recognizes_rebuilt_bridge_but_refuses_a_change_after_confirmation() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("plugins/luma-bridge");

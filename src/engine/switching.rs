@@ -20,6 +20,108 @@ async fn live(inner: &Shared, url: &str) -> Playback {
 }
 
 #[tokio::test]
+#[ignore = "Two loopback WAV streams, FFmpeg and muted Windows audio"]
+async fn crossfade_reuses_the_output_counts_the_intro_and_survives_pause() {
+    let seconds = std::env::var("CP_PLAYER_CROSSFADE_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(1)
+        .clamp(1, 10);
+    let duration = seconds * 3;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let a = format!("{base}/a.wav");
+    let b = format!("{base}/b.wav");
+    let routes = Router::new().route(
+        "/{name}",
+        get(
+            move |axum::extract::Path(name): axum::extract::Path<String>,
+                  headers: axum::http::HeaderMap| async move {
+                let channel = usize::from(name == "b.wav");
+                let mut bytes = wav(44100 * duration);
+                for (i, pair) in bytes[44..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    if channel == 1 && i < 8820 {
+                        continue;
+                    }
+                    let phase =
+                        i as f64 * std::f64::consts::TAU * if channel == 0 { 440. } else { 880. }
+                            / 44100.;
+                    pair[channel * 2..channel * 2 + 2]
+                        .copy_from_slice(&((phase.sin() * 8500.) as i16).to_le_bytes());
+                }
+                wav_response(headers, &bytes)
+            },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    {
+        let mut e = app.inner.lock();
+        e.s["volume_self"] = json!(0.);
+        e.s["volume_stream"] = json!(0.);
+        e.s["crossfade_seconds"] = json!(seconds);
+        e.s["normalize"] = json!(seconds > 1);
+        e.s["device_stream"] = json!(crate::audio::devices()[0]);
+        let mut old = regression::local(&mut e, Origin::Manual, a.clone());
+        let mut new = regression::local(&mut e, Origin::Manual, b.clone());
+        for item in [&mut old, &mut new] {
+            item.meta["duration"] = json!(duration);
+            let ready = Arc::get_mut(&mut item.ready).unwrap().get_mut().unwrap();
+            Arc::get_mut(ready.as_mut().unwrap()).unwrap().meta["duration"] = json!(duration);
+        }
+        e.select_entry(old, 0.);
+        e.orders.push_back(new);
+    }
+    let worker = tokio::spawn(run(app.inner.clone()));
+    let before = live(&app.inner, &a).await;
+    sleep(Duration::from_secs(u64::from(2 * (seconds - 1)))).await;
+    let after = live(&app.inner, &b).await;
+    sleep(Duration::from_millis(330)).await;
+    let overlap = app.inner.lock().last_mix["seconds"]
+        .as_f64()
+        .expect("expected overlap");
+    let interval = after
+        .callback_times(false)
+        .0
+        .duration_since(before.callback_times(false).1);
+    println!("Actual overlap {overlap:.4} s. Last old to first new callback {interval:?}");
+    assert!((overlap - f64::from(seconds)).abs() < 0.13);
+    assert!((before.played() + overlap - f64::from(duration)).abs() < 0.01);
+    assert!(interval < Duration::from_millis(100));
+    let paused = {
+        let mut e = app.inner.lock();
+        assert!((e.position - 0.16).abs() < 0.011);
+        assert!(e.playback.crossfade_active());
+        assert!(e.orders.is_empty());
+        e.command(&json!({"cmd":"pause"}));
+        e.position
+    };
+    sleep(Duration::from_millis(160)).await;
+    {
+        let mut e = app.inner.lock();
+        assert!(e.paused);
+        assert_eq!(e.elapsed(), paused);
+        e.command(&json!({"cmd":"pause"}));
+    }
+    let resumed = live(&app.inner, &b).await;
+    assert!(resumed.crossfade_active());
+    timeout(Duration::from_secs(u64::from(duration) + 3), async {
+        while app.inner.lock().current.is_some() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!((paused + resumed.played() - f64::from(duration)).abs() < 0.04);
+    assert_eq!(resumed.inserted_silence(), 0);
+    assert_eq!(app.inner.lock().previous.len(), 2);
+    assert!(replies.try_recv().is_err());
+    worker.abort();
+    server.abort();
+}
+
+#[tokio::test]
 #[ignore = "Transition timing with FFmpeg, loopback and muted Windows audio"]
 async fn switch_latency() {
     let dir = tempfile::tempdir().unwrap();

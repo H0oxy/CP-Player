@@ -1,3 +1,4 @@
+mod chat;
 use super::{Api, MAX_ORDERS, Twitch};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{StreamExt, stream};
@@ -412,9 +413,10 @@ impl Twitch {
             return None;
         }
         let (user, text) = viewer(event);
-        self.engine
-            .lock()
-            .receive_twitch(oid, &user, &text, Some(super::Reward::new(&api, rid)));
+        let mut engine = self.engine.lock();
+        engine.receive_twitch(oid, &user, &text, Some(super::Reward::new(&api, rid)));
+        let selection = engine.prepare_redemption(oid, event["user_id"].as_str(), rid, text);
+        drop(engine);
         let early = {
             let mut state = self.state.lock();
             let ids = &mut state.fulfilled_before_add;
@@ -425,6 +427,12 @@ impl Twitch {
         if early || fulfilled {
             self.confirm(oid, true);
         }
-        Some((oid.to_owned(), text))
+        match selection {
+            Ok(query) => Some((oid.to_owned(), query)),
+            Err(error) => {
+                self.engine.lock().reject_order(oid, &error.to_string());
+                None
+            }
+        }
     }
 }

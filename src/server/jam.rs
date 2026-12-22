@@ -144,6 +144,14 @@ pub(super) fn add(server: &Server, d: &Value) -> Json<Value> {
     }) else {
         return expired();
     };
+    if d["cmd"] == "mix_start" {
+        let mut tracks = search.tracks.clone();
+        filter(&e, &mut tracks);
+        if tracks.is_empty() {
+            return expired();
+        }
+        return response(e.start_mix(search.jam.clone().unwrap(), tracks));
+    }
     let Some(urls) = d["urls"]
         .as_array()
         .filter(|u| !u.is_empty() && u.len() <= search.tracks.len())

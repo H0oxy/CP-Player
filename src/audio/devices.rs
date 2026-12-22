@@ -72,6 +72,30 @@ pub(super) struct Devices {
 }
 
 impl Devices {
+    // Both callbacks take this lock. The route switches between two complete
+    // blocks without closing the device or dropping an already queued mirror.
+    pub(super) fn transition(
+        &self,
+        current: &Playback,
+        next: &Playback,
+        swap: impl FnOnce(&mut Buffers, &mut Buffers) -> bool,
+    ) -> bool {
+        let mut route = self.route.lock();
+        if !route.reusable
+            || !route
+                .active
+                .as_ref()
+                .is_some_and(|p| Arc::ptr_eq(&p.buffers, &current.buffers))
+        {
+            return false;
+        }
+        if !swap(&mut current.buffers.lock(), &mut next.buffers.lock()) {
+            return false;
+        }
+        route.active = Some(next.clone());
+        true
+    }
+
     fn checkout(playback: &Playback, own: &str, stream: &str) -> Option<Arc<Self>> {
         let idle = playback.idle.as_ref()?;
         let devices = std::mem::take(&mut *idle.lock()).upgrade()?;

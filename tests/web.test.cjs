@@ -70,6 +70,7 @@ async function page(name, data, globals = {}) {
   });
   vm.runInContext(readFileSync(join(__dirname,"../web/music-meter.js"),"utf8"),context);
   if (name === "panel") vm.runInContext(readFileSync(join(__dirname,"../web/panel-i18n.js"),"utf8"),context);
+  if (name === "panel") vm.runInContext(readFileSync(join(__dirname,"../web/studio.js"),"utf8"),context);
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
   await new Promise(resolve => setImmediate(resolve));
   return {get, timers, posts, tick: context.tick, run: expr => vm.runInContext(expr, context)};
@@ -556,7 +557,19 @@ test("wave highlights follow the current artwork even when the previous image lo
   assert.deepEqual(palette(), fallback);
 });
 
-test("widget shows an order immediately, updates it in place and queues the next one", async () => {
+test("a Channel Points decision opens the animated song card without an earlier receipt", async () => {
+  const state={instance:7,widget:"cover",orders_seq:0,cover_transition:true,
+    now:{eid:3,playing:true,title:"Current",duration:90,elapsed:12}};
+  const {get,run,posts}=await page("widget",{"/api/state":state});
+  assert.notEqual(get("island").dataset.state,"notice");
+  run('receive({seq:1,id:4,status:"accepted",user:"Alex",title:"Matched song",artist:"Musician",thumbnail:"ok.jpg"})');
+  assert.equal(get("n-label").textContent,"Добавлен трек");
+  assert.equal(get("n-title").textContent,"Matched song");
+  assert.ok(get("island").classList.contains("arrival"));
+  assert.deepEqual(posts,[{instance:7,id:4,status:"accepted"}]);
+});
+
+test("the widget can still update a pending donation in place and queue the next one", async () => {
   let events;
   class EventSource {
     constructor(url) { this.url = url; events = this; }
@@ -959,6 +972,81 @@ test("settings cannot be saved before loading, on failure or from a superseded r
   get("s-youtube").checked = false;
   await change();
   assert.deepEqual(posts[2].music_sites, ["soundcloud.com"]);
+});
+
+test("history moderation targets a real history row and keeps the heart last",async()=>{
+  const data={"/api/state":{instance:23,rev:1,hist:2,queue:[],notices:[]},
+    "/api/history":{instance:23,rev:2,library_rev:1,items:[{id:12,user:"Vera",title:"Song",url:"https://youtu.be/0123456789a",time:5}]},
+    "/api/cmd":{ok:true}};
+  const {run,get,posts}=await page("panel",data);
+  await run("tab='hist'; loadHistory()");
+  const row=get("hist-list").firstChild;
+  const ban=row.children.find(b=>b?.classList?.contains("stop"));
+  await ban.onclick();
+  assert.deepEqual(posts[0],{cmd:"bl_add",instance:23,hid:12});
+  await run('Studio.restrict("Vera",{instance:23,hid:12})');
+  await get("menu-items").firstChild.onclick();
+  assert.deepEqual(posts[1],{cmd:"user_ban",instance:23,hid:12,minutes:10});
+});
+
+test("ETA updates do not replace the draggable row, and stopping Jam uses its epoch",async()=>{
+  const state={instance:33,rev:1,notices:[],queue:[{eid:21,user:"A",kind:"order",eta:71,title:"Song"}],
+    mix:{epoch:13,title:"Seed"}};
+  const {get,posts,tick}=await page("panel",{"/api/state":state,"/api/cmd":{ok:true}});
+  const row=get("queue").firstChild;
+  assert.match(row.etaLabel.textContent,/1:11/);
+  state.queue[0].eta=69;
+  await tick();
+  assert.equal(get("queue").firstChild,row);
+  assert.match(row.etaLabel.textContent,/1:09/);
+  await get("mix-running").lastChild.onclick();
+  assert.deepEqual(posts[0],{cmd:"mix_stop",epoch:13,instance:33});
+});
+
+test("stream history exports the selected OBS session without sending track URLs",async()=>{
+  const state={instance:42,rev:1,notices:[],queue:[],hist:2,airtime_rev:1};
+  const data={"/api/state":state,"/api/history":{instance:42,items:[],rev:2,library_rev:1},
+    "/api/cmd":{ok:true,streaming:true,instance:42,sessions:[{id:"one",started:100,count:4,seconds:28,top_tracks:[]}]}};
+  const {get,posts,run}=await page("panel",data);
+  await run("tab='hist';loadHistory()");
+  await get("air-tab").onclick();
+  const controls=get("airtime").children.find(r=>r?.classList?.contains("stream-actions"));
+  data["/api/cmd"]={ok:true,id:"live-one",added:4};
+  await controls.firstChild.onclick();
+  const op=posts.find(p=>p.cmd==="airtime_save");
+  assert.equal(op.session,"one");
+  assert.equal(op.instance,42);
+  assert.ok(!op.tracks);
+});
+
+test("a completed mix offers a one-click crossfade without changing any other setting",async()=>{
+  const data={"/api/state":{instance:22,rev:3,queue:[],notices:[],crossfade_seconds:0},
+    "/api/library":{rev:3,active:"x",blacklist:[],lists:[{id:"x",name:"Work",tracks:[{url:"a"},{url:"b"}]}]},
+    "/api/harmonic":{state:"done",pid:"x",result_pid:"copy",analyzed:2,total:2,job:3},
+    "/api/settings":{ok:true}};
+  const {get,run,posts}=await page("panel",data);
+  await run("openPlaylist('x')");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(posts,[]);
+  await get("mix-order").lastChild.lastChild.onclick();
+  assert.deepEqual(posts,[{instance:22,crossfade_seconds:6}]);
+});
+
+test("smart ordering is opt-in and targets the exact source playlist",async()=>{
+  const data={"/api/state":{instance:22,rev:3,queue:[],notices:[]},
+    "/api/library":{rev:3,active:"x",blacklist:[],lists:[{id:"x",name:"Work",tracks:[{url:"a"},{url:"b"}]}]},
+    "/api/harmonic":{state:"idle"},"/api/cmd":{ok:true,state:"running",job:4,total:2,processed:0}};
+  const {get,run,posts}=await page("panel",data);
+  await run("openPlaylist('x')");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(posts,[]);
+  const controls=get("mix-order").firstChild;
+  controls.firstChild.value="bpm";
+  await controls.lastChild.onclick();
+  assert.deepEqual(posts[0],{cmd:"harmonic_start",instance:22,pid:"x",mode:"bpm"});
+  await controls.lastChild.onclick();
+  assert.equal(posts[1].cmd,"harmonic_cancel");
+  assert.equal(posts[1].job,4);
 });
 
 test("history updates hearts when only the library changes and sends the displayed revision", async () => {

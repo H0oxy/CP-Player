@@ -23,9 +23,9 @@ and one player with Bridge enabled.
 
 Updating the player left the previously installed DLL and existing scene
 labels unchanged. With Bridge enabled, Luma checks the installed DLL once
-the connection is offline. It upgrades a recognized pre-migration build in
-place. A missing file, unrelated DLL or build with the rename API stays
-untouched.
+the connection is offline. It upgrades a recognized pre-migration build or
+the previous Luma build without [stream status](airtime.md) in place.
+A missing file, unrelated DLL or newer build stays untouched.
 
 On the OBS UI thread the plug-in waits until streaming and recording are
 inactive. It renames only the old default music source with the cable ID

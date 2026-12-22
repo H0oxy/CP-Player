@@ -178,8 +178,8 @@ footer { margin-top: 32px; font-size: 15px }
       <span><small>In OBS</small>Mixer</span>
     </div>
   </figure>
-  <p lang="ru">Эта схема рассчитана на один компьютер. Для обычного прослушивания достаточно <a href="#start">запустить плеер</a>. Twitch понадобится только для заказов за баллы канала.</p>
-  <p lang="en">This setup uses one computer. To listen on your own, just <a href="#start">start the player</a>. You only need Twitch for Channel Points requests.</p>
+  <p lang="ru">Эта схема рассчитана на один компьютер. Для обычного прослушивания достаточно <a href="#start">запустить плеер</a>. Twitch понадобится для заказов за баллы канала и команд чата.</p>
+  <p lang="en">This setup uses one computer. To listen on your own, just <a href="#start">start the player</a>. Twitch is needed for Channel Points requests and chat commands.</p>
 </header>
 
 <section id="start">
@@ -210,6 +210,18 @@ footer { margin-top: 32px; font-size: 15px }
   <p lang="en">Luma prepares the start of the next 3–5 tracks in advance. If you press <b>Next</b> before a track is ready, the current song keeps playing. The next title appears beside the bars and an indicator appears on its artwork in the list. Press Next again to select the following track. A request that hasn’t started stays in the queue while you wait.</p>
   <p lang="ru">Закрытие вкладки оставляет плеер работать. Чтобы полностью его закрыть, нажмите правой кнопкой на значок в трее и выберите <b>«Выход»</b>.</p>
   <p lang="en">Closing the browser tab leaves Luma running. To close Luma, right-click the tray icon and choose <b>Quit</b>.</p>
+</section>
+
+<section id="mix">
+  <h2><span lang="ru">Микс, переходы и голос</span><span lang="en">Mixes, transitions and your voice</span></h2>
+  <p lang="ru">Откройте плейлист с двумя или более треками. Выберите <b>«Умный микс» → «Создать»</b>. Luma проанализирует начало и конец каждого трека и подберёт соседей по темпу, тональности и звучанию на стыке. Можно отсортировать и только по BPM. Результат появится в отдельном плейлисте. Темп и тональность определяются приблизительно.</p>
+  <p lang="en">Open a playlist with at least two songs. Select <b>Smart mix → Create</b>. Luma samples each opening and ending to find neighbors with compatible tempo, key and transitions. You can also sort just by BPM. The result is a separate playlist. Tempo and key are estimates.</p>
+  <p lang="ru">Включите кроссфейд у готового микса или в <b>«Настройки» → «Воспроизведение» → «Умный кроссфейд»</b>. Выберите максимальную длительность, кривую громкости, смену баса и совмещение ударов. При автоматической смене личных треков плеер может пропустить тишину на стыке. Темп, высота звука и границы заказов зрителей сохраняются.</p>
+  <p lang="en">Enable crossfade on the finished mix or in <b>Settings → Playback → Smart crossfade</b>. Set the maximum overlap, volume curve, bass swap and beat alignment. Luma can skip quiet gaps during automatic transitions between personal tracks. It preserves speed, pitch and viewer request boundaries.</p>
+  <p lang="ru">В окне <b>«Джем»</b> включите бесконечный джем, чтобы пополнять личную очередь похожими треками. Кнопка «Стоп» уберёт из очереди оставшиеся рекомендации этого джема.</p>
+  <p lang="en">Start <b>Endless Jam</b> in the Jam window to keep adding similar tracks to your personal queue. Stop clears the remaining recommendations from that Jam.</p>
+  <p lang="ru">В <b>«Приглушение при речи»</b> выберите микрофон и порог выше фонового шума. Luma реагирует на уровень звука. Выключение микрофона в OBS не отключает этот вход. На общем выходе тише станет и у вас, и у зрителей.</p>
+  <p lang="en">In the playback settings, select a microphone and set the ducking threshold above room noise. Luma detects sound level even if the microphone is muted in OBS. A shared audio output lowers music for you and the audience together.</p>
 </section>
 
 <section id="outputs">
@@ -426,6 +438,18 @@ footer { margin-top: 32px; font-size: 15px }
     <p lang="ru">Передавайте один и тот же уникальный номер оплаты при повторной доставке. Ответ <code>accepted: true</code> означает, что запрос поступил на проверку трека. Поле <code>duplicate: true</code> означает повтор.</p>
     <p lang="en">Reuse the same unique payment ID on each delivery attempt. A response with <code>accepted: true</code> means the track has entered validation. The field <code>duplicate: true</code> identifies a repeat delivery.</p>
   </details>
+</section>
+
+<section id="audience">
+  <h2><span lang="ru">Зрители и история эфира</span><span lang="en">Viewers and stream history</span></h2>
+  <p lang="ru">В <b>«Истории»</b> нажмите сердце или значок запрета у трека. Нажмите имя зрителя для мута или постоянного запрета на новые заказы. В списке блокировок можно снять запрет. Для донатов проверяется имя на площадке. Возврат денег автоматически не выполняется.</p>
+  <p lang="en">In <b>History</b>, use the heart or block icon on a song. Click a viewer name to mute or block future requests. Remove restrictions in the viewer blocklist. Donor names are matched per service. Blocking does not refund donations.</p>
+  <p lang="ru">Откройте <b>«Настройки» → «Чат и рулетка»</b>. Для рулетки выберите плейлист, включите баллы или донаты и задайте слово, например <b>!рулетка</b>. Укажите его целиком в сообщении заказа. Для баллов можно выбрать отдельную награду. Для донатов действуют ваши правила по сумме.</p>
+  <p lang="en">Open <b>Settings → Chat and roulette</b>. Select a playlist, enable points or donations and choose a trigger such as <b>!spin</b>. Use it as the entire request message. You can also choose a dedicated reward for points. Your donation amount rules still apply.</p>
+  <p lang="ru">Настройте названия команд, права, паузы и ответы, затем сохраните. Если Twitch запросит новые разрешения, завершите заказы за баллы и войдите снова. Команда <b>!когда</b> сообщает зрителю место и примерное время до его заказа за баллы.</p>
+  <p lang="en">Set command names, permissions, cooldowns and replies, then save. If Twitch needs new permissions, finish pending points requests and sign in again. By default <b>!when</b> reports a viewer’s queue position and estimated wait for a points request.</p>
+  <p lang="ru">В <b>«История» → «Эфиры»</b> установите Bridge по подсказке и перезапустите OBS. Во время трансляции Luma автоматически запоминает прозвучавшие треки. Выберите эфир и сохраните плейлист или карточку Luma Wrapped. PNG появится в папке <b>Wrapped</b> рядом с плеером.</p>
+  <p lang="en">In <b>History → Streams</b>, install Bridge if prompted and restart OBS. Luma logs music automatically while streaming. Choose a broadcast to save a playlist or a Luma Wrapped card. The PNG goes in the <b>Wrapped</b> folder beside the player.</p>
 </section>
 
 <section id="help">
