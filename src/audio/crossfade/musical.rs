@@ -35,7 +35,7 @@ fn verse(bpm: usize, tail: bool, before: f64, after: f64, beats: f64) -> Vec<u8>
 fn four_bars_fit_a_slow_build_without_overriding_the_selected_limit() {
     let old = verse(90, true, 1., 0.4, 8.);
     let new = verse(84, false, 0.9, 1., 8.);
-    let plan = Plan::new(&old, &new, 12 * RATE, &json!({})).unwrap();
+    let plan = Plan::new(&old, &new, 12 * RATE).unwrap();
     assert_eq!(plan.info["style"], "build", "{}", show(&plan));
     assert!(
         (plan.frames as f64 / RATE as f64 - (16. * 60. / 84. + 0.06)).abs() < 0.05,
@@ -45,7 +45,7 @@ fn four_bars_fit_a_slow_build_without_overriding_the_selected_limit() {
     let attack =
         plan.info["pivot"].as_f64().unwrap() + plan.info["bass_width"].as_f64().unwrap() / 2.;
     assert!((attack * plan.frames as f64 / RATE as f64 - (8. * 60. / 84. + 0.06)).abs() < 0.025);
-    let short = Plan::new(&old, &new, 5 * RATE, &json!({})).unwrap();
+    let short = Plan::new(&old, &new, 5 * RATE).unwrap();
     assert!(short.frames <= 5 * RATE && short.source_frames() <= 5 * RATE);
 }
 
@@ -66,7 +66,7 @@ fn slower_entrance_stays_on_grid_across_the_build_and_bass_swap() {
     let old = music(90, true, 1., 0.42);
     let new = music(84, false, 0.85, 1.);
     for max in [5, 10] {
-        let plan = Plan::new(&old, &new, max * RATE, &json!({})).unwrap();
+        let plan = Plan::new(&old, &new, max * RATE).unwrap();
         assert_eq!(plan.info["matched"], true, "{}", show(&plan));
         assert_eq!(plan.info["style"], "build", "{}", show(&plan));
         assert!((plan.info["tempo_ratio"].as_f64().unwrap() - 84. / 90.).abs() < 0.004);
@@ -109,7 +109,7 @@ fn slower_entrance_stays_on_grid_across_the_build_and_bass_swap() {
 fn quiet_release_and_strong_intro_exchange_bass_over_about_two_bars() {
     let old = music(175, true, 0.5, 0.09);
     let new = music(174, false, 0.9, 1.);
-    let plan = Plan::new(&old, &new, 10 * RATE, &json!({})).unwrap();
+    let plan = Plan::new(&old, &new, 10 * RATE).unwrap();
     assert_eq!(plan.info["style"], "highpass", "{}", show(&plan));
     assert_eq!(plan.info["bpm_in"], 174);
     assert!(plan.retimed.is_none());
@@ -122,38 +122,92 @@ fn quiet_release_and_strong_intro_exchange_bass_over_about_two_bars() {
     assert!(curve[25][5].as_f64().unwrap() > 0.1);
     assert!(curve[75][4].as_f64().unwrap() > 0.1);
     assert!(curve[25][1].as_f64().unwrap() > 0.8);
+    // The volume ramp must last longer than the bass swap.
+    assert!(curve[10][1].as_f64().unwrap() < 0.5);
+    assert!(curve[90][0].as_f64().unwrap() < 0.5);
     assert!(curve[60][3].as_f64().unwrap() > 0.96);
 }
 
 #[test]
-fn soft_entrance_opens_through_lowpass_only_in_auto() {
-    let old = music(114, true, 1., 0.65);
-    let new = music(114, false, 0.25, 1.);
-    let auto = Plan::new(&old, &new, 6 * RATE, &json!({})).unwrap();
-    assert_eq!(auto.info["style"], "lowpass", "{}", show(&auto));
-    for setting in [
-        json!({"crossfade_curve":"rise"}),
-        json!({"crossfade_beat":false}),
-        json!({"crossfade_bass":false}),
-    ] {
-        let plan = Plan::new(&old, &new, 6 * RATE, &setting).unwrap();
-        assert!(plan.sweep.is_none() && plan.retimed.is_none());
+fn long_beatless_fades_meet_while_both_tracks_are_still_audible() {
+    // Independent tones on opposite channels allow measuring both
+    // contributions after the actual callback, including bass transfer.
+    let ramp = |seconds: usize, fade: usize, tail: bool| {
+        let hz = if tail { 440. } else { 700. };
+        let mut bytes = vec![0; seconds * RATE * FRAME];
+        let channel = if tail { 0 } else { 2 };
+        for (i, frame) in bytes.as_chunks_mut::<FRAME>().0.iter_mut().enumerate() {
+            let distance = if tail { seconds * RATE - i } else { i };
+            let level = (distance as f64 / (fade * RATE) as f64).clamp(0.06, 1.);
+            let sample = (12000. * level * (TAU * hz * i as f64 / RATE as f64).sin()) as i16;
+            frame[channel..channel + 2].copy_from_slice(&sample.to_le_bytes());
+        }
+        bytes
+    };
+    let old = ramp(29, 18, true);
+    let new = ramp(21, 8, false);
+    let mut plan = Plan::new(&old, &new, 12 * RATE).unwrap();
+    assert!(
+        plan.target() >= 15 * RATE,
+        "late entry at {} frames",
+        plan.target()
+    );
+    assert!((RATE..5 * RATE).contains(&plan.leading));
+    assert_eq!(plan.info["matched"], false);
+    assert!(plan.retimed.is_none());
+    let mut previous = Buffers::default();
+    previous
+        .pcm
+        .extend(&old[old.len() - plan.target() * FRAME..]);
+    let next = Playback::new();
+    next.volume(1., 1.);
+    let mut buf = next.buffers.lock();
+    plan.transfer(&mut previous, &mut buf, new.into()).unwrap();
+    let mut block = [0i16; 2 * RATE / 100];
+    let mut both = 0;
+    for _ in 0..plan.frames / (RATE / 100) {
+        assert_eq!(buf.render(&mut block), RATE / 100);
+        let mut power = [0.; 2];
+        for pair in block.as_chunks::<2>().0 {
+            for ch in 0..2 {
+                power[ch] += (pair[ch] as f64 / 12000.).powi(2) * 2. / (RATE / 100) as f64;
+            }
+        }
+        assert!(power[0] + power[1] > 0.5, "level dipped by more than 3 dB");
+        both += usize::from(power[0].min(power[1]) > 0.25_f64.powi(2));
     }
+    assert!(both >= 370, "only {both} overlapping 10 ms blocks");
+    let held = 8000i16.to_le_bytes().repeat(2 * RATE);
+    let recovered = [held.repeat(9), vec![0; 3 * RATE * FRAME], held.repeat(3)].concat();
+    let restored = Plan::new(&recovered, &held.repeat(14), 12 * RATE).unwrap();
+    assert_eq!((restored.trailing, restored.leading), (0, 0));
+    let stable = Plan::new(&held.repeat(14), &held.repeat(14), 12 * RATE).unwrap();
+    assert_ne!(plan.frames, stable.frames);
+    // Both sides change in the first pair. Verify the two isolated
+    // strategies separately so a rising intro can legitimately dominate.
+    let release = Plan::new(&old, &held.repeat(14), 12 * RATE).unwrap();
+    assert_eq!(release.info["style"], "release");
+    assert_eq!(stable.info["style"], "smooth");
+    let swell = Plan::new(&held.repeat(14), &ramp(21, 8, false), 12 * RATE).unwrap();
+    assert_eq!(swell.info["style"], "swell");
+    assert!(swell.frames > stable.frames);
 }
 
 #[test]
-fn out_of_range_or_manual_transitions_do_not_stretch_or_filter() {
+fn soft_entrance_opens_through_lowpass() {
+    let old = music(114, true, 1., 0.65);
+    let new = music(114, false, 0.25, 1.);
+    let auto = Plan::new(&old, &new, 6 * RATE).unwrap();
+    assert_eq!(auto.info["style"], "lowpass", "{}", show(&auto));
+}
+
+#[test]
+fn out_of_range_transitions_do_not_stretch_or_filter() {
     let new = music(84, false, 1., 1.);
-    for (tempo, settings) in [
-        (117, json!({})),
-        (90, json!({"crossfade_curve":"linear"})),
-        (90, json!({"crossfade_beat":false})),
-    ] {
-        let old = music(tempo, true, 1., 0.4);
-        let plan = Plan::new(&old, &new, 5 * RATE, &settings).unwrap();
-        assert!(plan.retimed.is_none() && plan.sweep.is_none());
-        assert_eq!(plan.info["matched"], false);
-    }
+    let old = music(117, true, 1., 0.4);
+    let plan = Plan::new(&old, &new, 5 * RATE).unwrap();
+    assert!(plan.retimed.is_none() && plan.sweep.is_none());
+    assert_eq!(plan.info["matched"], false);
 }
 
 #[test]
@@ -163,12 +217,12 @@ fn unmetered_tail_can_make_room_for_a_beat_without_claiming_sync() {
     let end = RATE * 240 / 174;
     let old = [held(1700, len - end), held(320, end)].concat();
     let new = music(174, false, 1., 1.);
-    let plan = Plan::new(&old, &new, 5 * RATE, &json!({})).unwrap();
+    let plan = Plan::new(&old, &new, 5 * RATE).unwrap();
     assert_eq!(plan.info["style"], "highpass", "{}", show(&plan));
     assert_eq!(plan.info["matched"], false);
     assert!(plan.info["bpm_out"].is_null());
     assert!(plan.retimed.is_none());
-    let steady = Plan::new(&held(1700, len), &new, 5 * RATE, &json!({})).unwrap();
+    let steady = Plan::new(&held(1700, len), &new, 5 * RATE).unwrap();
     assert!(steady.sweep.is_none());
 }
 
@@ -177,7 +231,7 @@ fn stretched_handoff_uses_the_device_clock_and_discards_a_stale_splice() {
     for (from, to, late) in [(90, 84, 573), (84, 90, 1100), (90, 84, RATE / 20)] {
         let tail = music(from, true, 1., 0.42);
         let head = music(to, false, 0.85, 1.);
-        let mut plan = Plan::new(&tail, &head, 5 * RATE, &json!({})).unwrap();
+        let mut plan = Plan::new(&tail, &head, 5 * RATE).unwrap();
         assert!(plan.retimed.is_some(), "{}", show(&plan));
         let start = tail.len() / FRAME - plan.target() + late;
         let mut old = Buffers::default();

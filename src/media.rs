@@ -430,18 +430,23 @@ impl Prepared {
     // outgoing track wins the race and this entire preparation is dropped.
     pub(crate) async fn head(&mut self, seconds: f64) -> Option<&[u8]> {
         let target = audio::crossfade::head_bytes(seconds);
+        let enough = audio::crossfade::head_bytes(seconds.min(5.));
         self.bytes
             .reserve_exact(target.saturating_sub(self.bytes.len()));
         while self.bytes.len() < target {
-            if self
-                .child
-                .stdout
-                .as_mut()?
-                .read_buf(&mut self.bytes)
-                .await
-                .ok()?
-                == 0
-            {
+            // Extra context is optional. A remote decoder that stalls
+            // after a usable intro should not cost the entire transition.
+            let ready = self.bytes.len() >= enough;
+            let read = self.child.stdout.as_mut()?.read_buf(&mut self.bytes);
+            let count = if ready {
+                match timeout(Duration::from_millis(150), read).await {
+                    Ok(result) => result.ok()?,
+                    Err(_) => break,
+                }
+            } else {
+                read.await.ok()?
+            };
+            if count == 0 {
                 return None;
             }
         }

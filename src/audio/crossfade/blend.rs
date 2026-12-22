@@ -26,10 +26,12 @@ impl Blend {
     pub(super) fn gains(&self, t: f32) -> (f32, f32) {
         let start = match self.style {
             Style::Build => self.center,
-            _ => self.width * 1.5,
+            _ => self.center * 0.56,
         };
         let incoming = smooth(t / start);
-        let outgoing = smooth((1. - t) / (self.width * 1.5));
+        // The bass can change on a single kick. Give the rest of the
+        // spectrum room to open and close, even at fast tempos.
+        let outgoing = smooth((1. - t) / ((1. - self.center) * 0.56));
         // Two equally loud parts need 3 dB of headroom. Keep the stronger
         // part close to unity when the other one has already died away.
         let [before, after] = self.balance;

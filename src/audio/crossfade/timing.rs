@@ -1,5 +1,4 @@
 use super::*;
-use serde_json::json;
 
 const HOP: usize = RATE / 100;
 
@@ -23,7 +22,7 @@ fn sub_hop_hits_align_in_both_directions_with_partial_and_trimmed_edges() {
         let mut head = vec![0; 25 * HOP * FRAME];
         head.extend(drum_loop(31 * HOP + y, 1, 350, 80));
         head.extend([0; 3]);
-        let plan = Plan::new(&tail, &head, 4 * RATE, &json!({})).unwrap();
+        let plan = Plan::new(&tail, &head, 4 * RATE).unwrap();
         assert_eq!(plan.info["matched"], true);
         assert_eq!((plan.leading, plan.trailing), (21 * HOP, 46 * HOP));
         // Check the actual signed PCM attacks, ignoring the silent channel.
@@ -47,7 +46,7 @@ fn fine_alignment_never_exceeds_the_limit_or_chases_a_click_or_busy_bed() {
     let coarse = 369 * HOP;
     for (floor, width, max) in [(350, 80, coarse), (350, 1, 4 * RATE), (8200, 260, 4 * RATE)] {
         let new = drum_loop(31 * HOP + 160, 1, floor, width);
-        let plan = Plan::new(&old, &new, max, &json!({})).unwrap();
+        let plan = Plan::new(&old, &new, max).unwrap();
         assert_eq!(plan.info["matched"], true);
         assert_eq!(plan.frames, coarse);
     }

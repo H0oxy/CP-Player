@@ -16,9 +16,11 @@ mod tests;
 mod timing;
 
 pub(crate) const MAX_SECONDS: u32 = 12;
+pub(crate) const TAIL_SECONDS: f64 = 28.;
+pub(crate) const HEAD_SECONDS: f64 = 20.;
 
 pub(crate) fn head_bytes(seconds: f64) -> usize {
-    ((seconds.min(f64::from(MAX_SECONDS) + 3.) + 1.) * RATE as f64) as usize * FRAME
+    ((seconds.min(TAIL_SECONDS) + 1.) * RATE as f64) as usize * FRAME
 }
 
 impl Playback {
@@ -54,15 +56,9 @@ impl Playback {
         b.pcm.reserve_exact(extra);
     }
 
-    pub(crate) async fn plan_fade(
-        &self,
-        head: &[u8],
-        seconds: f64,
-        settings: &serde_json::Value,
-    ) -> Option<Plan> {
-        let simple = settings["crossfade_seconds"] == 0;
-        let max = (seconds * RATE as f64) as usize;
-        let plan = if simple {
+    pub(crate) async fn plan_fade(&self, head: &[u8], seconds: f64, smart: bool) -> Option<Plan> {
+        let max = (seconds.min(f64::from(MAX_SECONDS)) * RATE as f64) as usize;
+        let mut plan = if !smart {
             let b = self.buffers.lock();
             if b.stream_required || !b.pcm.len().is_multiple_of(FRAME) {
                 return None;
@@ -77,20 +73,22 @@ impl Playback {
                 {
                     return None;
                 }
-                let mut bytes = Vec::with_capacity(b.pcm.len());
+                let len = b.pcm.len().min(head_bytes(seconds));
+                let mut bytes = Vec::with_capacity(len);
                 let (a, b) = b.pcm.as_slices();
-                bytes.extend_from_slice(a);
-                bytes.extend_from_slice(b);
+                let from_b = b.len().min(len);
+                bytes.extend_from_slice(&a[a.len() - (len - from_b)..]);
+                bytes.extend_from_slice(&b[b.len() - from_b..]);
                 bytes
             };
             // Tempo correction is bounded to the outgoing tail. Keep both
             // device callbacks and manual Next available while it runs.
             let head = head.to_vec();
-            let settings = settings.clone();
-            tokio::task::spawn_blocking(move || Plan::new(&tail, &head, max, &settings))
+            tokio::task::spawn_blocking(move || Plan::new(&tail, &head, max))
                 .await
                 .ok()??
         };
+        plan.record_envelope();
         // Let normal output and error handling continue during this wait.
         // Recompute from the device cursor after each wake, never wall time.
         loop {
@@ -176,12 +174,13 @@ impl Plan {
             self.info["matched"] = false.into();
             self.info["bass"] = false.into();
             self.info["bias"] = 0.into();
-            for key in ["style", "envelope", "tempo_ratio"] {
+            for key in ["style", "tempo_ratio"] {
                 self.info.as_object_mut()?.remove(key);
             }
             self.sweep = None;
             self.retimed = None;
             self.curve = Self::plain(frames)?.curve;
+            self.record_envelope();
         } else if late > 0 && (self.info["matched"] == true || self.sweep.is_some()) {
             if late <= RATE / 25 && self.frames <= available {
                 self.leading += late;

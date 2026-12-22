@@ -86,7 +86,9 @@ async fn check_overlap(seconds: u32, smart: bool) {
     }
     let worker = tokio::spawn(run(app.inner.clone()));
     let before = live(&app.inner, &a).await;
-    sleep(Duration::from_secs(u64::from(2 * (seconds - 1)))).await;
+    // Steady tones with no pulse or dynamics use the five-second blend.
+    let expected = seconds.min(5);
+    sleep(Duration::from_secs(u64::from(duration - expected - 2))).await;
     let after = live(&app.inner, &b).await;
     sleep(Duration::from_millis(330)).await;
     let overlap = app.inner.lock().last_mix["seconds"]
@@ -97,7 +99,7 @@ async fn check_overlap(seconds: u32, smart: bool) {
         .0
         .duration_since(before.callback_times(false).1);
     println!("Actual overlap {overlap:.4} s. Last old to first new callback {interval:?}");
-    assert!((overlap - f64::from(seconds)).abs() < 0.13);
+    assert!((overlap - f64::from(expected)).abs() < 0.13);
     assert!((before.played() + overlap - f64::from(duration)).abs() < 0.01);
     assert!(interval < Duration::from_millis(100));
     let paused = {

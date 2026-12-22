@@ -9,9 +9,10 @@ seeking and blocking do not use either transition. A skip during an overlap
 discards the outgoing audio when the next source is ready.
 
 When smart crossfade is off, automatic personal-track transitions use
-constant-power gains with eased endpoints, without tempo detection, bass processing or silence
-trimming. The already buffered audio and one third of each recording limit
-the overlap. A priority viewer request can take over buffered personal
+constant-power gains. The gain curve brings both tracks up to useful
+levels sooner and rounds the outer 3% of the transition. There is no
+tempo detection, bass processing or trimming. The decoded frames and
+one third of each recording limit the overlap. A priority viewer request can take over buffered personal
 audio as soon as the request is ready. Viewer requests retain their own
 playback clocks. For a natural handoff involving a request, apply half
 the duration to the outgoing volume and half to the incoming volume with
@@ -24,21 +25,27 @@ these envelopes. The regular transition never waits for a measurement.
 
 ## Smart crossfade
 
-The default maximum smart overlap is 5 seconds. Set `crossfade_seconds` to
-1–12 seconds or zero to turn it off. Saved values, including zero,
-survive upgrades. The switch and the shortcut on a completed mix both
-enable a five-second maximum. It applies to natural changes between personal tracks,
-including Jam and playlists. A viewer request on either side keeps its
+The panel provides one switch. For compatibility with existing profiles
+and the playlist shortcut, zero in `crossfade_seconds` disables the
+feature and any valid positive value enables automatic planning.
+Saved `crossfade_curve`, `crossfade_bass` and `crossfade_beat` values
+do not override the decision for a pair of tracks. The ordinary
+duration slider affects ordinary transitions only. Smart crossfade
+applies to natural changes between personal tracks including Jam
+and playlists. A viewer request on either side keeps its
 original start, final frame, priority and refund rules. A manual selection,
 a repeated recording or a track resuming partway through uses the standard
 handoff. When enabled, smart crossfade takes precedence over ordinary
 overlap for eligible personal tracks.
 
 The player prepares transitions after FFmpeg reaches a verified end.
-It keeps up to the configured interval plus four seconds of PCM per source,
-with the normal four-second buffer as a minimum on the playing side.
-The next decoder must deliver its whole analysis window. If it stalls,
-the current song continues on its own. Previously the decoder could win
+It reserves up to 29 seconds of outgoing PCM and requests up to
+21 seconds of incoming PCM for Smart mode. The normal five-second
+transition reserves 12 seconds on the outgoing side to give a slow
+decoder a head start. A smart transition can use a partial window
+when the next decoder stalls for 150 ms after the first six seconds.
+The current track keeps playing during preparation.
+Previously the decoder could win
 too late for a fade or miss EOF entirely. A fallback volume ramp now
 starts even if opening the standby stalls. Once audible it finishes
 without a jump back to full volume. A new selection, changed audio
@@ -48,36 +55,35 @@ analysis started can defer the new behavior to the following transition.
 
 ## Timing and levels
 
-The duration is bounded by the buffered audio and one third of each
-track's remaining length. The analysis uses 10 ms RMS blocks of stereo
-PCM at 44.1 kHz. At least 150 ms below the near-silence threshold can
-be trimmed on either edge. A 40 ms margin preserves attacks. With beat
-alignment and at least two seconds available, a sustained low-level
-lead-in or runout before a clear rhythmic section can also be shortened
-within three seconds of spare buffer. Keep 80 ms before the entrance
-and 160 ms after the ending. The incoming clock includes the skipped
-intro. The panel reports both cuts separately. No audio file is edited.
+The overlap is bounded by the buffered audio, one third of each
+track's remaining length and a 12-second ceiling. Analysis runs once
+on decoded stereo PCM at 44.1 kHz, off the audio thread.
 
-- `crossfade_beat` enables beat alignment. Autocorrelation of attacks
-  estimates tempo between approximately 60 and 200 BPM. The fit requires
-  four or more attacks. Try low-frequency attacks when the full-band
+- Use 10 ms RMS blocks. Trim sustained near-silence of at least 150 ms
+  with a 40 ms safety margin. Short low-level edges around a rhythmic
+  section keep 80 ms before an attack and 160 ms after an ending.
+- For longer fades compare 250 ms windows with a reference supported by
+  at least two seconds of the same recording. Look inward from the edge.
+  Require a weak outer 750 ms and at least 2.25 seconds below 64% of
+  the reference. Keep 1.75 seconds of a swell or 1.25 seconds of a
+  release around this threshold. A steep drop into noise keeps half a
+  second. This works even without a beat and leaves an internal breakdown
+  alone if a loud section follows. The incoming clock includes the skipped
+  intro. The panel reports both cuts. Audio files stay intact.
+- Estimate tempo between 60 and 200 BPM by autocorrelation of attacks.
+  Require four attacks. Try low-frequency attacks when the full-band
   envelope has no reliable pulse. For similar tempos compare patterns of
-  strong and weak beats up to three beats apart and line up a beat
-  near the middle of the mix and limits the predicted drift. A track
-  at double tempo can align every other beat with the slower track.
-  Both attacks must occur inside the overlap. For
-  conflicting tempos the ordinary fade duration, when enabled, keeps the
-  fallback from collapsing to two seconds when more audio is available.
-  A rhythmic match is an estimate, especially with live drums.
-- `crossfade_curve` selects `auto`, `fade`, `rise` or `linear`. Auto uses
-  eased sine and cosine gains and adjusts their midpoint from the two RMS levels
-  measured inside the chosen overlap unless a clear musical change calls
-  for one of the layered transitions below.
-  Fade lowers the old song earlier. Rise brings up the new one earlier.
-- `crossfade_bass` enables a complementary low-frequency transfer around
-  150 Hz. Auto prefers a gap between incoming beats near the level-adjusted
-  center and limits conflicting bass rhythms to a 650 ms handoff.
-  A stereo-linked peak guard limits high peaks during the mix.
+  strong and weak beats up to three beats apart and align a beat near
+  the middle. Half and double tempos can align on alternating beats.
+- In the absence of a match, five seconds is the starting duration.
+  A sustained release or a rising entrance can extend it to nine.
+  Compare the first and final thirds of the selected overlap. Adjust
+  the midpoint and let one source fill space left by the other's
+  natural fade. Neither gain exceeds unity. Avoid chasing individual
+  transients by keeping these parameters fixed for the entire fade.
+- For bass near 150 Hz, prefer a gap between incoming beats near the
+  level-adjusted center. Limit conflicting bass patterns to a 650 ms
+  handoff. A stereo-linked peak guard limits high peaks during the mix.
 
 Each source retains its own normalization. The callback interpolates
 precomputed gains and mixes before microphone ducking, headphone and
@@ -96,19 +102,18 @@ sustained level and upper-band changes so one loud kick cannot decide the
 transition. Compare accents separately. A gap of exactly one missing beat
 between hits or a release just after the last kick can mark a change.
 
-With **Align beats** and **Bass swap** enabled, prefer an eight-beat
-overlap for a short change. Allow sixteen beats for a longer build when
-the release and time limit support it. These are targets in 4/4. The
-recorded attacks, available samples and chosen maximum decide the actual
-length. Four bars at 84 BPM take 11.43 seconds, hence the 12-second option.
+Prefer an eight-beat overlap for a short change. Allow sixteen beats
+for a longer build when the release and the buffered segments support
+it. These are targets in 4/4. Four bars at 84 BPM take 11.43 seconds.
 
 - If the ending loses energy or brightness, bring up the next track
   through the first half. Close a low-pass filter on the old track after
-  the swap and taper the last fraction of a beat to suppress clicks.
+  the swap and taper the outgoing gain over 56% of the remaining interval.
 - A dying, relatively quiet ending and an already active entrance favor
   high-pass filters. A soft intro that grows as the old song recedes
   favors low-pass filters. Open the incoming filter before the exchange
-  and close the outgoing filter afterward. Reserve headroom according to
+  and close the outgoing filter afterward. Ramp volume over 56% of each
+  half independently of the shorter bass swap. Reserve headroom according to
   the relative power of the two parts.
 - Transfer the bass in about a third of a beat ending on the incoming
   attack. With no detectable outgoing pulse, only a sustained release
@@ -116,16 +121,13 @@ length. Four bars at 84 BPM take 11.43 seconds, hence the 12-second option.
   The graph plots the applied gain, bass settings and filter strength.
   No echo, loops or extra audio effects are needed.
 
-Auto with beat alignment can also correct accumulating drift when both
+Auto can also correct accumulating drift when both
 grids have at least six regular attacks, the faster tempo is within 8%
-of the slower one and enough hits remain in the overlap. This works
-independently of bass swap. The detector avoids stretching half-time
-guesses. Use stereo waveform similarity overlap-add on the buffered
+of the slower one and enough hits remain in the overlap. The detector avoids stretching half-time guesses. Use stereo waveform similarity overlap-add on the buffered
 outgoing ending only, preserving pitch and sharing splice points across
 channels. Keep sharp attacks away from seams. Work runs once off the
 audio thread. The incoming track, its playback clock and the original
-recordings keep their natural timing. Manual curves skip tempo changes
-and sweeps. Uncertain timing falls back to the existing alignment or
+recordings keep their natural timing. Uncertain timing falls back to the existing alignment or
 smooth crossfade. Dense vocals, irregular rhythms and weak attacks can
 still fool the detector.
 
@@ -174,10 +176,21 @@ still fool the detector.
   buffered. If no mix is possible, an unchanged queue head can start
   normally at EOF. The burst test checked the audio fingerprint of each
   song across 20 streamed and 20 cached switches.
-- Changing a preset redrew the last mix with new settings and stretched
-  each waveform separately. The dock uses the reported envelope, bass
-  setting and shared amplitude scale. The canvas test checks a 4:1
-  amplitude ratio and an unchanged graph after switching presets.
+- A graph reconstructed from preferences could misrepresent the
+  actual transition. Both smart and ordinary fades now supply the
+  applied envelope. Test all six channels, shared scale and preserved
+  history when toggling smart mode. Show no graph before the first mix.
+- A five-second overlap between steady tones had only 2.76 seconds
+  with both sources at or above 25% of their reference RMS. Slower
+  endpoint easing consumed much of the blend. The new curve measured
+  3.90 seconds. With an 18-second linear fade and an eight-second swell,
+  anchoring to EOF left only 1.41 seconds above that threshold even
+  with a 12-second smart fade. The PCM regression now requires at least
+  3.70 seconds and checks the combined level every 10 ms.
+- The volume and bass ramps shared a beat fraction, which could open an
+  entrance in 165 ms at 174 BPM. Separate the envelopes. The fast
+  two-bar fixture checks volume at 10% and 90% and the incoming bass
+  after the exchange.
 
 ## Verification
 
@@ -187,21 +200,19 @@ On Windows with FFmpeg and two muted output streams, run
 The fixture uses 440 Hz in the first track's left channel and 880 Hz
 in the second track's right channel. It verifies the 160 ms intro skip,
 a pause during overlap, the new clock and a complete second track.
-Set `CP_PLAYER_CROSSFADE_SECONDS=12` to repeat with 36-second sources,
-normalization and the maximum overlap.
+Set `CP_PLAYER_CROSSFADE_SECONDS=12` for 36-second sources with
+normalization. A steady beatless pair should get a five-second blend
+even when an old profile saved a twelve-second maximum.
 
 The ordinary variant checks that the same quiet intro stays intact and
 the transition has no BPM report. Pure PCM tests cover a five-second
 constant-power mix, priority handoff and every frame on both outputs for
 a short request. Burst tests check that manual Next never starts a fade.
 
-| Requested | Measured overlap | Time between adjacent device callbacks |
+| Mode | Measured overlap | Time between adjacent device callbacks |
 | --- | --- | --- |
-| 1 s | 0.990 s | 10.07 ms |
-| 5 s | 4.990 s | 10.09 ms |
-| 6 s | 5.990 s | 10.23 ms |
-| 10 s | 9.990 s | 10.07 ms |
-| 12 s | 11.980 s | 10.01 ms |
+| Ordinary (5 s) | 4.990 s | 9.40 ms |
+| Auto (steady tones) | 4.987 s | 10.10 ms |
 
 These are single loopback runs. Callback spacing measures scheduling,
 not acoustic latency. A live OBS recording and a remote music catalogue

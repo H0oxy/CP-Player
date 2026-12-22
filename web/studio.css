@@ -12,9 +12,6 @@
 .tool-range b,.mix-caption b{color:var(--lilac);font-variant-numeric:tabular-nums;white-space:nowrap}
 .mix-plot{width:100%;display:block;background:#101014;border-radius:16px}
 .mix-caption{display:flex;justify-content:space-between;font-size:13px;font-weight:600;gap:12px;margin:10px 0}
-.preset-grid{display:flex;flex-wrap:wrap;gap:6px;margin-block:12px}
-.preset{font-weight:550;font-size:13px;border-radius:10px;padding:10px 8px;background:#ffffff0b;flex:1}
-.preset[aria-pressed=true]{color:#1e1236;background:#ddc8ff}
 #mic-live{padding-block:10px;font-size:14px;color:var(--mute)}
 #mic-live[data-mode=speaking]{color:#96edcb}
 #mic-live[data-mode=unavailable]{color:#ff9797}

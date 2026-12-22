@@ -43,16 +43,18 @@ impl Engine {
     }
 }
 
+// Preserve the on/off state of old profiles. Historical duration, curve
+// and filter preferences no longer constrain automatic planning.
+fn smart(settings: &Value) -> bool {
+    settings["crossfade_seconds"].as_u64().unwrap_or_default() > 0
+}
+
 pub(super) fn seconds(item: &Entry, settings: &Value) -> f64 {
     if item.is_request() {
         return 0.;
     }
-    let smart = settings["crossfade_seconds"]
-        .as_f64()
-        .unwrap_or_default()
-        .clamp(0., f64::from(crate::audio::crossfade::MAX_SECONDS));
-    if smart > 0. {
-        smart
+    if smart(settings) {
+        f64::from(crate::audio::crossfade::MAX_SECONDS)
     } else {
         settings["switch_fade_ms"]
             .as_u64()
@@ -66,7 +68,13 @@ pub(super) fn seconds(item: &Entry, settings: &Value) -> f64 {
 // space for a quiet lead-in / runout without spending the actual blend.
 pub(super) fn reserve(item: &Entry, settings: &Value) -> f64 {
     let overlap = seconds(item, settings);
-    if overlap > 0. { overlap + 3. } else { 0. }
+    if overlap == 0. {
+        0.
+    } else if smart(settings) {
+        crate::audio::crossfade::TAIL_SECONDS
+    } else {
+        overlap + 6.
+    }
 }
 
 fn head(e: &mut Engine, generation: u64, settings: &Value) -> Option<Entry> {
@@ -80,9 +88,6 @@ fn head(e: &mut Engine, generation: u64, settings: &Value) -> Option<Entry> {
             "normalize",
             "crossfade_seconds",
             "switch_fade_ms",
-            "crossfade_curve",
-            "crossfade_bass",
-            "crossfade_beat",
         ]
         .iter()
         .any(|k| e.s[*k] != settings[*k])
@@ -175,19 +180,20 @@ pub(super) async fn drain(
         }
         Some(plan) = async {
             // Leave an unblended middle on short interludes.
-            let seconds = seconds(&item, settings).min(length / 3.).min(start.expected / 3.);
-            let minimum = if settings["crossfade_seconds"] == 0 { 0.05 } else { 0.4 };
-            if seconds < minimum {
+            let smart = smart(settings);
+            let budget = length.min(start.expected) / 3.;
+            let duration = seconds(&item, settings).min(budget);
+            let minimum = if smart { 0.4 } else { 0.05 };
+            if duration < minimum {
                 return None;
             }
-            let extra = if settings["crossfade_seconds"] == 0 { 0. } else {
-                (start.expected / 3. - seconds).clamp(0., 3.)
-            };
-            let bytes = start.pcm.head(seconds + extra).await?;
+            let head = if smart { budget.min(crate::audio::crossfade::HEAD_SECONDS) } else { duration };
+            let bytes = start.pcm.head(head).await?;
             if !playback.can_overlap() {
                 return None;
             }
-            let Some(plan) = playback.plan_fade(bytes, seconds, settings).await else {
+            let window = if smart { budget } else { duration };
+            let Some(plan) = playback.plan_fade(bytes, window, smart).await else {
                 soften();
                 return None;
             };
@@ -242,6 +248,26 @@ pub(super) async fn drain(
         out.finish().await?;
     }
     Ok(false)
+}
+
+#[test]
+fn legacy_limits_do_not_force_smart_mix_or_shorten_plain_fades() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let mut e = app.inner.lock();
+    let song = e.entry(
+        Origin::Manual,
+        json!({"url":"https://example.test/a"}),
+        String::new(),
+    );
+    let mut settings = json!({"crossfade_seconds":1,"crossfade_beat":false,"crossfade_curve":"linear","switch_fade_ms":5000});
+    assert!(smart(&settings));
+    assert_eq!(seconds(&song, &settings), 12.);
+    assert!(reserve(&song, &settings) >= 25.);
+    settings["crossfade_seconds"] = json!(0);
+    assert!(!smart(&settings));
+    assert_eq!(seconds(&song, &settings), 5.);
+    assert!(reserve(&song, &settings) >= 10.);
 }
 
 #[test]

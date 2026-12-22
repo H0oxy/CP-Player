@@ -1,21 +1,20 @@
 use super::*;
-use serde_json::json;
 
 #[tokio::test]
 async fn plain_transition_keeps_silent_edges_without_measuring_tempo() {
     let p = Playback::new();
     p.buffers.lock().pcm.extend(vec![0; 5 * RATE * FRAME]);
     let head = vec![0; 5 * RATE * FRAME];
-    let plan = p
-        .plan_fade(&head, 5., &json!({"crossfade_seconds":0}))
-        .await
-        .unwrap();
+    let plan = p.plan_fade(&head, 5., false).await.unwrap();
     assert_eq!(plan.frames, 5 * RATE);
     assert_eq!((plan.leading, plan.trailing), (0, 0));
     assert!(plan.info.get("bpm_in").is_none());
     assert_eq!(plan.info["simple"], true);
-    // Both ends ease in more slowly than a straight sine/cosine sweep.
-    assert!(plan.curve[4][1] < 0.06 && plan.curve[60][0] < 0.06);
+    // At 5 seconds both sources should already have useful gain 625 ms
+    // inside either edge. A slow start used to squander over a second.
+    let n = plan.curve.len() - 1;
+    assert!(plan.curve[n / 8][1] > 0.25 && plan.curve[7 * n / 8][0] > 0.25);
+    assert!(plan.curve[1][1] < 0.02 && plan.curve[n - 1][0] < 0.02);
     for [outgoing, incoming, x, y] in plan.curve {
         assert!((outgoing * outgoing + incoming * incoming - 1.).abs() < 0.00001);
         assert_eq!((x, y), (0., 0.));
@@ -109,10 +108,10 @@ fn pulse(seconds: usize, every: usize, phase: usize) -> Vec<u8> {
 }
 
 #[test]
-fn incompatible_drums_use_the_requested_smooth_switch_duration() {
+fn incompatible_drums_use_a_smooth_five_second_handoff() {
     let a = pulse(11, 50, 12);
     let b = pulse(11, 75, 31);
-    let plan = Plan::new(&a, &b, RATE * 10, &json!({"switch_fade_ms":5000})).unwrap();
+    let plan = Plan::new(&a, &b, RATE * 10).unwrap();
     assert_eq!(plan.info["matched"], false);
     assert_eq!(plan.frames, RATE * 5);
     assert!((plan.info["bass_width"].as_f64().unwrap() * 5. - 0.65).abs() < 0.001);
@@ -134,7 +133,7 @@ fn strong_downbeats_land_together_even_if_the_nearest_beat_is_weak() {
         }
         bytes
     };
-    let plan = Plan::new(&accented(0), &accented(1), 6 * RATE, &json!({})).unwrap();
+    let plan = Plan::new(&accented(0), &accented(1), 6 * RATE).unwrap();
     assert_eq!(plan.info["matched"], true);
     // Starting at beat 4 would land a downbeat against a weak beat.
     assert_eq!((8 * RATE - plan.frames) % (RATE * 2), RATE / 2);
@@ -152,28 +151,21 @@ fn soft_background_is_trimmed_on_both_sides_only_with_a_rhythmic_body() {
     let hiss = 310i16.to_le_bytes().repeat(RATE * 2);
     let a = [dance.clone(), hiss.clone()].concat();
     let b = [hiss.clone(), dance].concat();
-    let plan = Plan::new(&a, &b, 5 * RATE, &json!({})).unwrap();
+    let plan = Plan::new(&a, &b, 5 * RATE).unwrap();
     assert_eq!(plan.info["matched"], true);
     assert_eq!(plan.info["outro"], 0.84);
     assert_eq!(plan.info["intro"], 0.92);
     assert!((4 * RATE..=5 * RATE).contains(&plan.frames));
-    let disabled = Plan::new(&a, &b, 5 * RATE, &json!({"crossfade_beat":false})).unwrap();
-    assert_eq!((disabled.trailing, disabled.leading), (0, 0));
     let sustained = [hiss, 12000i16.to_le_bytes().repeat(RATE * 2 * 7)].concat();
-    assert_eq!(
-        Plan::new(&a, &sustained, 5 * RATE, &json!({}))
-            .unwrap()
-            .leading,
-        0
-    );
+    assert_eq!(Plan::new(&a, &sustained, 5 * RATE).unwrap().leading, 0);
 }
 
 #[test]
-fn confident_beats_shift_the_start_and_drifting_beats_shorten_the_overlap() {
+fn confident_beats_align_and_drifting_beats_keep_a_smooth_overlap() {
     let outgoing = pulse(6, 50, 12);
     let incoming = pulse(6, 50, 31);
     let drifting = pulse(6, 75, 31);
-    let plan = Plan::new(&outgoing, &incoming, 4 * RATE, &json!({})).unwrap();
+    let plan = Plan::new(&outgoing, &incoming, 4 * RATE).unwrap();
     assert_eq!(plan.info["matched"], true);
     assert_eq!(plan.info["bpm_out"], 120);
     assert_eq!(plan.info["bpm_in"], 120);
@@ -181,19 +173,11 @@ fn confident_beats_shift_the_start_and_drifting_beats_shorten_the_overlap() {
     let start = 6 * RATE - plan.frames;
     assert_eq!((start / (RATE / 100) + 31) % 50, 12);
     assert_eq!(plan.frames, 369 * RATE / 100);
-    let drift = Plan::new(&outgoing, &drifting, 4 * RATE, &json!({})).unwrap();
+    let drift = Plan::new(&outgoing, &drifting, 4 * RATE).unwrap();
     assert_eq!(drift.info["matched"], false);
     assert_eq!(drift.info["bpm_in"], 80);
-    assert_eq!(drift.frames, 2 * RATE);
-    let manual = Plan::new(
-        &outgoing,
-        &drifting,
-        4 * RATE,
-        &json!({"crossfade_beat":false}),
-    )
-    .unwrap();
-    assert_eq!(manual.frames, 4 * RATE);
-    assert_eq!(manual.info["incoming"].as_array().unwrap().len(), 64);
+    assert_eq!(drift.frames, 4 * RATE);
+    assert_eq!(drift.info["incoming"].as_array().unwrap().len(), 64);
 }
 
 #[test]
@@ -201,11 +185,11 @@ fn mix_levels_ignore_audio_on_both_sides_of_the_overlap() {
     let constant = |sample: i16, frames| sample.to_le_bytes().repeat(frames * 2);
     let quiet = constant(400, RATE);
     let loud = constant(4000, RATE);
-    let reference = Plan::new(&quiet.repeat(4), &loud.repeat(2), RATE, &json!({})).unwrap();
+    let reference = Plan::new(&quiet.repeat(4), &loud.repeat(2), RATE).unwrap();
     // The device cursor doesn't necessarily leave an exact number of 10 ms blocks.
     let tail = [constant(20000, 3 * RATE + 251), quiet].concat();
     let head = [loud, constant(15000, RATE)].concat();
-    let actual = Plan::new(&tail, &head, RATE, &json!({})).unwrap();
+    let actual = Plan::new(&tail, &head, RATE).unwrap();
     for field in ["bias", "pivot", "outgoing", "incoming"] {
         assert_eq!(actual.info[field], reference.info[field], "{field}");
     }
@@ -219,7 +203,7 @@ fn beats_outside_the_mix_do_not_change_its_length_or_claim_a_match() {
     for period in [50, 75] {
         let drums = pulse(4, period, 6);
         for (old, new) in [(&tail, &drums), (&drums, &head)] {
-            let plan = Plan::new(old, new, RATE, &json!({})).unwrap();
+            let plan = Plan::new(old, new, RATE).unwrap();
             assert_eq!(plan.info["matched"], false);
             assert_eq!(plan.frames, RATE);
         }
@@ -234,7 +218,7 @@ fn half_and_double_time_align_actual_attacks_in_both_directions() {
             for (a, b) in [(slow, slow / 2), (slow / 2, slow)] {
                 let tail = pulse(seconds + 1, a, 17);
                 let head = pulse(seconds + 1, b, 6);
-                let plan = Plan::new(&tail, &head, seconds * RATE, &json!({})).unwrap();
+                let plan = Plan::new(&tail, &head, seconds * RATE).unwrap();
                 assert_eq!(plan.info["matched"], true, "{a} -> {b} ({seconds} s)");
                 assert_eq!(plan.info["bpm_out"], 6000 / a);
                 assert_eq!(plan.info["bpm_in"], 6000 / b);
@@ -275,23 +259,28 @@ fn trim_sustained_silence_leave_quiet_notes_and_account_for_the_offset() {
     let content = 40i16.to_le_bytes().repeat(RATE * 2);
     let intro = [silence.clone(), content.clone()].concat();
     let end = [content.clone(), silence.clone()].concat();
-    let plan = Plan::new(&end, &intro, RATE / 2, &json!({})).unwrap();
+    let plan = Plan::new(&end, &intro, RATE / 2).unwrap();
     assert!((plan.offset() - 0.46).abs() < 0.00001);
     assert_eq!(plan.trailing, 46 * RATE / 100);
     assert_eq!(plan.frames, RATE / 2);
     assert_eq!(plan.info["bpm_in"], serde_json::Value::Null);
-    assert!(Plan::new(&end, &silence, RATE, &json!({})).is_none());
-    assert!(Plan::new(&content, &intro, 100, &json!({})).is_none());
+    assert!(Plan::new(&end, &silence, RATE).is_none());
+    assert!(Plan::new(&content, &intro, 100).is_none());
 }
 
-fn mixed(from: [i16; 2], to: [i16; 2], settings: serde_json::Value) -> Vec<[i16; 2]> {
+fn mixed(from: [i16; 2], to: [i16; 2], smart: bool) -> Vec<[i16; 2]> {
     let bytes = |frame: [i16; 2]| {
         [frame[0].to_le_bytes(), frame[1].to_le_bytes()]
             .concat()
             .repeat(RATE)
     };
     let old = bytes(from);
-    let plan = Plan::new(&old, &bytes(to), RATE / 2, &settings).unwrap();
+    let plan = if smart {
+        Plan::new(&old, &bytes(to), RATE / 2)
+    } else {
+        Plan::plain(RATE / 2)
+    }
+    .unwrap();
     let mut fade = Fade {
         pcm: old.into(),
         gain: None,
@@ -311,44 +300,22 @@ fn mixed(from: [i16; 2], to: [i16; 2], settings: serde_json::Value) -> Vec<[i16;
 fn real_pcm_overlap_has_exact_edges_and_no_wrap_at_full_amplitude() {
     let old = [10000, 0];
     let new = [0, 10000];
-    let mix = mixed(old, new, json!({"crossfade_bass":false}));
+    let mix = mixed(old, new, false);
     assert_eq!(mix[0], old);
     assert_eq!(mix[mix.len() - 2], new);
     assert_eq!(mix[mix.len() - 1], new);
     assert!(mix[RATE / 4].iter().all(|v| (7069..=7073).contains(v)));
-    let full = mixed(
-        [32767, -32767],
-        [32767, -32767],
-        json!({"crossfade_bass":false}),
-    );
+    let full = mixed([32767, -32767], [32767, -32767], false);
     assert!(full.iter().all(|v| v[0] >= 32765 && v[1] <= -32765));
-    let linear = mixed(
-        old,
-        new,
-        json!({"crossfade_curve":"linear","crossfade_bass":false}),
-    );
-    let fade = mixed(
-        old,
-        new,
-        json!({"crossfade_curve":"fade","crossfade_bass":false}),
-    );
-    let rise = mixed(
-        old,
-        new,
-        json!({"crossfade_curve":"rise","crossfade_bass":false}),
-    );
-    assert!((linear[RATE / 4][0] - 5000).abs() < 2);
-    assert!(fade[RATE / 4][0] < mix[RATE / 4][0]);
-    assert!(rise[RATE / 4][1] > mix[RATE / 4][1]);
 }
 
 #[test]
 fn bass_crosses_in_the_middle_and_loud_intros_get_a_gentler_entrance() {
-    let mix = mixed([10000, 0], [0, 10000], json!({"crossfade_bass":true}));
+    let mix = mixed([10000, 0], [0, 10000], true);
     assert!(mix[RATE / 8][1] < 5);
     assert!(mix[RATE / 4].iter().all(|v| (4995..=5005).contains(v)));
     assert!(mix[3 * RATE / 8][0] < 5);
-    let loud = mixed([1000, 0], [0, 10000], json!({"crossfade_bass":false}));
+    let loud = mixed([1000, 0], [0, 10000], true);
     assert!(loud[RATE / 4][1] < 6000);
     assert_eq!(loud[RATE / 2], [0, 10000]);
 }

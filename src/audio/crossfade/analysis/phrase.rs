@@ -1,7 +1,7 @@
 //! Pick a beat where one part makes room for the next. Keep the existing
 //! accent matcher for steady material that needs no tempo correction.
 use super::super::blend::{Blend, Style};
-use super::{Edge, HOP, RATE, Rhythm, accent_error};
+use super::{Edge, HOP, RATE, Rhythm, accent_error, rms};
 
 pub(super) struct Join {
     pub frames: usize,
@@ -16,10 +16,6 @@ impl Rhythm {
         let span = (self.hits.last().unwrap() - self.hits[0]) as f64 / self.beat;
         self.hits.len() >= 6 && (self.hits.len() - 1) as f64 >= 0.72 * span
     }
-}
-
-fn rms(levels: &[f32]) -> f32 {
-    (levels.iter().map(|x| x * x).sum::<f32>() / levels.len() as f32).sqrt()
 }
 
 struct Section {
@@ -64,7 +60,6 @@ pub(super) fn choose(
     a: Option<&Rhythm>,
     b: &Rhythm,
     max: usize,
-    bass: bool,
 ) -> Option<Join> {
     if max < 2 * RATE || !b.steady() {
         return None;
@@ -92,12 +87,10 @@ pub(super) fn choose(
         }
         // A break can omit the downbeat itself. Project at most one beat.
         anchors.push(a.hits.last().unwrap() + a.beat.round() as usize);
-    } else if bass {
+    } else {
         // A dying note can have no beat. Test its release against the
         // incoming grid, without claiming both tempos were synchronized.
         anchors.extend((tail.saturating_sub(max / HOP)..tail).step_by(4));
-    } else {
-        return None;
     }
 
     let beat = b.beat * HOP as f64;
@@ -145,9 +138,7 @@ pub(super) fn choose(
             let drop = right.sustained / left.sustained.max(1.);
             let darkens = right.upper / left.upper.max(1.);
             let rise = start.sustained / body.sustained.max(1.);
-            let style = if !bass {
-                None
-            } else if drop < 0.4 && left.level < body.level * 0.8 && rise > 0.6 {
+            let style = if drop < 0.4 && left.level < body.level * 0.8 && rise > 0.6 {
                 Some(Style::Highpass)
             } else if rise < 0.48 && drop < 0.9 {
                 Some(Style::Lowpass)

@@ -121,7 +121,7 @@ struct Edge<'a> {
 }
 
 impl<'a> Edge<'a> {
-    fn new(pcm: &'a [u8], head: bool, max: usize, musical: bool) -> Option<Self> {
+    fn new(pcm: &'a [u8], head: bool, max: usize) -> Option<Self> {
         // Anchor outgoing blocks at EOF even when the device consumed
         // a fraction of a block before the snapshot.
         let pcm = if head {
@@ -163,8 +163,10 @@ impl<'a> Edge<'a> {
             levels.iter().rev().position(audible)?
         };
         let mut quiet = if quiet >= 15 { quiet - 4 } else { 0 };
-        if musical && max >= 2 * RATE {
-            quiet = quiet.max(soft_edge(&levels, head, max));
+        if max >= 2 * RATE {
+            quiet = quiet
+                .max(faded_edge(&levels, head))
+                .max(soft_edge(&levels, head, max));
         }
         for signal in [&mut levels, &mut bass] {
             if head {
@@ -210,6 +212,52 @@ impl<'a> Edge<'a> {
         let strong = rise.iter().filter(|f| level(f) * 4 >= 3 * peak).count();
         (strong >= 10).then_some(offset)
     }
+}
+
+// Find the shoulder of a long fade, even in beatless music. Work inward
+// from the edge so a breakdown followed by a loud final bar is preserved.
+fn faded_edge(levels: &[f32], head: bool) -> usize {
+    const WINDOW: usize = 25; // 250 ms
+    let count = levels.len() / WINDOW;
+    if count < 20 {
+        return 0;
+    }
+    let windows: Vec<_> = (0..count)
+        .map(|i| {
+            let at = if head {
+                i * WINDOW
+            } else {
+                levels.len() - (i + 1) * WINDOW
+            };
+            levels[at..at + WINDOW].iter().sum::<f32>() / WINDOW as f32
+        })
+        .collect();
+    let mut ranked = windows.clone();
+    // At least two seconds must support the reference. An isolated
+    // transient or a consistently quiet recording is not a fade.
+    let reference = *ranked
+        .select_nth_unstable_by((count * 4 / 5).min(count - 8), f32::total_cmp)
+        .1;
+    if reference < 80. || windows[..3].iter().sum::<f32>() > 3. * 0.32 * reference {
+        return 0;
+    }
+    let weak = windows
+        .iter()
+        .take_while(|&&v| v < 0.64 * reference)
+        .count();
+    if weak < 9 {
+        return 0;
+    }
+    // Keep an audible part of the swell/release in the blend. For a
+    // sharp step down to room noise keep only a short safety margin.
+    let keep = if windows[weak - 2] < reference * 0.16 {
+        2
+    } else if head {
+        7
+    } else {
+        5
+    };
+    (weak - keep) * WINDOW
 }
 
 // A recording can have hiss, a long reverb or a very soft lead-in above
@@ -258,7 +306,7 @@ fn align(
     let drift = tempo_distance(a.beat, b.beat);
     if drift > 0.04 {
         // Only shorten for clashing beats if both still play in the short mix.
-        let short = (frames / 2).min(2 * RATE).max(fallback.min(frames));
+        let short = fallback.min(frames);
         if (tail - a.hits.last().unwrap()) * HOP <= short && b.hits[0] * HOP < short {
             return (short, false);
         }
@@ -376,10 +424,10 @@ impl Plan {
         if frames < RATE / 20 {
             return None;
         }
-        let curve = (0..=64)
+        let curve = (0..=200)
             .map(|i| {
                 let (incoming, outgoing) =
-                    (ease(i as f32 / 64.) * std::f32::consts::FRAC_PI_2).sin_cos();
+                    (progress(i as f32 / 200.) * std::f32::consts::FRAC_PI_2).sin_cos();
                 [outgoing, incoming, 0., 0.]
             })
             .collect();
@@ -390,40 +438,37 @@ impl Plan {
             retimed: None,
             trailing: 0,
             leading: 0,
-            info: json!({"simple":true,"curve":"auto","bass":false,"intro":0.,"matched":false}),
+            info: json!({"simple":true,"style":"plain","curve":"auto","bass":false,"intro":0.,"matched":false}),
         })
     }
 
-    pub(super) fn new(tail: &[u8], head: &[u8], max: usize, settings: &Value) -> Option<Self> {
-        let musical = settings["crossfade_beat"] != false;
-        let old = Edge::new(tail, false, max, musical)?;
-        let new = Edge::new(head, true, max, musical)?;
+    pub(super) fn new(tail: &[u8], head: &[u8], max: usize) -> Option<Self> {
+        let old = Edge::new(tail, false, max)?;
+        let new = Edge::new(head, true, max)?;
         // Keep a small reserve for device callbacks during preparation and
         // the next decoder read. Never fade away the only available audio.
         let available = (tail.len() / FRAME - old.quiet).min(head.len() / FRAME - new.quiet);
         let frames = max.min(available.saturating_sub(RATE / 10));
         let beats = (old.rhythm(), new.rhythm());
-        let mode = settings["crossfade_curve"]
-            .as_str()
-            .filter(|s| matches!(*s, "fade" | "rise" | "linear"))
-            .unwrap_or("auto");
-        let bass = settings["crossfade_bass"] != false;
-        let join = if musical
-            && mode == "auto"
-            && let Some(b) = &beats.1
-        {
-            phrase::choose(&old, &new, beats.0.as_ref(), b, frames, bass)
-        } else {
-            None
-        };
-        let fallback =
-            settings["switch_fade_ms"].as_u64().unwrap_or(0).min(5000) as usize * RATE / 1000;
+        if frames < RATE / 3 {
+            return None;
+        }
+        let join = beats
+            .1
+            .as_ref()
+            .and_then(|b| phrase::choose(&old, &new, beats.0.as_ref(), b, frames));
+        // Dense, unrelated parts need a shorter handoff. Give a long
+        // release or a rising intro extra time to develop.
+        let n = (frames / HOP).min(800);
+        let release = decline(&old.levels[old.levels.len() - n..], false);
+        let rise = decline(&new.levels[..n], true);
+        let fallback = ((5. + 4. * release.max(rise)) * RATE as f32) as usize;
         let (frames, matched) = if let Some(join) = &join {
             (join.frames, beats.0.is_some())
-        } else if musical && let (Some(a), Some(b)) = (&beats.0, &beats.1) {
+        } else if let (Some(a), Some(b)) = (&beats.0, &beats.1) {
             align(a, b, &old, &new, frames, fallback)
         } else {
-            (frames, false)
+            (frames.min(fallback), false)
         };
         if frames < RATE / 3 {
             return None;
@@ -433,15 +478,11 @@ impl Plan {
         let source = join.as_ref().map_or(frames, |j| j.source);
         let outgoing = &old.levels[old.levels.len() - source / HOP..];
         let incoming = &new.levels[..frames / HOP];
-        let bias = if mode == "auto" {
-            let rms = |levels: &[f32]| {
-                (levels.iter().map(|x| x * x).sum::<f32>() / levels.len() as f32).sqrt()
-            };
-            let (a, b) = (rms(outgoing), rms(incoming));
-            0.17 * (a - b) / (a + b)
-        } else {
-            0.
-        };
+        let (a, b) = (rms(outgoing), rms(incoming));
+        let release = decline(outgoing, false);
+        let rise = decline(incoming, true);
+        let bias =
+            (0.13 * (a - b) / (a + b).max(1.) + 0.18 * release - 0.06 * rise).clamp(-0.15, 0.15);
         let mut pivot = 0.5 - bias * 0.7;
         let mut bass_width = 0.4;
         let blend = join.and_then(|j| j.blend);
@@ -450,11 +491,7 @@ impl Plan {
             // through its attack.
             bass_width = blend.width;
             pivot = blend.center - bass_width * 0.5;
-        } else if musical
-            && bass
-            && mode == "auto"
-            && let (Some(a), Some(b)) = (&beats.0, &beats.1)
-        {
+        } else if let (Some(a), Some(b)) = (&beats.0, &beats.1) {
             // Trade low frequencies between adjacent kicks. With conflicting
             // tempos a short bass handoff avoids two kick patterns for seconds
             // while the upper parts of both tracks can still blend gently.
@@ -479,19 +516,21 @@ impl Plan {
         let curve: Vec<_> = (0..=count)
             .map(|i| {
                 let t = i as f32 / count as f32;
-                let progress = if mode == "auto" { ease(t) } else { t };
+                let progress = progress(t);
                 let phase = (progress + 4. * bias * progress * (1. - progress))
                     * std::f32::consts::FRAC_PI_2;
-                let (incoming, outgoing) = match mode {
-                    "linear" => (t, 1. - t),
-                    "fade" => (phase.sin(), 1. - t),
-                    "rise" => (1. - (1. - t).powi(2), phase.cos()),
-                    _ if let Some(blend) = &blend => blend.gains(t),
-                    _ => phase.sin_cos(),
+                let (incoming, outgoing) = if let Some(blend) = &blend {
+                    blend.gains(t)
+                } else {
+                    // A recording may already be fading on its own. Let
+                    // its partner fill that space without boosting either
+                    // source above unity or following every drum hit.
+                    let (input, output) = phase.sin_cos();
+                    (
+                        input + (1. - input) * release * t * (2. - t),
+                        output + (1. - output) * rise * (1. - t * t),
+                    )
                 };
-                if !bass {
-                    return [outgoing, incoming, 0., 0.];
-                }
                 let x = (0.5 + (t - pivot) / bass_width).clamp(0., 1.);
                 let low = x * x * (3. - 2. * x);
                 [
@@ -506,11 +545,21 @@ impl Plan {
         let mut info = json!({
             "outgoing":waveform(outgoing,peak), "incoming":waveform(incoming,peak),
             "bpm_out":beats.0.as_ref().map(Rhythm::bpm), "bpm_in":beats.1.as_ref().map(Rhythm::bpm),
-            "matched":matched, "curve":mode, "bass":bass, "bias":bias, "pivot":pivot,
+            "matched":matched, "curve":"auto", "bass":true, "bias":bias, "pivot":pivot,
             "bass_width":bass_width,
             "intro":new.quiet as f64/RATE as f64, "outro":old.quiet as f64/RATE as f64
         });
         let sweep = blend.map(|b| b.prepare(&curve, &mut info));
+        if sweep.is_none() {
+            info["style"] = if release >= rise && release > 0.15 {
+                "release"
+            } else if rise > 0.15 {
+                "swell"
+            } else {
+                "smooth"
+            }
+            .into();
+        }
         let retimed = (source != frames).then(|| {
             info["tempo_ratio"] = json!(source as f64 / frames as f64);
             let pcm = &old.pcm[old.pcm.len() - source..];
@@ -527,6 +576,19 @@ impl Plan {
         })
     }
 
+    pub(super) fn record_envelope(&mut self) {
+        if self.sweep.is_none() {
+            let n = self.curve.len() - 1;
+            let rows: Vec<_> = (0..=100.min(n))
+                .map(|i| {
+                    let [a, b, x, y] = self.curve[i * n / n.min(100)];
+                    [a, b, a - x, b - y, 0., 0.]
+                })
+                .collect();
+            self.info["envelope"] = json!(rows);
+        }
+    }
+
     pub(super) fn source_frames(&self) -> usize {
         self.retimed.as_ref().map_or(self.frames, |(n, _)| *n)
     }
@@ -540,8 +602,26 @@ impl Plan {
     }
 }
 
-// Keep constant power, but ease the entrance and departure so the first
-// transient is not suddenly audible. Leave the midpoint near linear.
-fn ease(t: f32) -> f32 {
-    t + 0.65 * t * (1. - t) * (2. * t - 1.)
+fn rms(levels: &[f32]) -> f32 {
+    (levels.iter().map(|x| x * x).sum::<f32>() / levels.len() as f32).sqrt()
+}
+
+fn decline(levels: &[f32], head: bool) -> f32 {
+    if levels.len() < 200 {
+        return 0.;
+    }
+    let n = levels.len() / 3;
+    let a = rms(&levels[..n]);
+    let b = rms(&levels[levels.len() - n..]);
+    let (body, edge) = if head { (b, a) } else { (a, b) };
+    ((0.9 - edge / body.max(1.)) / 0.9).clamp(0., 1.)
+}
+
+// Spread the useful part of a constant-power fade across the interval.
+// Round just the first and last 3% to keep the endpoints click-free.
+fn progress(t: f32) -> f32 {
+    let x = t.min(1. - t);
+    let u = (x / 0.03).min(1.);
+    let phase = (x + 0.65 * x * (1. - x) * (1. - 2. * x)) * u * (2. - u);
+    if t < 0.5 { phase } else { 1. - phase }
 }

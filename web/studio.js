@@ -1,7 +1,8 @@
 "use strict";
 // Extra controls share Luma's dock, keyboard handling and settings writer.
 const Studio = (() => {
-  const DEFAULT_FADE_SECONDS = 5;
+  // Positive values enable Smart crossfade in existing profiles.
+  const SMART_ON = 5;
   const DEFAULT_SWITCH_MS = 5000;
   const L = (ru,en) => PanelI18n.lang==="en" ? en : ru;
   const label = name => ({social:tr("Чат и рулетка"),viewers:tr("Блокировки зрителей"),fade:tr("Переходы между треками"),duck:tr("Приглушение при речи")})[name];
@@ -35,12 +36,12 @@ const Studio = (() => {
   }
   function badges(){
     const simple=prefs.switch_fade_ms??DEFAULT_SWITCH_MS;
-    text("fade-badge",prefs.crossfade_seconds ? prefs.crossfade_seconds+L(" с"," s"):
+    text("fade-badge",prefs.crossfade_seconds ? tr("Авто"):
       simple ? (simple/1000).toLocaleString(PanelI18n.lang)+L(" с"," s"):tr("Выкл."));
     text("duck-badge",prefs.ducking ? "−"+(prefs.ducking_reduction??12)+L(" дБ"," dB"):tr("Выкл."));
   }
   function change(key,value,el,delay=0){
-    el.id="s-"+key+(el.dataset.curve?"-"+el.dataset.curve:"");
+    el.id="s-"+key;
     prefs[key]=value;
     queueEdit(el,key,value,delay);
     badges();
@@ -83,20 +84,6 @@ const Studio = (() => {
       hint(L("При одном выходе громкость меняется для всех. Luma измеряет уровень микрофона локально и не сохраняет голос.","A shared output affects everyone. Luma measures the microphone level locally without recording your voice.")));
     duckLabel(S?.ducking_status || prefs.ducking_status);
   }
-  // The initial preview and older reports only have curve parameters.
-  function previewEnvelope(report,curve) {
-    return Array.from({length:201},(_,j)=>{
-      let t=j/200;
-      const x=Math.max(0,Math.min(1,.5+(t-(report?.pivot??.5))/(report?.bass_width??.4))),s=x*x*(3-2*x);
-      if(curve==="auto"){
-        t+=.65*t*(1-t)*(2*t-1);
-        t+=(report?.bias||0)*4*t*(1-t);
-      }
-      const outgoing=curve==="linear"||curve==="fade"?1-t:Math.cos(t*Math.PI/2);
-      const incoming=curve==="linear"?t:curve==="rise"?1-(1-t)**2:Math.sin(t*Math.PI/2);
-      return [outgoing,incoming,Math.min(outgoing,1-s),Math.min(incoming,s),0,0];
-    });
-  }
   function plot(canvas,report,envelope,bass) {
     const ctx=canvas.getContext?.("2d");
     if(!ctx)return;
@@ -132,14 +119,37 @@ const Studio = (() => {
     }
   }
   function fadeTools(host,report) {
-    const canvas=h("canvas",{class:"mix-plot",width:800,height:448,role:"img"});
-    const presets=h("div",{class:"preset-grid"});
-    const note=hint("");
+    const ms=prefs.switch_fade_ms??DEFAULT_SWITCH_MS;
+    const smart=!!prefs.crossfade_seconds;
+    const simple=box(ms>0,L("Плавная автосмена","Smooth automatic transitions"),(v,el)=>{
+      change("switch_fade_ms",v?DEFAULT_SWITCH_MS:0,el);fadeTools(host,report);
+    });
+    const toggle=box(smart,tr("Умный кроссфейд"),(v,el)=>{
+      change("crossfade_seconds",v?SMART_ON:0,el);fadeTools(host,report);
+    });
+    host.replaceChildren(
+      section(simple,ms?slider(L("Длительность","Duration"),"switch_fade_ms",100,5000,DEFAULT_SWITCH_MS,L(" с"," s"),null,100):null),
+      hint(L("Заказы зрителей звучат целиком. Кнопка «Далее» и команда скипа переключают сразу.",
+        "Viewer requests play in full. Next and the chat skip command switch immediately.")),
+      section(toggle,hint(smart
+        ? L("Для личных треков Luma сама выбирает момент и длину перехода, совмещает ритм и подбирает фильтры. Длительность выше действует на остальные автосмены.",
+            "For personal tracks Luma chooses timing, duration, beat alignment and filters. The duration above applies to other automatic transitions.")
+        : L("Включите, чтобы Luma подбирала переход для каждой пары личных треков.",
+            "Enable to let Luma choose a transition for each pair of personal tracks."))));
     const samples=report?.envelope;
     const recorded=Array.isArray(samples)&&samples.length>1&&samples.every(row=>
       Array.isArray(row)&&row.length>=6&&row.every(Number.isFinite)) ? samples : null;
-    const filter=recorded?.some(row=>row[4]>0||row[5]>0);
+    if(!recorded){
+      host.append(hint(L("После первого сведения здесь появится график перехода.","A graph will appear here after the first mix.")));
+      return;
+    }
+    const canvas=h("canvas",{class:"mix-plot",width:800,height:448,role:"img"});
+    const filter=recorded.some(row=>row[4]>0||row[5]>0);
     const style={
+      plain:L("плавная автосмена","smooth automatic transition"),
+      smooth:L("плавное сведение","smooth blend"),
+      release:L("ранний вход на затухании","early entrance over a fading outro"),
+      swell:L("мягкий вход на нарастании","gradual entrance over a rising intro"),
       build:L("нарастание и выход через НЧ-фильтр","build and low-pass exit"),
       highpass:L("перекрытие с ВЧ-фильтрами","high-pass overlap"),
       lowpass:L("перекрытие с НЧ-фильтрами","low-pass overlap")
@@ -148,46 +158,20 @@ const Studio = (() => {
     const tempo=Number.isFinite(ratio)&&ratio>0&&Math.abs(ratio-1)>=.0005
       ? L(" · темп на выходе "," · outgoing tempo ")+(ratio-1).toLocaleString(PanelI18n.lang,
         {style:"percent",maximumFractionDigits:1,signDisplay:"exceptZero"}) : "";
-    const redraw=()=>{
-      const curve=prefs.crossfade_curve||"auto";
-      for(const b of presets.children)b.setAttribute("aria-pressed",String(curve===b.dataset.curve));
-      const bass=report?.bass ?? (prefs.crossfade_bass!==false);
-      plot(canvas,report,recorded??previewEnvelope(report,report?.curve??curve),bass);
-      const legend=L("Голубая линия — громкость","Blue shows volume")+
-        (bass?L(", жёлтая — бас",", yellow shows bass"):"")+
-        (filter?L(", пунктир — сила фильтра",", dashes show filter strength"):"")+".";
-      canvas.setAttribute("aria-label",legend);
-      note.textContent=legend+" "+
-        (report ? L("Последний переход","Last transition")+" · "+Number(report.seconds).toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+L(" с"," s")+
-          (style?" · "+style:"")+(report.matched ? L(" · ритм совпал"," · beats aligned"):"")+tempo+
-          (report.outro>=.05 ? L(" · конец −"," · outro −")+report.outro.toFixed(1)+L(" с"," s"):"")+
-          (report.intro>=.05 ? L(" · начало −"," · intro −")+report.intro.toFixed(1)+L(" с"," s"):"")
-          :L("Схема перехода. После первого сведения здесь появятся реальные волны.","Preview. Actual waveforms appear after the first mix."));
-    };
-    for(const [key,name] of [["auto",tr("Авто")],["fade",L("Затухание","Fade")],["rise",L("Нарастание","Rise")],["linear",L("Линейно","Linear")]]){
-      const b=button(name,()=>{change("crossfade_curve",key,b);redraw();},"preset");
-      b.dataset.curve=key;presets.append(b);
-    }
+    const bass=report.bass===true;
+    plot(canvas,report,recorded,bass);
+    const legend=L("Голубая линия — громкость","Blue shows volume")+
+      (bass?L(", жёлтая — бас",", yellow shows bass"):"")+
+      (filter?L(", пунктир — сила фильтра",", dashes show filter strength"):"")+".";
+    canvas.setAttribute("aria-label",legend);
+    const time=v=>Number(v).toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+L(" с"," s");
+    const note=legend+" "+L("Последний переход","Last transition")+" · "+time(report.seconds)+
+      (style?" · "+style:"")+(report.matched ? L(" · ритм совпал"," · beats aligned"):"")+tempo+
+      (report.outro>=.05 ? L(" · конец −"," · outro −")+time(report.outro):"")+
+      (report.intro>=.05 ? L(" · начало −"," · intro −")+time(report.intro):"");
     const song=(name,bpm)=>h("div",{class:"mix-caption"},h("span",{class:"cut",text:name}),bpm?h("b",{text:bpm+" BPM"}):null);
-    const ms=prefs.switch_fade_ms??DEFAULT_SWITCH_MS;
-    const simple=box(ms>0,L("Плавная автосмена","Smooth automatic transitions"),(v,el)=>{
-      change("switch_fade_ms",v?DEFAULT_SWITCH_MS:0,el);fadeTools(host,report);
-    });
-    const toggle=box(!!prefs.crossfade_seconds,tr("Умный кроссфейд"),(v,el)=>{
-      change("crossfade_seconds",v?DEFAULT_FADE_SECONDS:0,el);fadeTools(host,report);
-    });
-    host.replaceChildren(
-      section(simple,ms?slider(L("Длительность","Duration"),"switch_fade_ms",100,5000,DEFAULT_SWITCH_MS,L(" с"," s"),null,100):null),
-      hint(L("При автоматической смене громкость плавно переходит от одного трека к другому. Заказы зрителей звучат целиком. Кнопка «Далее» и команда скипа переключают сразу.",
-        "Volume changes smoothly when songs advance automatically. Viewer requests play in full. Next and the chat skip command switch immediately.")),
-      section(toggle,prefs.crossfade_seconds?slider(L("Максимум","Maximum"),"crossfade_seconds",1,12,DEFAULT_FADE_SECONDS,L(" с"," s")):null),
-      song(report?.title_out || L("Конец трека","Outgoing"),report?.bpm_out),canvas,
-      song(report?.title_in || L("Следующий трек","Incoming"),report?.bpm_in),note,presets,
-      section(box(prefs.crossfade_bass!==false,L("Плавная смена баса","Bass swap"),(v,e)=>{change("crossfade_bass",v,e);redraw();}),
-        box(prefs.crossfade_beat!==false,L("Совмещать удары","Align beats"),(v,e)=>change("crossfade_beat",v,e))),
-      hint(L("Умный кроссфейд сводит личные треки при автосмене. В режиме «Авто» Luma подбирает кривые громкости и фильтры. Чтобы совместить удары, Luma может временно изменить темп в конце первого трека.",
-        "Smart crossfade mixes personal tracks when they advance automatically. Auto chooses volume curves and filters. To align beats, Luma may briefly adjust the tempo at the end of the first track.")));
-    redraw();
+    host.append(song(report.title_out || L("Конец трека","Outgoing"),report.bpm_out),canvas,
+      song(report.title_in || L("Следующий трек","Incoming"),report.bpm_in),hint(note));
   }
 
   function defaults(){
@@ -472,10 +456,10 @@ const Studio = (() => {
         ?L("Выключите, чтобы вернуть исходный порядок.","Turn off to restore the original order.")
         :L("Расставит треки по темпу, тональности и звучанию.","Matches tracks by tempo, key and sound."));
       if(on&&!message&&!S.crossfade_seconds&&!edits.has("crossfade_seconds")){
-        const enable=button(L("Включить кроссфейд · ","Enable crossfade · ")+DEFAULT_FADE_SECONDS+L(" с"," s"),async()=>{
+        const enable=button(L("Включить умный кроссфейд","Enable Smart crossfade"),async()=>{
           if(!ready()||enable.disabled)return;
           enable.disabled=true;
-          const result=await post("/api/settings",{instance,crossfade_seconds:DEFAULT_FADE_SECONDS});
+          const result=await post("/api/settings",{instance,crossfade_seconds:SMART_ON});
           if(!ready())return;
           if(!result.ok){enable.disabled=false;toast(result.error);return;}
           enable.remove();
