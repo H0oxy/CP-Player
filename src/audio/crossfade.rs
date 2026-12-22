@@ -10,7 +10,7 @@ mod generalization;
 mod musical;
 mod stretch;
 mod switching;
-pub(crate) use analysis::{Plan, bpm, tempo_distance};
+pub(crate) use analysis::{Plan, bpm, preview};
 pub(super) use switching::Edges;
 #[cfg(test)]
 mod tests;

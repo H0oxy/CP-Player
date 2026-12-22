@@ -1,5 +1,6 @@
 use super::*;
 mod fast;
+mod refresh;
 use std::f64::consts::TAU;
 
 fn synthetic(hz: [f64; 3], bpm: usize, lead: usize, tail: usize) -> Vec<u8> {

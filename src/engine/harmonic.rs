@@ -73,6 +73,57 @@ impl Drop for Job {
 }
 
 impl Engine {
+    // Once per ranking change, one playlist at a time. Never start a
+    // decoder or a catalogue request as a side effect of opening Luma.
+    pub(crate) async fn refresh_smart_mixes(inner: Shared) {
+        let pending: Vec<_> = inner
+            .lock()
+            .lib
+            .lists
+            .iter()
+            .filter(|list| list.needs_mix_refresh())
+            .map(|list| list.id.clone())
+            .collect();
+        for pid in pending {
+            let (source, db) = {
+                let e = inner.lock();
+                if e.lib.save_error().is_some() {
+                    return;
+                }
+                let Some(list) = e.lib.get(&pid).filter(|p| p.needs_mix_refresh()) else {
+                    continue;
+                };
+                (list.tracks.clone(), e.profiles.clone())
+            };
+            let snapshot = source.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let profiles: Vec<_> = snapshot
+                    .iter()
+                    .map(|row| {
+                        db.get(&url_key(string(row, "url")), duration(row))
+                            .or_else(|| Profile::stored(row))
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                arrange(&snapshot, &profiles)
+            })
+            .await;
+            let Ok(Some((tracks, order))) = result else {
+                continue;
+            };
+            let mut e = inner.lock();
+            if e.lib.save_error().is_none()
+                && e.lib
+                    .get(&pid)
+                    .is_some_and(|p| p.needs_mix_refresh() && Arc::ptr_eq(&p.tracks, &source))
+            {
+                let playing = e.playing_in(&pid).to_owned();
+                e.lib.apply_mix(&pid, tracks, order, &playing);
+                e.wake();
+            }
+        }
+    }
+
     pub fn harmonic_status(&self) -> Value {
         let j = &self.harmonic;
         // A failed library replacement leaves the mix in memory. Report

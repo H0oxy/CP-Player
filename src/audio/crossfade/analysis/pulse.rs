@@ -1,17 +1,17 @@
 //! Recover a shared pulse when changing instrumentation masks the beat
 //! in a single amplitude envelope. All times are in 10 ms hops.
-use super::{Edge, Rhythm};
+use super::Rhythm;
 use std::f64::consts::TAU;
 
-pub(super) fn detect(edge: &Edge<'_>) -> Option<Rhythm> {
-    let n = edge.levels.len();
+pub(super) fn detect(levels: &[f32], bass: &[f32], treble: &[f32]) -> Option<Rhythm> {
+    let n = levels.len();
     if n < 500 {
         return None;
     }
     let mut flux = vec![0f32; n];
     // Log ratios let a quiet hi-hat corroborate a louder kick without
     // allowing room noise or one very large transient to dominate.
-    for band in [&edge.levels, &edge.bass, &edge.treble] {
+    for band in [levels, bass, treble] {
         let floor = (band.iter().sum::<f32>() * 0.25 / n as f32).max(32.);
         for (i, w) in band.windows(4).enumerate() {
             let gain = (w[2] + w[3] + floor) / (w[0] + w[1] + floor);
@@ -88,7 +88,7 @@ pub(super) fn detect(edge: &Edge<'_>) -> Option<Rhythm> {
 
 #[test]
 fn a_repeating_treble_attack_can_support_a_beat_but_a_short_run_cannot() {
-    let mut edge = Edge {
+    let mut edge = super::Edge {
         pcm: &[],
         levels: vec![3000.; 1400],
         bass: vec![1800.; 1400],

@@ -189,6 +189,7 @@ async fn start(dir: &Path) -> Result<()> {
     let canvas = tokio::spawn(obs::run(app.inner.clone()));
     let microphone = tokio::spawn(app.inner.lock().ducker().run());
     let worker = tokio::spawn(engine::run(app.inner.clone()));
+    let refresh = tokio::spawn(engine::Engine::refresh_smart_mixes(app.inner.clone()));
     let first = !app.twitch.saved_login();
     app.twitch.start();
     let donations = app.donations.start();
@@ -224,6 +225,8 @@ async fn start(dir: &Path) -> Result<()> {
     microphone.abort();
     let _ = microphone.await;
     http.abort();
+    refresh.abort();
+    let _ = refresh.await;
     app.inner.lock().stop_harmonic();
     worker.abort();
     let _ = worker.await;

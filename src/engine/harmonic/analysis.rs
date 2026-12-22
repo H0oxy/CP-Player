@@ -1,5 +1,5 @@
 //! Mono s16 at 8 kHz, sampled only at the two ends of the track.
-use crate::audio::crossfade::{bpm, tempo_distance};
+use crate::audio::crossfade::{MAX_SECONDS, bpm, preview};
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
 
@@ -7,6 +7,8 @@ mod ordering;
 
 const RATE: usize = 8000;
 const FRAME: usize = RATE / 100;
+// A four-bar phrase at 84 BPM needs more than the ten-second key window.
+const EDGE_FRAMES: usize = MAX_SECONDS as usize * (RATE / FRAME);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Profile {
@@ -29,6 +31,8 @@ pub(super) struct EdgeProfile {
     key: Option<(u8, char)>,
     level: u8,
     bass: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape: Option<preview::Shape>,
 }
 
 impl Profile {
@@ -74,7 +78,7 @@ impl Profile {
     }
 
     pub(super) fn detailed(self) -> bool {
-        self.head.is_some() && self.tail.is_some()
+        self.head.and_then(|e| e.shape).is_some() && self.tail.and_then(|e| e.shape).is_some()
     }
 
     pub(super) fn valid_values(self) -> bool {
@@ -129,12 +133,9 @@ impl Profile {
             .and_then(|e| e.bpm)
             .or(self.bpm)
             .zip(next.head.and_then(|e| e.bpm).or(next.bpm));
-        let tempo = tempo.map_or(2., |(a, b)| {
-            let drift = tempo_distance(f64::from(a), f64::from(b)) as f32;
-            // The player can sustain a blend at small offsets. Beyond
-            // four percent even a short overlap can produce double kicks.
-            16. * drift + ((drift - 0.02) * 32.).clamp(0., 1.25)
-        });
+        let shape = pair.and_then(|(a, b)| a.shape.zip(b.shape));
+        let transition =
+            preview::penalty(tempo, shape, pair.map_or(0, |(a, b)| a.bass.min(b.bass)));
         let keys = self
             .tail
             .and_then(|e| e.key)
@@ -161,7 +162,9 @@ impl Profile {
                 + a.level.abs_diff(b.level) as f32 * 0.14
                 + a.bass.abs_diff(b.bass) as f32 * 0.012
         });
-        tempo + harmony + texture
+        let cost = transition + harmony + texture;
+        // A single abrupt cut matters more than several slight changes.
+        cost + 0.5 * (cost - 3.).max(0.).powi(2)
     }
 }
 
@@ -325,20 +328,27 @@ fn describe(
     notes: [f64; 12],
     tail: bool,
 ) -> EdgeProfile {
-    // Measure rhythmic support over ten seconds and energy over the five
+    // Measure rhythm over the available overlap and energy over the five
     // nearest the handoff. A low-pass envelope can expose a kick pattern
     // hidden in a loud sustained vocal or guitar.
     let mut low = 0f32;
+    let mut previous = 0f32;
+    let mut treble = Vec::with_capacity(levels.len());
     let bass: Vec<_> = bytes
         .as_chunks::<{ FRAME * 2 }>()
         .0
         .iter()
         .map(|block| {
             let mut power = 0.;
+            let mut high = 0.;
             for &sample in block.as_chunks::<2>().0 {
-                low += 0.111 * (i16::from_le_bytes(sample) as f32 - low);
+                let value = i16::from_le_bytes(sample) as f32;
+                low += 0.111 * (value - low);
                 power += low * low;
+                high += (value - previous).powi(2);
+                previous = value;
             }
+            treble.push((high / FRAME as f32).sqrt());
             (power / FRAME as f32).sqrt()
         })
         .collect();
@@ -348,8 +358,10 @@ fn describe(
         (slice.iter().map(|x| x * x).sum::<f32>() / n.max(1) as f32).sqrt()
     };
     let volume = rms(levels).max(1.);
+    let (bpm, shape) = preview::measure(levels, &bass, &treble, tail, reference);
     EdgeProfile {
-        bpm: bpm(levels).or_else(|| bpm(&bass)),
+        bpm,
+        shape: Some(shape),
         key: key(notes),
         level: (20. * (reference / volume).log10()).round().clamp(0., 40.) as u8,
         bass: (100. * rms(&bass) / volume).round().min(100.) as u8,
@@ -390,7 +402,7 @@ pub(super) fn measure(first: &[u8], last: Option<&[u8]>, complete: bool) -> Prof
     }
     let reference = head.iter().chain(closing).copied().fold(1., f32::max);
     let head = start.map(|start| {
-        let stop = head.len().min(start + 1000);
+        let stop = head.len().min(start + EDGE_FRAMES);
         describe(
             &first[start * FRAME * 2..stop * FRAME * 2],
             &head[start..stop],
@@ -400,7 +412,7 @@ pub(super) fn measure(first: &[u8], last: Option<&[u8]>, complete: bool) -> Prof
         )
     });
     let tail = end.map(|end| {
-        let start = end.saturating_sub(1000);
+        let start = end.saturating_sub(EDGE_FRAMES);
         describe(
             &last.unwrap_or(first)[start * FRAME * 2..end * FRAME * 2],
             &closing[start..end],

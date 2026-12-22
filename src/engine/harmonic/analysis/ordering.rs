@@ -9,7 +9,28 @@ pub(super) fn optimize(order: &mut [usize], profiles: &[Profile]) {
     if order.len() < 3 {
         return;
     }
+    let mut previous = order.to_vec();
     let fixed = greedy(order, profiles);
+    improve(order, profiles, fixed);
+    // A saved mix can already have good transitions far apart in the
+    // greedy route. Improve its own neighborhoods too, and keep the
+    // cheaper complete route. Ties leave the saved sequence intact.
+    if order != previous {
+        improve(&mut previous, profiles, fixed);
+        if cost(&previous, profiles) <= cost(order, profiles) {
+            order.copy_from_slice(&previous);
+        }
+    }
+}
+
+fn cost(order: &[usize], profiles: &[Profile]) -> f64 {
+    order
+        .windows(2)
+        .map(|w| f64::from(profiles[w[0]].penalty(profiles[w[1]])))
+        .sum()
+}
+
+fn improve(order: &mut [usize], profiles: &[Profile], fixed: usize) {
     if order.len() <= fixed + 1 {
         return;
     }
@@ -28,6 +49,21 @@ pub(super) fn optimize(order: &mut [usize], profiles: &[Profile]) {
             break;
         }
         start = (start + WINDOW / 2).min(order.len() - WINDOW);
+    }
+    // A hard change in the middle may be many windows from a better fit.
+    // Bound the extra full-list searches even when most cues are uncertain.
+    let mut gaps: Vec<_> = (fixed + 1..order.len())
+        .filter_map(|i| {
+            let penalty = profiles[order[i - 1]].penalty(profiles[order[i]]);
+            (penalty > 3.).then_some((i, penalty))
+        })
+        .collect();
+    gaps.sort_by(|a, b| b.1.total_cmp(&a.1));
+    gaps.truncate(TAIL);
+    // Moving a song earlier leaves subsequent indices intact.
+    gaps.sort_by_key(|g| g.0);
+    for (at, _) in gaps {
+        reinsert(order, profiles, fixed, at);
     }
 }
 
@@ -167,6 +203,49 @@ mod tests {
     }
 
     #[test]
+    fn matching_the_energy_exchange_breaks_a_tie_on_tempo_key_and_average_level() {
+        use crate::audio::crossfade::preview;
+        // All three summaries are identical. The first song drops at
+        // the swap, so only the active entrance will fill that gap.
+        let edge = |tail: bool, quiet: bool| {
+            let levels: Vec<_> = (0..560)
+                .map(|i| {
+                    let part = if tail { i >= 360 } else { i < 200 };
+                    let gain = if part && quiet { 0.25 } else { 1. };
+                    gain * if i % 50 == 10 { 10000. } else { 1200. }
+                })
+                .collect();
+            let (bpm, shape) = preview::measure(&levels, &[0.; 560], &[0.; 560], tail, 10000.);
+            assert_eq!(bpm, Some(120));
+            EdgeProfile {
+                bpm,
+                key: Some((8, 'A')),
+                level: 8,
+                bass: 45,
+                shape: Some(shape),
+            }
+        };
+        let mut profiles = [song(0, 0); 3];
+        profiles[0].tail = Some(edge(true, true));
+        profiles[1].head = Some(edge(false, true));
+        profiles[2].head = Some(edge(false, false));
+        let mut order = [0, 1, 2];
+        optimize(&mut order, &profiles);
+        assert_eq!(order, [0, 2, 1]);
+    }
+
+    #[test]
+    fn a_better_saved_route_can_outweigh_an_exact_opening_match() {
+        let profiles = [song(0, 0), song(1, 0), song(0, 90)];
+        let mut order = [0, 1, 2];
+        let mut baseline = order;
+        greedy(&mut baseline, &profiles);
+        assert_eq!(baseline, [0, 2, 1]);
+        optimize(&mut order, &profiles);
+        assert_eq!(order, [0, 1, 2]);
+    }
+
+    #[test]
     fn a_slightly_worse_entrance_avoids_a_large_jump_later() {
         let profiles = [
             song(0, 0),
@@ -231,12 +310,14 @@ mod tests {
                     key: Some((key + 1, mode)),
                     level: levels[0],
                     bass: draw(60) as u8,
+                    shape: None,
                 };
                 let tail = EdgeProfile {
                     bpm: Some(ending),
                     key: Some(((key + shift) % 12 + 1, mode)),
                     level: levels[1],
                     bass: draw(60) as u8,
+                    shape: None,
                 };
                 Profile {
                     bpm: Some(bpm),

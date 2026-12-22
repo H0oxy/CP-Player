@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 mod levels;
 mod phrase;
+pub(crate) mod preview;
 mod pulse;
 
 const HOP: usize = RATE / 100; // 10 ms
@@ -16,9 +17,21 @@ struct Rhythm {
 
 // Ratios are the same for BPM and for the interval between beats. A
 // half-time beat can line up with every other beat on the faster side.
-pub(crate) fn tempo_distance(a: f64, b: f64) -> f64 {
+const MAX_DRIFT: f64 = 0.04;
+
+fn tempo_distance(a: f64, b: f64) -> f64 {
     let (lo, hi) = (a.min(b), a.max(b));
     (hi - lo).min((hi * 0.5 - lo).abs()) / lo
+}
+
+fn can_retime(a: f64, b: f64) -> bool {
+    a.max(b) / a.min(b) <= 1.08
+}
+
+fn edge_rhythm(levels: &[f32], bass: &[f32], treble: &[f32]) -> Option<Rhythm> {
+    rhythm(levels)
+        .or_else(|| rhythm(bass))
+        .or_else(|| pulse::detect(levels, bass, treble))
 }
 
 impl Rhythm {
@@ -199,9 +212,7 @@ impl<'a> Edge<'a> {
     }
 
     fn rhythm(&self) -> Option<Rhythm> {
-        rhythm(&self.levels)
-            .or_else(|| rhythm(&self.bass))
-            .or_else(|| pulse::detect(self))
+        edge_rhythm(&self.levels, &self.bass, &self.treble)
     }
 
     // Refine only the chosen anchor. Require a clear, fast rise above the
@@ -340,7 +351,7 @@ fn align(
 ) -> (usize, bool) {
     let tail = outgoing.levels.len();
     let drift = tempo_distance(a.beat, b.beat);
-    if drift > 0.04 {
+    if drift > MAX_DRIFT {
         return (fallback.min(frames), false);
     }
 
@@ -558,7 +569,7 @@ impl Plan {
                     pivot = gap;
                     bass_width = beat * 0.8;
                 }
-            } else if tempo_distance(a.beat, b.beat) > 0.04 {
+            } else if tempo_distance(a.beat, b.beat) > MAX_DRIFT {
                 bass_width = (0.65 * RATE as f32 / frames as f32).min(0.4);
             }
         }

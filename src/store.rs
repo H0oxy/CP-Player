@@ -533,6 +533,8 @@ pub struct Playlist {
         serialize_with = "mix_flag"
     )]
     original_order: Option<Arc<Vec<usize>>>,
+    #[serde(default, skip_serializing)]
+    mix_version: u32,
 }
 
 fn mix_flag<S: serde::Serializer>(
@@ -556,6 +558,13 @@ pub fn track_keys(tracks: &[Value]) -> Vec<String> {
 }
 
 impl Playlist {
+    // Bump when cached measurements should be ranked again.
+    const MIX_VERSION: u32 = 1;
+
+    pub(crate) fn needs_mix_refresh(&self) -> bool {
+        self.smart_mix() && self.mix_version < Self::MIX_VERSION
+    }
+
     pub fn smart_mix(&self) -> bool {
         self.original_order.is_some()
     }
@@ -761,6 +770,7 @@ impl Library {
             source: source.into(),
             tracks: Arc::default(),
             original_order: None,
+            mix_version: 0,
         });
         if select {
             self.active.clone_from(&id);
@@ -773,7 +783,7 @@ impl Library {
         &mut self,
         pid: &str,
         tracks: Vec<Value>,
-        order: Vec<usize>,
+        mut order: Vec<usize>,
         playing: &str,
     ) {
         let Some(p) = self.get_mut(pid) else { return };
@@ -791,7 +801,15 @@ impl Library {
             })
             .unwrap_or(0);
         p.tracks = Arc::new(tracks);
+        // A refresh permutes playing slots. Compose with the first
+        // permutation so turning the mix off still restores the user's list.
+        if let Some(original) = &p.original_order {
+            for slot in &mut order {
+                *slot = original[*slot];
+            }
+        }
         p.original_order = Some(Arc::new(order));
+        p.mix_version = Playlist::MIX_VERSION;
         self.changed.insert(pid.to_owned());
         self.save_later();
     }
@@ -841,6 +859,7 @@ impl Library {
             source: String::new(),
             tracks: Arc::new(tracks),
             original_order: None,
+            mix_version: 0,
         });
         self.save();
         count

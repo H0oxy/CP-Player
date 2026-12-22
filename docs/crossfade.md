@@ -75,11 +75,13 @@ on decoded stereo PCM at 44.1 kHz, off the audio thread.
   intro. The panel reports both cuts. Audio files stay intact.
 - Estimate tempo between 60 and 200 BPM by autocorrelation of attacks.
   Require four attacks. Try low-frequency attacks when the full-band
-  envelope has no reliable pulse. If both estimates fail during playback,
+  envelope has no reliable pulse. If both estimates fail,
   measure rises across total energy, bass and adjacent-sample differences
   in both channels. Require at least seven supporting peaks distributed
-  over half the available passage. This extra pass uses the playback
-  buffers only and adds no work to playlist analysis.
+  over half the available passage. [Smart mix](harmonic.md#measurements)
+  also uses this detector on its 8 kHz mono samples. It shares the tempo
+  limits and phrase classification to rank pairs. Playback chooses the
+  actual cuts, timing and filters from the available stereo buffers.
   For similar tempos compare patterns of
   strong and weak beats up to three beats apart and align a beat near
   the middle. Half and double tempos can align on alternating beats.

@@ -17,41 +17,53 @@ pub(super) struct Join {
 impl Rhythm {
     // A long run of periodic hits is stronger evidence than the four
     // attacks needed to show a tentative BPM in the UI.
-    fn steady(&self) -> bool {
+    pub(super) fn steady(&self) -> bool {
         let span = (self.hits.last().unwrap() - self.hits[0]) as f64 / self.beat;
         self.hits.len() >= 6 && (self.hits.len() - 1) as f64 >= 0.72 * span
     }
 }
 
-struct Section {
-    level: f32,
-    sustained: f32,
-    upper: f32,
+pub(super) struct Section {
+    pub level: f32,
+    pub sustained: f32,
+    pub upper: f32,
 }
 
 impl Edge<'_> {
     fn section(&self, range: std::ops::Range<usize>) -> Section {
-        let level = rms(&self.levels[range.clone()]);
-        // A single accented kick must not be mistaken for a whole
-        // section getting louder. Compress peaks before averaging.
-        let mean = |sum: f32| (sum / range.len() as f32).powi(2);
-        let sustained = mean(self.levels[range.clone()].iter().map(|x| x.sqrt()).sum());
-        let upper = mean(
-            range
-                .clone()
-                .map(|i| {
-                    (self.levels[i].powi(2) - self.bass[i].powi(2))
-                        .max(0.)
-                        .sqrt()
-                        .sqrt()
-                })
-                .sum(),
-        );
-        Section {
-            level,
-            sustained,
-            upper,
-        }
+        section(&self.levels[range.clone()], &self.bass[range])
+    }
+}
+
+pub(super) fn section(levels: &[f32], bass: &[f32]) -> Section {
+    let level = rms(levels);
+    // A single accented kick must not be mistaken for a whole
+    // section getting louder. Compress peaks before averaging.
+    let mean = |sum: f32| (sum / levels.len() as f32).powi(2);
+    let sustained = mean(levels.iter().map(|x| x.sqrt()).sum());
+    let upper = mean(
+        levels
+            .iter()
+            .zip(bass)
+            .map(|(level, low)| (level.powi(2) - low.powi(2)).max(0.).sqrt().sqrt())
+            .sum(),
+    );
+    Section {
+        level,
+        sustained,
+        upper,
+    }
+}
+
+pub(super) fn style(drop: f32, darkens: f32, rise: f32, quiet_exit: bool) -> Option<Style> {
+    if drop < 0.4 && quiet_exit && rise > 0.6 {
+        Some(Style::Highpass)
+    } else if rise < 0.48 && drop < 0.9 {
+        Some(Style::Lowpass)
+    } else if drop < 0.6 || (darkens < 0.5 && drop < 0.95) {
+        Some(Style::Build)
+    } else {
+        None
     }
 }
 
@@ -76,7 +88,7 @@ pub(super) fn choose(
         // Do not infer time stretching from half/double tempo or a sparse
         // pattern. The ordinary alignment path still handles those cases.
         let ratio = a.beat / b.beat;
-        if !a.steady() || ratio.max(1. / ratio) > 1.08 {
+        if !a.steady() || !super::can_retime(a.beat, b.beat) {
             return None;
         }
         if (ratio - 1.).abs() > 0.009 && (ratio - 1.).abs() * max as f64 > RATE as f64 * 0.035 {
@@ -143,15 +155,7 @@ pub(super) fn choose(
             let drop = right.sustained / left.sustained.max(1.);
             let darkens = right.upper / left.upper.max(1.);
             let rise = start.sustained / body.sustained.max(1.);
-            let style = if drop < 0.4 && left.level < body.level * 0.8 && rise > 0.6 {
-                Some(Style::Highpass)
-            } else if rise < 0.48 && drop < 0.9 {
-                Some(Style::Lowpass)
-            } else if drop < 0.6 || (darkens < 0.5 && drop < 0.95) {
-                Some(Style::Build)
-            } else {
-                None
-            };
+            let style = style(drop, darkens, rise, left.level < body.level * 0.8);
             // Without a pulse on the old side, demand a sustained release
             // and continuous incoming audio before opening the filters.
             if a.is_none()

@@ -14,6 +14,18 @@ Removing a track adjusts its neighbors' original slots. Additions go to
 the end of both orders. Switch off before shuffling or dragging tracks.
 Earlier versions' separate mixes remain independent playlists.
 
+The private playlist file records `mix_version` alongside `original_order`.
+On startup Luma refreshes enabled mixes with an older or missing version,
+one playlist at a time. The background task uses saved profiles first and
+row annotations second. It never opens a decoder or requests a recording.
+It skips a changed snapshot or a disabled mix and stops on a library
+write error. A list with fewer than two measurable songs stays pending.
+The new permutation is composed with the saved one so switching off still
+restores the user's sequence. A successful save prevents repeat work on
+the next launch. Normal playback can enrich older measurements without
+reordering a running list. Toggle the mix off and on to use those later
+measurements in a new ordering.
+
 Each analyzed row can include `mix_bpm` (beats per minute), `mix_key`
 (Camelot code), `mix_intro` and `mix_outro` (seconds). Unknown measurements
 are omitted. Tracks without useful measurements keep their relative
@@ -40,18 +52,30 @@ unchanged. The dock displays these fields only while the mix is on.
   chorus or vocal boundaries. Loud openings can have zero intro.
 - Smart mode starts with the first measurable track. Compare the ending
   of one track to the opening of the next. Use up to ten active seconds
-  at each end for tempo and key, and five for relative level and bass.
+  at each end for key, up to twelve for rhythm and five for level and bass.
   Reuse the Goertzel windows, with no additional downloads. Compare tempo
   including half/double time, Camelot keys, energy, bass and quiet sections.
   Missing local estimates fall back to track-wide estimates.
+- Estimate the fit of eight and sixteen beat overlaps near each edge.
+  Store pulse stability, sustained and upper-band changes and relative
+  level around a possible bass exchange. Ignore windows that do not fit.
+  The preview shares the playback pulse detector, tempo limits and
+  phrase classification. Two steady, direct beats can qualify for tempo
+  correction up to 8%. Penalize competing kicks, simultaneous drops,
+  large level changes and pairs with no room for an entrance. Older
+  profiles without these measurements still contribute their known data.
+  Measurements run once per edge. Comparing two profiles needs no audio
+  or heap allocations.
 - A nearest neighbor search alone could strand a poor match at the end.
-  Keep the first track and a strong opening pair. Try earlier insertions
-  for the last 24 songs. Find the cheapest directed path in overlapping
-  windows of up to seven tracks, counting both outside neighbors. Equal
-  paths favor the existing order. The cost table is bounded at 128 by
-  seven entries regardless of playlist size.
+  Keep the first track and protect a strong opening pair while refining
+  the greedy route. Try earlier insertions for the last 24 songs. Find
+  the cheapest directed path in overlapping windows of up to seven tracks,
+  counting both outside neighbors. Revisit up to 24 costly joins across
+  the list. Also refine the existing sequence and keep the cheaper route,
+  favoring the existing sequence on ties. The window cost table is bounded
+  at 128 by seven entries regardless of playlist size.
   On 424 deterministic synthetic profiles, total transition cost decreased
-  from 511.67 to 476.40. This is a scoring test, not a listening score.
+  from 488.23 to 455.96. This measures the ranking function only.
   Ordering never changes audio. At playback, [Smart crossfade](crossfade.md#automatic-transitions-on-rhythmic-material)
   can temporarily adjust the outgoing tempo using the decoded audio.
 
@@ -151,6 +175,9 @@ the normal retry action and appears in analysis status.
 
 Tests cover recognition on synthetic chords and beats, stable ordering,
 unknown rows, stale edits, cancellation, shutdown and write failure.
+Refresh tests cover old saved mixes, a second launch, inactive mixes,
+current and next tracks, viewer requests and restoration of the original
+order after saving.
 The ignored FFmpeg tests use loopback WAV files and a cached recording
 with separate intro and outro windows. Run them with
 `cargo test --locked engine::harmonic -- --include-ignored`.

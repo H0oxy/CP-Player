@@ -41,7 +41,7 @@ impl Profiles {
         let mut rows: Rows = path
             .metadata()
             .ok()
-            .filter(|m| m.len() <= 4_000_000)
+            .filter(|m| m.len() <= 6_000_000)
             .and_then(|_| std::fs::read(&path).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
