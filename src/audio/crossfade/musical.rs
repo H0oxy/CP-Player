@@ -1,0 +1,220 @@
+use super::*;
+use serde_json::json;
+use std::f64::consts::TAU;
+
+// Synthetic 4/4 recordings, with a bright sustained note and a short kick
+// at each beat. Put the change in density one or two bars from the edge.
+fn music(bpm: usize, tail: bool, before: f64, after: f64) -> Vec<u8> {
+    verse(bpm, tail, before, after, 4.)
+}
+
+fn verse(bpm: usize, tail: bool, before: f64, after: f64, beats: f64) -> Vec<u8> {
+    let beat = 60. * RATE as f64 / bpm as f64;
+    let length = 13 * RATE;
+    let change = if tail {
+        length as f64 - beats * beat
+    } else {
+        beats * beat + 0.06 * RATE as f64
+    };
+    let mut pcm = Vec::with_capacity(length * FRAME);
+    for i in 0..length {
+        let t = i as f64 / RATE as f64;
+        let dt = i as f64 - change;
+        let level = if dt < 0. { before } else { after };
+        let phase = dt.rem_euclid(beat) / RATE as f64;
+        let kick = (TAU * 82. * phase).sin() * (-32. * phase).exp();
+        let note = (TAU * if tail { 880. } else { 660. } * t).sin();
+        let value = ((note * 2800. + kick * 14000.) * level) as i16;
+        pcm.extend(value.to_le_bytes());
+        pcm.extend((-value).to_le_bytes());
+    }
+    pcm
+}
+
+#[test]
+fn four_bars_fit_a_slow_build_without_overriding_the_selected_limit() {
+    let old = verse(90, true, 1., 0.4, 8.);
+    let new = verse(84, false, 0.9, 1., 8.);
+    let plan = Plan::new(&old, &new, 12 * RATE, &json!({})).unwrap();
+    assert_eq!(plan.info["style"], "build", "{}", show(&plan));
+    assert!(
+        (plan.frames as f64 / RATE as f64 - (16. * 60. / 84. + 0.06)).abs() < 0.05,
+        "{}",
+        show(&plan)
+    );
+    let attack =
+        plan.info["pivot"].as_f64().unwrap() + plan.info["bass_width"].as_f64().unwrap() / 2.;
+    assert!((attack * plan.frames as f64 / RATE as f64 - (8. * 60. / 84. + 0.06)).abs() < 0.025);
+    let short = Plan::new(&old, &new, 5 * RATE, &json!({})).unwrap();
+    assert!(short.frames <= 5 * RATE && short.source_frames() <= 5 * RATE);
+}
+
+fn show(plan: &Plan) -> String {
+    format!(
+        "{} -> {}, style {:?}, {} s, pivot {:?}, rate {:?}",
+        plan.info["bpm_out"],
+        plan.info["bpm_in"],
+        plan.info["style"],
+        plan.frames as f64 / RATE as f64,
+        plan.info["pivot"],
+        plan.info["tempo_ratio"]
+    )
+}
+
+#[test]
+fn slower_entrance_stays_on_grid_across_the_build_and_bass_swap() {
+    let old = music(90, true, 1., 0.42);
+    let new = music(84, false, 0.85, 1.);
+    for max in [5, 10] {
+        let plan = Plan::new(&old, &new, max * RATE, &json!({})).unwrap();
+        assert_eq!(plan.info["matched"], true, "{}", show(&plan));
+        assert_eq!(plan.info["style"], "build", "{}", show(&plan));
+        assert!((plan.info["tempo_ratio"].as_f64().unwrap() - 84. / 90.).abs() < 0.004);
+        assert!(plan.frames <= max * RATE && plan.source_frames() <= max * RATE);
+        let curve = plan.info["envelope"].as_array().unwrap();
+        assert_eq!(curve.len(), 101);
+        assert_eq!(curve[0], json!([1., 0., 1., 0., 0., 0.]));
+        assert!(curve[25][1].as_f64().unwrap() < 0.8);
+        assert!(curve[75][4].as_f64().unwrap() > 0.1);
+        assert!(curve.iter().all(|row| row[5] == 0.));
+        assert!(
+            curve
+                .iter()
+                .all(|row| row[2].as_f64().unwrap() + row[3].as_f64().unwrap() <= 1.00001)
+        );
+
+        // Measure the actual attacks in the re-timed samples, independent
+        // of the estimated metadata and with opposite stereo phases.
+        let mut tail = plan.retimed.unwrap().1;
+        let pcm = tail.make_contiguous().as_chunks::<FRAME>().0;
+        for i in 1..6 {
+            let at = ((0.06 + i as f64 * 60. / 84.) * RATE as f64).round() as usize;
+            if at + RATE / 20 > pcm.len() {
+                break;
+            }
+            let peak = |offset: usize| {
+                pcm[offset..offset + RATE / 50]
+                    .iter()
+                    .map(|f| i16::from_le_bytes([f[0], f[1]]).unsigned_abs())
+                    .max()
+                    .unwrap()
+            };
+            assert!(peak(at - RATE / 100) > 5000, "missing beat {i} at {at}");
+            assert!(peak(at - RATE / 10) < 4000, "double beat {i}");
+        }
+    }
+}
+
+#[test]
+fn quiet_release_and_strong_intro_exchange_bass_over_about_two_bars() {
+    let old = music(175, true, 0.5, 0.09);
+    let new = music(174, false, 0.9, 1.);
+    let plan = Plan::new(&old, &new, 10 * RATE, &json!({})).unwrap();
+    assert_eq!(plan.info["style"], "highpass", "{}", show(&plan));
+    assert_eq!(plan.info["bpm_in"], 174);
+    assert!(plan.retimed.is_none());
+    assert!(
+        (plan.frames as f64 / RATE as f64 - 8. * 60. / 174.).abs() < 0.22,
+        "{}",
+        show(&plan)
+    );
+    let curve = plan.info["envelope"].as_array().unwrap();
+    assert!(curve[25][5].as_f64().unwrap() > 0.1);
+    assert!(curve[75][4].as_f64().unwrap() > 0.1);
+    assert!(curve[25][1].as_f64().unwrap() > 0.8);
+    assert!(curve[60][3].as_f64().unwrap() > 0.96);
+}
+
+#[test]
+fn soft_entrance_opens_through_lowpass_only_in_auto() {
+    let old = music(114, true, 1., 0.65);
+    let new = music(114, false, 0.25, 1.);
+    let auto = Plan::new(&old, &new, 6 * RATE, &json!({})).unwrap();
+    assert_eq!(auto.info["style"], "lowpass", "{}", show(&auto));
+    for setting in [
+        json!({"crossfade_curve":"rise"}),
+        json!({"crossfade_beat":false}),
+        json!({"crossfade_bass":false}),
+    ] {
+        let plan = Plan::new(&old, &new, 6 * RATE, &setting).unwrap();
+        assert!(plan.sweep.is_none() && plan.retimed.is_none());
+    }
+}
+
+#[test]
+fn out_of_range_or_manual_transitions_do_not_stretch_or_filter() {
+    let new = music(84, false, 1., 1.);
+    for (tempo, settings) in [
+        (117, json!({})),
+        (90, json!({"crossfade_curve":"linear"})),
+        (90, json!({"crossfade_beat":false})),
+    ] {
+        let old = music(tempo, true, 1., 0.4);
+        let plan = Plan::new(&old, &new, 5 * RATE, &settings).unwrap();
+        assert!(plan.retimed.is_none() && plan.sweep.is_none());
+        assert_eq!(plan.info["matched"], false);
+    }
+}
+
+#[test]
+fn unmetered_tail_can_make_room_for_a_beat_without_claiming_sync() {
+    let held = |sample: i16, frames| sample.to_le_bytes().repeat(frames * 2);
+    let len = RATE * 8;
+    let end = RATE * 240 / 174;
+    let old = [held(1700, len - end), held(320, end)].concat();
+    let new = music(174, false, 1., 1.);
+    let plan = Plan::new(&old, &new, 5 * RATE, &json!({})).unwrap();
+    assert_eq!(plan.info["style"], "highpass", "{}", show(&plan));
+    assert_eq!(plan.info["matched"], false);
+    assert!(plan.info["bpm_out"].is_null());
+    assert!(plan.retimed.is_none());
+    let steady = Plan::new(&held(1700, len), &new, 5 * RATE, &json!({})).unwrap();
+    assert!(steady.sweep.is_none());
+}
+
+#[test]
+fn stretched_handoff_uses_the_device_clock_and_discards_a_stale_splice() {
+    for (from, to, late) in [(90, 84, 573), (84, 90, 1100), (90, 84, RATE / 20)] {
+        let tail = music(from, true, 1., 0.42);
+        let head = music(to, false, 0.85, 1.);
+        let mut plan = Plan::new(&tail, &head, 5 * RATE, &json!({})).unwrap();
+        assert!(plan.retimed.is_some(), "{}", show(&plan));
+        let start = tail.len() / FRAME - plan.target() + late;
+        let mut old = Buffers::default();
+        old.pcm.extend(&tail[start * FRAME..]);
+        let next = Playback::new();
+        next.volume(1., 1.);
+        let (_, seconds) = plan
+            .transfer(&mut old, &mut next.buffers.lock(), head.clone().into())
+            .unwrap();
+        let overlap = (seconds * RATE as f64).round() as usize;
+        if late > RATE / 25 {
+            assert_eq!(plan.info["matched"], false);
+            assert!(plan.info["style"].is_null() && plan.info["tempo_ratio"].is_null());
+            assert_eq!(plan.leading, 0);
+        } else {
+            assert_eq!(plan.leading, late);
+            assert_eq!(overlap, plan.frames - late);
+        }
+        let split = overlap / 2;
+        let mut samples = vec![0; (overlap + 32) * 2];
+        assert_eq!(next.buffers.lock().render(&mut samples[..split * 2]), split);
+        let (elapsed, fade) = next.park();
+        let resume = ((plan.offset() + elapsed) * RATE as f64).round() as usize;
+        assert_eq!(resume, plan.leading + split);
+        let resumed = next.successor();
+        resumed.volume(1., 1.);
+        resumed.resume_fade(fade);
+        let mut b = resumed.buffers.lock();
+        b.pcm.extend(&head[resume * FRAME..]);
+        assert_eq!(b.render(&mut samples[split * 2..]), overlap + 32 - split);
+        let at = |pcm: &[u8], frame: usize| {
+            i16::from_le_bytes([pcm[frame * FRAME], pcm[frame * FRAME + 1]])
+        };
+        assert_eq!(samples[0], at(&tail, start));
+        assert!(samples.as_chunks::<2>().0.iter().all(|f| f[0] == -f[1]));
+        for i in overlap - 1..overlap + 32 {
+            assert_eq!(samples[i * 2], at(&head, i + plan.leading));
+        }
+    }
+}

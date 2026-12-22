@@ -66,8 +66,10 @@ impl Playback {
             pcm,
             gain: b.live_gain.take(),
             index: 0,
+            advance: 0,
             frames: count,
             curve: plan.curve,
+            sweep: None,
             low: [[0.; 2]; 2],
             limit: 1.,
         })

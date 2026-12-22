@@ -1163,9 +1163,8 @@ test("chat vote threshold, follower ages and point access save independently",as
   assert.match(chat.children[1].textContent,/войдите в Twitch заново/);
 });
 
-test("the last transition keeps its recorded curves and a shared amplitude scale",async()=>{
-  const preview={curve:"linear",bass:false,seconds:4,incoming:[.2],outgoing:[.8],intro:1.26,outro:.8};
-  const {run,get}=await page("panel",{"/api/state":{instance:22,rev:3,queue:[],notices:[]},
+async function transitionPanel(preview,lang="ru"){
+  const {run,get}=await page("panel",{"/api/state":{instance:22,rev:3,queue:[],notices:[],lang},
     "/api/cmd":{ok:true,preview}});
   run(`const create=document.createElement, bars=[], lines=[];
     document.createElement=tag=>{
@@ -1173,14 +1172,20 @@ test("the last transition keeps its recorded curves and a shared amplitude scale
       if(tag==="canvas") el.getContext=()=>({
         clearRect(){bars.length=lines.length=0;},fillRect(x,y,w,h){if(h>1 && h<el.height)bars.push(h);},
         beginPath(){this.path=[];},lineTo(x,y){this.path.push(y);},
-        stroke(){lines.push({color:this.strokeStyle,mid:this.path[100]});}
+        setLineDash(dash){this.dashed=dash.length>0;},
+        stroke(){lines.push({color:this.strokeStyle,path:this.path,dashed:!!this.dashed});}
       });
       return el;
     };
     Studio.settings({crossfade_seconds:0,crossfade_curve:'auto',crossfade_bass:true});
     openSheet("fade")`);
   await new Promise(resolve=>setImmediate(resolve));
-  const host=get("extra-tools");
+  return {run,get,host:get("extra-tools"),graph:()=>JSON.parse(run("JSON.stringify(lines)"))};
+}
+
+test("the last transition keeps its recorded curves and a shared amplitude scale",async()=>{
+  const preview={curve:"linear",bass:false,seconds:4,incoming:[.2],outgoing:[.8],intro:1.26,outro:.8};
+  const {run,get,host,graph}=await transitionPanel(preview);
   assert.equal(host.firstChild.firstChild.firstChild.checked,true);
   const duration=host.firstChild.lastChild.lastChild;
   assert.equal(Number(duration.value),5000);
@@ -1193,18 +1198,62 @@ test("the last transition keeps its recorded curves and a shared amplitude scale
   assert.equal(get("fade-badge").textContent,"Выкл.");
   const enabled=host.children[2].firstChild.firstChild;
   assert.equal(run("bars[0]/bars[1]"),4);
-  const graph=()=>JSON.parse(run("JSON.stringify(lines)"));
   const recorded=graph();
   assert.deepEqual(recorded.map(l=>l.color),["#7bcbff","#7bcbff"]);
-  assert.ok(Math.abs(recorded[0].mid-448*.264)<1e-6);
+  assert.ok(Math.abs(recorded[0].path[100]-448*.264)<1e-6);
   enabled.checked=true;enabled.onchange();
   assert.equal(get("fade-badge").textContent,"5 с");
   assert.equal(host.children[2].lastChild.lastChild.value,5);
+  assert.equal(Number(host.children[2].lastChild.lastChild.max),12);
   assert.equal(host.firstChild.firstChild.firstChild.checked,false);
   host.children[7].children[1].onclick();
   assert.deepEqual(graph(),recorded);
-  assert.doesNotMatch(host.children[6].textContent,/Жёлтая/);
+  assert.doesNotMatch(host.children[6].textContent,/жёлтая|пунктир|темп/i);
   assert.match(host.children[6].textContent,/конец −0.8 с · начало −1.3 с/);
+});
+
+test("the transition graph uses all six recorded channels even after preset and bass edits",async()=>{
+  const envelope=[[1,0,1,0,0,.7],[.79,.37,.53,.23,.17,.41],[0,1,0,1,1,0]];
+  const {host,graph}=await transitionPanel({curve:"auto",style:"highpass",bass:true,seconds:5,tempo_ratio:.933,envelope});
+  const recorded=graph();
+  assert.deepEqual(recorded.map(l=>l.dashed),[false,false,true,false,false,true]);
+  for(const [i,column] of [2,0,4,3,1,5].entries()){
+    const y=448*(i<3?.264:.736);
+    assert.deepEqual(recorded[i].path,envelope.map(row=>y+448*(.18-.36*row[column])));
+  }
+  const legend=host.children[6].textContent;
+  assert.match(legend,/жёлтая — бас, пунктир — сила фильтра/);
+  assert.match(legend,/перекрытие с ВЧ-фильтрами/);
+  assert.match(legend,/темп на выходе -6,7\s*%/);
+  const linear=host.children[7].children[3],bass=host.children[8].firstChild.firstChild;
+  linear.onclick();
+  bass.checked=false;bass.onchange();
+  assert.equal(linear.getAttribute("aria-pressed"),"true");
+  assert.deepEqual(graph(),recorded);
+  assert.equal(host.children[6].textContent,legend);
+});
+
+test("a one-sided filter only draws on its track, with translated style and tempo",async()=>{
+  const envelope=[[1,0,1,0,0,0],[0,1,0,1,.9,0]];
+  const {host,graph}=await transitionPanel({style:"build",bass:false,seconds:4,tempo_ratio:1.04,envelope},"en");
+  assert.deepEqual(graph().map(l=>l.dashed),[false,true,false]);
+  assert.match(host.children[6].textContent,/filter strength.*build and low-pass exit.*outgoing tempo \+4%/);
+  assert.doesNotMatch(host.children[6].textContent,/bass/);
+  const low=await transitionPanel({style:"lowpass",bass:true,seconds:4,tempo_ratio:1,envelope});
+  assert.match(low.host.children[6].textContent,/перекрытие с НЧ-фильтрами/);
+  assert.doesNotMatch(low.host.children[6].textContent,/темп/);
+});
+
+test("before the first mix the graph still follows the controls",async()=>{
+  const {host,graph}=await transitionPanel();
+  assert.equal(graph().length,4);
+  const bass=host.children[8].firstChild.firstChild;
+  bass.checked=false;bass.onchange();
+  const auto=graph();
+  assert.equal(auto.length,2);
+  host.children[7].children[3].onclick();
+  assert.notDeepEqual(graph(),auto);
+  assert.doesNotMatch(host.children[6].textContent,/жёлтая|пунктир/i);
 });
 
 test("a saved mix offers a one-click crossfade even after restarting the player",async()=>{

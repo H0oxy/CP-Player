@@ -296,8 +296,10 @@ fn mixed(from: [i16; 2], to: [i16; 2], settings: serde_json::Value) -> Vec<[i16;
         pcm: old.into(),
         gain: None,
         index: 0,
+        advance: 0,
         frames: plan.frames,
         curve: plan.curve,
+        sweep: plan.sweep,
         low: [[0.; 2]; 2],
         limit: 1.,
     };

@@ -83,7 +83,21 @@ const Studio = (() => {
       hint(L("При одном выходе громкость меняется для всех. Luma измеряет уровень микрофона локально и не сохраняет голос.","A shared output affects everyone. Luma measures the microphone level locally without recording your voice.")));
     duckLabel(S?.ducking_status || prefs.ducking_status);
   }
-  function plot(canvas,report,curve,bass) {
+  // The initial preview and older reports only have curve parameters.
+  function previewEnvelope(report,curve) {
+    return Array.from({length:201},(_,j)=>{
+      let t=j/200;
+      const x=Math.max(0,Math.min(1,.5+(t-(report?.pivot??.5))/(report?.bass_width??.4))),s=x*x*(3-2*x);
+      if(curve==="auto"){
+        t+=.65*t*(1-t)*(2*t-1);
+        t+=(report?.bias||0)*4*t*(1-t);
+      }
+      const outgoing=curve==="linear"||curve==="fade"?1-t:Math.cos(t*Math.PI/2);
+      const incoming=curve==="linear"?t:curve==="rise"?1-(1-t)**2:Math.sin(t*Math.PI/2);
+      return [outgoing,incoming,Math.min(outgoing,1-s),Math.min(incoming,s),0,0];
+    });
+  }
+  function plot(canvas,report,envelope,bass) {
     const ctx=canvas.getContext?.("2d");
     if(!ctx)return;
     const w=canvas.width, height=canvas.height, W=w*.78, left=w*.11;
@@ -100,44 +114,52 @@ const Studio = (() => {
           ctx.fillRect(left+n*W/a.length,y-level,W/a.length-2,Math.max(1,level*2));
         }
       }
-      function line(color,fn) {
+      function line(color,channel) {
         ctx.beginPath();
-        for(let j=0;j<=200;j++){
-          const t=j/200, v=fn(t);
+        for(let j=0;j<envelope.length;j++){
+          const t=j/(envelope.length-1), v=envelope[j][channel+i];
           ctx.lineTo(left+t*W,y+height*(.18-.36*v));
         }
         ctx.strokeStyle=color;ctx.lineWidth=4;ctx.stroke();
       }
-      function volume(t) {
-        if(curve==="auto"){
-          t+=.65*t*(1-t)*(2*t-1);
-          t+=(report?.bias||0)*4*t*(1-t);
-        }
-        if(curve==="linear")return i?t:1-t;
-        if(curve==="rise" && i)return 1-(1-t)**2;
-        if(curve==="fade" && !i)return 1-t;
-        return i?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);
+      if(bass)line("#f6c650",2);
+      line("#7bcbff",0);
+      if(envelope.some(row=>row[4+i]>0)){
+        ctx.setLineDash([12,8]);
+        line("#ff9ee3",4);
+        ctx.setLineDash([]);
       }
-      if(bass) line("#f6c650",t=>{
-        const x=Math.max(0,Math.min(1,.5+(t-(report?.pivot??.5))/(report?.bass_width??.4))),s=x*x*(3-2*x);
-        return Math.min(volume(t),i?s:1-s);
-      });
-      line("#7bcbff",volume);
     }
   }
   function fadeTools(host,report) {
-    const canvas=h("canvas",{class:"mix-plot",width:800,height:448,"aria-label":L("Кривые громкости и баса","Volume and bass curves")});
+    const canvas=h("canvas",{class:"mix-plot",width:800,height:448,role:"img"});
     const presets=h("div",{class:"preset-grid"});
     const note=hint("");
+    const samples=report?.envelope;
+    const recorded=Array.isArray(samples)&&samples.length>1&&samples.every(row=>
+      Array.isArray(row)&&row.length>=6&&row.every(Number.isFinite)) ? samples : null;
+    const filter=recorded?.some(row=>row[4]>0||row[5]>0);
+    const style={
+      build:L("нарастание и выход через НЧ-фильтр","build and low-pass exit"),
+      highpass:L("перекрытие с ВЧ-фильтрами","high-pass overlap"),
+      lowpass:L("перекрытие с НЧ-фильтрами","low-pass overlap")
+    }[report?.style];
+    const ratio=report?.tempo_ratio;
+    const tempo=Number.isFinite(ratio)&&ratio>0&&Math.abs(ratio-1)>=.0005
+      ? L(" · темп на выходе "," · outgoing tempo ")+(ratio-1).toLocaleString(PanelI18n.lang,
+        {style:"percent",maximumFractionDigits:1,signDisplay:"exceptZero"}) : "";
     const redraw=()=>{
       const curve=prefs.crossfade_curve||"auto";
       for(const b of presets.children)b.setAttribute("aria-pressed",String(curve===b.dataset.curve));
       const bass=report?.bass ?? (prefs.crossfade_bass!==false);
-      plot(canvas,report,report?.curve??curve,bass);
-      note.textContent=L("Голубая линия — громкость.","Blue shows volume.")+
-        (bass?L(" Жёлтая — бас."," Yellow shows bass."):"")+" "+
+      plot(canvas,report,recorded??previewEnvelope(report,report?.curve??curve),bass);
+      const legend=L("Голубая линия — громкость","Blue shows volume")+
+        (bass?L(", жёлтая — бас",", yellow shows bass"):"")+
+        (filter?L(", пунктир — сила фильтра",", dashes show filter strength"):"")+".";
+      canvas.setAttribute("aria-label",legend);
+      note.textContent=legend+" "+
         (report ? L("Последний переход","Last transition")+" · "+Number(report.seconds).toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+L(" с"," s")+
-          (report.matched ? L(" · ритм совпал"," · beats aligned"):"")+
+          (style?" · "+style:"")+(report.matched ? L(" · ритм совпал"," · beats aligned"):"")+tempo+
           (report.outro>=.05 ? L(" · конец −"," · outro −")+report.outro.toFixed(1)+L(" с"," s"):"")+
           (report.intro>=.05 ? L(" · начало −"," · intro −")+report.intro.toFixed(1)+L(" с"," s"):"")
           :L("Схема перехода. После первого сведения здесь появятся реальные волны.","Preview. Actual waveforms appear after the first mix."));
@@ -158,12 +180,13 @@ const Studio = (() => {
       section(simple,ms?slider(L("Длительность","Duration"),"switch_fade_ms",100,5000,DEFAULT_SWITCH_MS,L(" с"," s"),null,100):null),
       hint(L("При автоматической смене громкость плавно переходит от одного трека к другому. Заказы зрителей звучат целиком. Кнопка «Далее» и команда скипа переключают сразу.",
         "Volume changes smoothly when songs advance automatically. Viewer requests play in full. Next and the chat skip command switch immediately.")),
-      section(toggle,prefs.crossfade_seconds?slider(L("Максимум","Maximum"),"crossfade_seconds",1,10,DEFAULT_FADE_SECONDS,L(" с"," s")):null),
+      section(toggle,prefs.crossfade_seconds?slider(L("Максимум","Maximum"),"crossfade_seconds",1,12,DEFAULT_FADE_SECONDS,L(" с"," s")):null),
       song(report?.title_out || L("Конец трека","Outgoing"),report?.bpm_out),canvas,
       song(report?.title_in || L("Следующий трек","Incoming"),report?.bpm_in),note,presets,
       section(box(prefs.crossfade_bass!==false,L("Плавная смена баса","Bass swap"),(v,e)=>{change("crossfade_bass",v,e);redraw();}),
         box(prefs.crossfade_beat!==false,L("Совмещать удары","Align beats"),(v,e)=>change("crossfade_beat",v,e))),
-      hint(L("Умный кроссфейд сводит личные треки при автоматической смене. Отключите его, чтобы оставить только плавное переключение без подбора ритма.","Smart crossfade mixes personal tracks when they advance automatically. Turn it off to keep only smooth switching without beat matching.")));
+      hint(L("Умный кроссфейд сводит личные треки при автосмене. В режиме «Авто» Luma подбирает кривые громкости и фильтры. Чтобы совместить удары, Luma может временно изменить темп в конце первого трека.",
+        "Smart crossfade mixes personal tracks when they advance automatically. Auto chooses volume curves and filters. To align beats, Luma may briefly adjust the tempo at the end of the first track.")));
     redraw();
   }
 

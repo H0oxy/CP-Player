@@ -168,7 +168,7 @@ pub fn valid_mix_option(key: &str, value: &Value) -> bool {
     let within = |low, high| value.as_i64().is_some_and(|n| (low..=high).contains(&n));
     match key {
         "switch_fade_ms" => within(100, 5000) || value == 0,
-        "crossfade_seconds" => within(0, 10),
+        "crossfade_seconds" => within(0, i64::from(crate::audio::crossfade::MAX_SECONDS)),
         "crossfade_curve" => matches!(value.as_str(), Some("auto" | "fade" | "rise" | "linear")),
         "crossfade_bass" | "crossfade_beat" | "ducking" | "ducking_monitor" => value.is_boolean(),
         "ducking_threshold" => within(-60, -10),

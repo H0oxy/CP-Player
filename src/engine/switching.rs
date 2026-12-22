@@ -26,7 +26,7 @@ async fn crossfade_reuses_the_output_counts_the_intro_and_survives_pause() {
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(1)
-        .clamp(1, 10);
+        .clamp(1, crate::audio::crossfade::MAX_SECONDS);
     check_overlap(seconds, true).await;
 }
 

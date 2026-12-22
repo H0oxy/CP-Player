@@ -52,7 +52,8 @@ unchanged. The dock displays these fields only while the mix is on.
   seven entries regardless of playlist size.
   On 424 deterministic synthetic profiles, total transition cost decreased
   from 511.67 to 476.40. This is a scoring test, not a listening score.
-  No audio is time-stretched.
+  Ordering never changes audio. At playback, [Smart crossfade](crossfade.md#automatic-transitions-on-rhythmic-material)
+  can temporarily adjust the outgoing tempo using the decoded audio.
 
 ## Resources and verification
 

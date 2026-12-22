@@ -2808,7 +2808,7 @@ mod tests {
         assert_eq!(initial["crossfade_beat"], true);
         for invalid in [
             json!({"crossfade_seconds":-1}),
-            json!({"crossfade_seconds":11}),
+            json!({"crossfade_seconds":13}),
             json!({"crossfade_seconds":2.5}),
             json!({"switch_fade_ms":-1}),
             json!({"switch_fade_ms":99}),
@@ -2835,7 +2835,7 @@ mod tests {
         assert_eq!(app.inner.lock().ducker().status(), "off");
         let prefs = json!({
             "ducking":true, "ducking_device":"fixture", "ducking_threshold":-45,
-            "ducking_reduction":16, "ducking_monitor":true, "crossfade_seconds":10,"switch_fade_ms":600,
+            "ducking_reduction":16, "ducking_monitor":true, "crossfade_seconds":12,"switch_fade_ms":600,
             "ducking_hold_ms":1800, "ducking_release_ms":1300,
             "crossfade_curve":"rise", "crossfade_bass":false, "crossfade_beat":false
         });

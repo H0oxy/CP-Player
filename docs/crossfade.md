@@ -25,7 +25,7 @@ these envelopes. The regular transition never waits for a measurement.
 ## Smart crossfade
 
 The default maximum smart overlap is 5 seconds. Set `crossfade_seconds` to
-1–10 seconds or zero to turn it off. Saved values, including zero,
+1–12 seconds or zero to turn it off. Saved values, including zero,
 survive upgrades. The switch and the shortcut on a completed mix both
 enable a five-second maximum. It applies to natural changes between personal tracks,
 including Jam and playlists. A viewer request on either side keeps its
@@ -68,12 +68,11 @@ intro. The panel reports both cuts separately. No audio file is edited.
   Both attacks must occur inside the overlap. For
   conflicting tempos the ordinary fade duration, when enabled, keeps the
   fallback from collapsing to two seconds when more audio is available.
-  If tempo is ambiguous,
-  only the gain and bass curves apply. Playback speed and pitch stay
-  unchanged. A rhythmic match is an estimate, especially with live drums.
+  A rhythmic match is an estimate, especially with live drums.
 - `crossfade_curve` selects `auto`, `fade`, `rise` or `linear`. Auto uses
   eased sine and cosine gains and adjusts their midpoint from the two RMS levels
-  measured inside the chosen overlap.
+  measured inside the chosen overlap unless a clear musical change calls
+  for one of the layered transitions below.
   Fade lowers the old song earlier. Rise brings up the new one earlier.
 - `crossfade_bass` enables a complementary low-frequency transfer around
   150 Hz. Auto prefers a gap between incoming beats near the level-adjusted
@@ -88,7 +87,62 @@ filter state and gain progress. Seek and skip discard the overlap.
 The private transition report contains downsampled levels, titles,
 timing, curve and confident estimates. The transition report is in memory only.
 
+## Automatic transitions on rhythmic material
+
+The reference transitions use different volume and filter envelopes even
+when the bass moves at the center. To choose a handoff, Auto compares
+short sections around candidate beats. Compress peaks before measuring
+sustained level and upper-band changes so one loud kick cannot decide the
+transition. Compare accents separately. A gap of exactly one missing beat
+between hits or a release just after the last kick can mark a change.
+
+With **Align beats** and **Bass swap** enabled, prefer an eight-beat
+overlap for a short change. Allow sixteen beats for a longer build when
+the release and time limit support it. These are targets in 4/4. The
+recorded attacks, available samples and chosen maximum decide the actual
+length. Four bars at 84 BPM take 11.43 seconds, hence the 12-second option.
+
+- If the ending loses energy or brightness, bring up the next track
+  through the first half. Close a low-pass filter on the old track after
+  the swap and taper the last fraction of a beat to suppress clicks.
+- A dying, relatively quiet ending and an already active entrance favor
+  high-pass filters. A soft intro that grows as the old song recedes
+  favors low-pass filters. Open the incoming filter before the exchange
+  and close the outgoing filter afterward. Reserve headroom according to
+  the relative power of the two parts.
+- Transfer the bass in about a third of a beat ending on the incoming
+  attack. With no detectable outgoing pulse, only a sustained release
+  can use the incoming grid alone. This never reports a rhythmic match.
+  The graph plots the applied gain, bass settings and filter strength.
+  No echo, loops or extra audio effects are needed.
+
+Auto with beat alignment can also correct accumulating drift when both
+grids have at least six regular attacks, the faster tempo is within 8%
+of the slower one and enough hits remain in the overlap. This works
+independently of bass swap. The detector avoids stretching half-time
+guesses. Use stereo waveform similarity overlap-add on the buffered
+outgoing ending only, preserving pitch and sharing splice points across
+channels. Keep sharp attacks away from seams. Work runs once off the
+audio thread. The incoming track, its playback clock and the original
+recordings keep their natural timing. Manual curves skip tempo changes
+and sweeps. Uncertain timing falls back to the existing alignment or
+smooth crossfade. Dense vocals, irregular rhythms and weak attacks can
+still fool the detector.
+
 ## Review fixes
+
+- At 90 and 84 BPM the old 4% threshold ruled out synchronization.
+  At 175 and 174 BPM a long equal-power mix could mask an active
+  entrance. Synthetic stereo fixtures check a four-bar build, a two-bar
+  high-pass exchange, a low-pass entrance and a release without a pulse.
+  Check pitch, attacks, channel phase and a sustained note under the
+  beats. A forced splice on the wrong phase could cancel the note just
+  before a kick. Allow about 1 ms of phase search there.
+- The outgoing buffer and rendered overlap can now have different lengths.
+  Start against the source cursor. Keep 40 ms of the original PCM for
+  a late callback, catch up the envelope before the bass exchange and
+  drop a stale splice for a plain fade. Tests cover both tempo directions,
+  pause, resume, the first and last samples and late handoffs.
 
 - The device could consume another block after the alignment calculation.
   Recheck both buffers at handoff and advance the incoming cursor by the
@@ -133,7 +187,7 @@ On Windows with FFmpeg and two muted output streams, run
 The fixture uses 440 Hz in the first track's left channel and 880 Hz
 in the second track's right channel. It verifies the 160 ms intro skip,
 a pause during overlap, the new clock and a complete second track.
-Set `CP_PLAYER_CROSSFADE_SECONDS=10` to repeat with 30-second sources,
+Set `CP_PLAYER_CROSSFADE_SECONDS=12` to repeat with 36-second sources,
 normalization and the maximum overlap.
 
 The ordinary variant checks that the same quiet intro stays intact and
@@ -147,6 +201,7 @@ a short request. Burst tests check that manual Next never starts a fade.
 | 5 s | 4.990 s | 10.09 ms |
 | 6 s | 5.990 s | 10.23 ms |
 | 10 s | 9.990 s | 10.07 ms |
+| 12 s | 11.980 s | 10.01 ms |
 
 These are single loopback runs. Callback spacing measures scheduling,
 not acoustic latency. A live OBS recording and a remote music catalogue

@@ -50,7 +50,7 @@ pub(super) fn seconds(item: &Entry, settings: &Value) -> f64 {
     let smart = settings["crossfade_seconds"]
         .as_f64()
         .unwrap_or_default()
-        .clamp(0., 10.);
+        .clamp(0., f64::from(crate::audio::crossfade::MAX_SECONDS));
     if smart > 0. {
         smart
     } else {

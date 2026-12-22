@@ -1,7 +1,8 @@
-//! Measure already decoded PCM once per transition. No catalogue BPM, disk
-//! scans, tempo stretching or work on the audio thread.
+//! Measure already decoded PCM once per transition, off the audio thread.
 use super::{FRAME, RATE};
 use serde_json::{Value, json};
+
+mod phrase;
 
 const HOP: usize = RATE / 100; // 10 ms
 
@@ -54,8 +55,10 @@ fn rhythm(rms: &[f32]) -> Option<Rhythm> {
             .zip(onset[lag - 1..].windows(3))
             .map(|(x, y)| x * y[1].max(0.65 * y[0].max(y[2])))
             .sum::<f32>();
+        // At 174 BPM the alternating 34/35-hop intervals can correlate
+        // better at 69 hops, even with clear kicks on every beat.
         let half_tempo = beat != 0 && lag.abs_diff(beat * 2) <= 2;
-        if score > best * if half_tempo { 1.2 } else { 1. } {
+        if score > best * if half_tempo { 1.32 } else { 1. } {
             best = score;
             beat = lag;
         }
@@ -289,7 +292,7 @@ fn align(
             }
             // Matching a kick to a snare can sound off by a full beat.
             // Compare the entire sequence of accents around this anchor.
-            let mismatch = accent_error(a, b, old, new, tail, overlap);
+            let mismatch = accent_error(a, b, old, new, tail, overlap, overlap);
             let score = 2 * delay + off_center + (mismatch * 10. * beat as f32) as usize;
             best = best.min((score, overlap, old, new));
         }
@@ -313,7 +316,8 @@ fn accent_error(
     old: usize,
     new: usize,
     tail: usize,
-    overlap: usize,
+    source: usize,
+    frames: usize,
 ) -> f32 {
     let ratio = b.beat / a.beat;
     let ratio = if ratio > 1.5 {
@@ -326,11 +330,11 @@ fn accent_error(
     let mut count = 0;
     let mut error = 0.;
     for (&at, &accent) in a.hits.iter().zip(&a.accents) {
-        if (tail - at) * HOP > overlap {
+        if (tail - at) * HOP > source {
             continue;
         }
         let near = new as f64 + (at as f64 - old as f64) * ratio;
-        if near < 0. || near * HOP as f64 >= overlap as f64 {
+        if near < 0. || near * HOP as f64 >= frames as f64 {
             continue;
         }
         let index = b.hits.partition_point(|&i| (i as f64) < near - 2.);
@@ -350,6 +354,8 @@ pub(crate) struct Plan {
     pub(super) trailing: usize,
     pub(super) leading: usize,
     pub(super) curve: Vec<[f32; 4]>,
+    pub(super) sweep: Option<super::blend::Sweep>,
+    pub(super) retimed: Option<(usize, std::collections::VecDeque<u8>)>,
     pub(crate) info: Value,
 }
 
@@ -380,6 +386,8 @@ impl Plan {
         Some(Self {
             frames,
             curve,
+            sweep: None,
+            retimed: None,
             trailing: 0,
             leading: 0,
             info: json!({"simple":true,"curve":"auto","bass":false,"intro":0.,"matched":false}),
@@ -395,9 +403,24 @@ impl Plan {
         let available = (tail.len() / FRAME - old.quiet).min(head.len() / FRAME - new.quiet);
         let frames = max.min(available.saturating_sub(RATE / 10));
         let beats = (old.rhythm(), new.rhythm());
+        let mode = settings["crossfade_curve"]
+            .as_str()
+            .filter(|s| matches!(*s, "fade" | "rise" | "linear"))
+            .unwrap_or("auto");
+        let bass = settings["crossfade_bass"] != false;
+        let join = if musical
+            && mode == "auto"
+            && let Some(b) = &beats.1
+        {
+            phrase::choose(&old, &new, beats.0.as_ref(), b, frames, bass)
+        } else {
+            None
+        };
         let fallback =
             settings["switch_fade_ms"].as_u64().unwrap_or(0).min(5000) as usize * RATE / 1000;
-        let (frames, matched) = if musical && let (Some(a), Some(b)) = (&beats.0, &beats.1) {
+        let (frames, matched) = if let Some(join) = &join {
+            (join.frames, beats.0.is_some())
+        } else if musical && let (Some(a), Some(b)) = (&beats.0, &beats.1) {
             align(a, b, &old, &new, frames, fallback)
         } else {
             (frames, false)
@@ -407,11 +430,8 @@ impl Plan {
         }
         // A louder entrance comes up more gradually. Interpolate these
         // gains per sample, with complementary bass through the midpoint.
-        let mode = settings["crossfade_curve"]
-            .as_str()
-            .filter(|s| matches!(*s, "fade" | "rise" | "linear"))
-            .unwrap_or("auto");
-        let outgoing = &old.levels[old.levels.len() - frames / HOP..];
+        let source = join.as_ref().map_or(frames, |j| j.source);
+        let outgoing = &old.levels[old.levels.len() - source / HOP..];
         let incoming = &new.levels[..frames / HOP];
         let bias = if mode == "auto" {
             let rms = |levels: &[f32]| {
@@ -422,10 +442,15 @@ impl Plan {
         } else {
             0.
         };
-        let bass = settings["crossfade_bass"] != false;
         let mut pivot = 0.5 - bias * 0.7;
         let mut bass_width = 0.4;
-        if musical
+        let blend = join.and_then(|j| j.blend);
+        if let Some(blend) = &blend {
+            // Complete the swap just before the new kick, not halfway
+            // through its attack.
+            bass_width = blend.width;
+            pivot = blend.center - bass_width * 0.5;
+        } else if musical
             && bass
             && mode == "auto"
             && let (Some(a), Some(b)) = (&beats.0, &beats.1)
@@ -451,7 +476,7 @@ impl Plan {
             }
         }
         let count = frames.div_ceil(HOP);
-        let curve = (0..=count)
+        let curve: Vec<_> = (0..=count)
             .map(|i| {
                 let t = i as f32 / count as f32;
                 let progress = if mode == "auto" { ease(t) } else { t };
@@ -461,6 +486,7 @@ impl Plan {
                     "linear" => (t, 1. - t),
                     "fade" => (phase.sin(), 1. - t),
                     "rise" => (1. - (1. - t).powi(2), phase.cos()),
+                    _ if let Some(blend) = &blend => blend.gains(t),
                     _ => phase.sin_cos(),
                 };
                 if !bass {
@@ -477,15 +503,23 @@ impl Plan {
             })
             .collect();
         let peak = outgoing.iter().chain(incoming).copied().fold(1., f32::max);
-        let info = json!({
+        let mut info = json!({
             "outgoing":waveform(outgoing,peak), "incoming":waveform(incoming,peak),
             "bpm_out":beats.0.as_ref().map(Rhythm::bpm), "bpm_in":beats.1.as_ref().map(Rhythm::bpm),
             "matched":matched, "curve":mode, "bass":bass, "bias":bias, "pivot":pivot,
             "bass_width":bass_width,
             "intro":new.quiet as f64/RATE as f64, "outro":old.quiet as f64/RATE as f64
         });
+        let sweep = blend.map(|b| b.prepare(&curve, &mut info));
+        let retimed = (source != frames).then(|| {
+            info["tempo_ratio"] = json!(source as f64 / frames as f64);
+            let pcm = &old.pcm[old.pcm.len() - source..];
+            (source, super::stretch::stretch(pcm, frames))
+        });
         Some(Self {
             frames,
+            sweep,
+            retimed,
             trailing: old.quiet,
             leading: new.quiet,
             curve,
@@ -493,8 +527,12 @@ impl Plan {
         })
     }
 
+    pub(super) fn source_frames(&self) -> usize {
+        self.retimed.as_ref().map_or(self.frames, |(n, _)| *n)
+    }
+
     pub(super) fn target(&self) -> usize {
-        self.frames + self.trailing
+        self.source_frames() + self.trailing
     }
 
     pub(crate) fn offset(&self) -> f64 {
