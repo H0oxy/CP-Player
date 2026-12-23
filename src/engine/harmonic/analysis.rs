@@ -1,12 +1,20 @@
-//! Mono s16 at 8 kHz, sampled only at the two ends of the track.
+//! Mono s16 at 8 kHz. Only the two edges can supply transition cues.
 use crate::audio::crossfade::{MAX_SECONDS, bpm, preview};
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
 
+mod body;
+pub(super) use body::Body;
 mod ordering;
+mod tempo;
+#[cfg(test)]
+mod tests;
 
 const RATE: usize = 8000;
 const FRAME: usize = RATE / 100;
+// This only schedules enrichment from normal playback. Old measurements
+// remain usable for sorting immediately, even when offline.
+const MEASUREMENT_VERSION: u8 = 1;
 // A four-bar phrase at 84 BPM needs more than the ten-second key window.
 const EDGE_FRAMES: usize = MAX_SECONDS as usize * (RATE / FRAME);
 
@@ -17,6 +25,8 @@ pub(super) struct Profile {
     // Tenths of a second of low-energy material on each edge.
     pub intro: Option<u16>,
     pub outro: Option<u16>,
+    #[serde(default)]
+    pub(super) measurement_version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) head: Option<EdgeProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,6 +43,38 @@ pub(super) struct EdgeProfile {
     bass: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shape: Option<preview::Shape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spectrum: Option<Spectrum>,
+}
+
+// Keep the evidence even when the key detector cannot pick one root.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Spectrum {
+    chroma: [u8; 12],
+    // Level of sample differences relative to full-band RMS (dB).
+    brightness: i8,
+}
+
+impl Spectrum {
+    fn new(notes: [f64; 12], high_ratio: f32) -> Self {
+        let sum = notes.iter().sum::<f64>().max(f64::EPSILON);
+        Self {
+            chroma: notes.map(|power| (255. * (power / sum).sqrt()).round() as u8),
+            brightness: (20. * high_ratio.log10()).round().clamp(-48., 6.) as i8,
+        }
+    }
+
+    fn distance(self, next: Self) -> f32 {
+        // Half the squared distance between unit vectors is their cosine
+        // distance. Normalize once at measurement, outside the pair loop.
+        let squared: u32 = self
+            .chroma
+            .iter()
+            .zip(next.chroma)
+            .map(|(&a, b)| u32::from(a.abs_diff(b)).pow(2))
+            .sum();
+        (squared as f32 / (2. * 255. * 255.)).min(1.)
+    }
 }
 
 impl Profile {
@@ -78,7 +120,10 @@ impl Profile {
     }
 
     pub(super) fn detailed(self) -> bool {
-        self.head.and_then(|e| e.shape).is_some() && self.tail.and_then(|e| e.shape).is_some()
+        self.measurement_version >= MEASUREMENT_VERSION
+            && [self.head, self.tail]
+                .into_iter()
+                .all(|edge| edge.is_some_and(|e| e.shape.is_some() && e.spectrum.is_some()))
     }
 
     pub(super) fn valid_values(self) -> bool {
@@ -101,9 +146,10 @@ impl Profile {
             || self.key.is_some()
             || self.intro.unwrap_or(0) > 0
             || self.outro.unwrap_or(0) > 0
+            || self.head.is_some() && self.tail.is_some()
     }
 
-    fn annotate(self, mut track: Value) -> Value {
+    pub(super) fn annotate(self, mut track: Value) -> Value {
         if let Some(fields) = track.as_object_mut() {
             for (field, value) in [
                 ("mix_bpm", self.bpm.map(|v| json!(v))),
@@ -141,38 +187,122 @@ impl Profile {
             .and_then(|e| e.key)
             .or(self.key)
             .zip(next.head.and_then(|e| e.key).or(next.key));
-        let harmony = keys.map_or(1.8, |((a, am), (b, bm))| {
+        let (harmony, distant) = keys.map_or((1.8, false), |((a, am), (b, bm))| {
             let distance = a.abs_diff(b);
             let steps = distance.min(12 - distance);
             match (steps, am == bm) {
-                (0, true) => 0.,
-                (0, false) => 0.3,
-                (1, true) => 0.4,
-                _ => 1.4 + steps as f32 * 0.4,
+                (0, true) => (0., false),
+                (0, false) => (0.3, false),
+                (1, true) => (0.4, false),
+                _ => (1.4 + steps as f32 * 0.4, true),
             }
         });
         let edges = self
             .outro
             .zip(next.intro)
             .map_or(0.7, |(a, b)| f32::from(a.abs_diff(b).min(100)) / 50.);
-        let texture = pair.map_or(edges, |(a, b)| {
+        // An older summary next to a measured edge has an unknown
+        // level difference. Do not rank it like a perfect match.
+        let missing = if self.tail.is_some() != next.head.is_some() {
+            0.5
+        } else {
+            0.
+        };
+        let texture = pair.map_or(edges + missing, |(a, b)| {
             // Intro/outro lengths matter less once we know the sound at
-            // the actual join. A 10 dB step costs about one Camelot detour.
-            edges * 0.25
-                + a.level.abs_diff(b.level) as f32 * 0.14
-                + a.bass.abs_diff(b.bass) as f32 * 0.012
+            // the actual join. Prefer a few small steps to one large jump.
+            let gap = f32::from(a.level.abs_diff(b.level));
+            let level = if shape.is_some() {
+                // Large discrepancies can outlast the overlap even when
+                // the mixer temporarily corrects the incoming level.
+                gap * 0.10 + (gap - 4.).max(0.) * 0.20 + (gap - 5.).clamp(0., 5.) * 0.24
+            } else {
+                gap * 0.14 + (gap - 4.).max(0.) * 0.18
+            };
+            edges * 0.25 + level + f32::from(a.bass.abs_diff(b.bass)) * 0.012
         });
-        let cost = transition + harmony + texture;
+        // A track-wide key can describe the chorus rather than the join.
+        // Trust it less when local pitch evidence is available on both sides.
+        let (harmony, contrast) = if let Some((a, b)) = pair
+            && let Some((left, right)) = a.spectrum.zip(b.spectrum)
+        {
+            let weight = if a.key.is_some() && b.key.is_some() {
+                0.8
+            } else {
+                0.5
+            };
+            let bright = f32::from(
+                left.brightness
+                    .abs_diff(right.brightness)
+                    .saturating_sub(3)
+                    .min(12),
+            );
+            let low = f32::from(a.bass.abs_diff(b.bass).saturating_sub(15)) / 10.;
+            let contrast = 0.13 * bright + 0.10 * low + 0.10 * bright.min(low);
+            (
+                harmony * weight + left.distance(right) * 2.4 + bright * 0.11,
+                Some(contrast),
+            )
+        } else {
+            (harmony, None)
+        };
+        let mut cost = transition + harmony + texture;
+        if let Some(((a, b), (outgoing, incoming))) = pair.zip(shape) {
+            let local_clash = distant && a.key.is_some() && b.key.is_some();
+            if local_clash {
+                cost += 0.5;
+            }
+            // A tentative local tempo can describe a brief fill. Use
+            // the broader recording as a weak tie breaker only then.
+            if !(outgoing.steady && incoming.steady)
+                && (a.bpm != self.bpm || b.bpm != next.bpm)
+                && let Some((x, y)) = self.bpm.zip(next.bpm)
+            {
+                cost += (preview::drift(x, y) - 0.05).clamp(0., 0.12) * 6.;
+            }
+            if let Some(contrast) = contrast {
+                // A shared pulse gives the mixer time to change the tone.
+                // A complementary four-bar exchange can also bridge a
+                // large level difference measured over the last five seconds.
+                let (grid, link) = outgoing.direct_fit(incoming, a.bpm.zip(b.bpm));
+                cost += contrast * (1. - 0.6 * grid);
+                cost *= 1. - grid * (0.30 + 0.50 * link);
+                cost += 0.18 * f32::from(a.level.abs_diff(b.level).saturating_sub(7)) * (1. - link);
+                if local_clash {
+                    cost += 0.55 * (1. - grid * link);
+                }
+                if let Some((x, y)) = tempo {
+                    cost += (preview::drift(x, y) - 0.07).clamp(0., 0.15) * 20.;
+                }
+                if a.bpm.is_none() != b.bpm.is_none() {
+                    cost += 0.5;
+                }
+            }
+        }
         // A single abrupt cut matters more than several slight changes.
         cost + 0.5 * (cost - 3.).max(0.).powi(2)
     }
 }
 
 pub(super) fn arrange(tracks: &[Value], profiles: &[Profile]) -> Option<(Vec<Value>, Vec<usize>)> {
-    let (mut order, unknown): (Vec<_>, Vec<_>) =
+    arrange_from_slots(tracks, profiles, None)
+}
+
+pub(super) fn arrange_from_slots(
+    tracks: &[Value],
+    profiles: &[Profile],
+    original: Option<&[usize]>,
+) -> Option<(Vec<Value>, Vec<usize>)> {
+    let (mut order, mut unknown): (Vec<_>, Vec<_>) =
         (0..profiles.len()).partition(|&i| profiles[i].useful());
     if order.len() < 2 {
         return None;
+    }
+    if let Some(slots) = original {
+        // Keep the existing opening. Use the same input sequence as a
+        // fresh enable for all other ties, including unmeasured songs.
+        order[1..].sort_unstable_by_key(|&i| slots[i]);
+        unknown.sort_unstable_by_key(|&i| slots[i]);
     }
     ordering::optimize(&mut order, profiles);
     order.extend(unknown);
@@ -200,8 +330,14 @@ fn levels(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-fn edge(rms: &[f32], tail: bool) -> Option<u16> {
-    let levels: Vec<_> = rms
+struct Boundary {
+    // The displayed soft section can include an audible, steady part.
+    quiet: u16,
+    trim: usize,
+}
+
+fn edge(rms: &[f32], tail: bool) -> Option<Boundary> {
+    let mut levels: Vec<_> = rms
         .as_chunks::<10>()
         .0
         .iter()
@@ -212,17 +348,84 @@ fn edge(rms: &[f32], tail: bool) -> Option<u16> {
     }
     let mut ranked = levels.clone();
     let at = ranked.len() * 9 / 10;
-    let reference = *ranked.select_nth_unstable_by(at, f32::total_cmp).1;
+    let mut reference = *ranked.select_nth_unstable_by(at, f32::total_cmp).1;
+    // A long runout can put the 90th percentile inside silence or noise.
+    // Require half a second of support before trusting the remaining audio.
+    let sustained = ranked.len() - 5;
+    let active = *ranked.select_nth_unstable_by(sustained, f32::total_cmp).1;
+    if reference < 20. || reference < active * 0.1 {
+        reference = active;
+    }
     if reference < 20. {
         return None;
     }
-    let loud = |v: &f32| *v >= 0.45 * reference;
-    let ticks = if tail {
-        levels.iter().rev().position(loud)
-    } else {
-        levels.iter().position(loud)
-    };
-    ticks.map(|n| n as u16)
+    if tail {
+        levels.reverse();
+    }
+    let quiet = levels.iter().position(|&v| v >= 0.45 * reference)?;
+    // The mixer can retain a quiet backing. Compare it to the neighboring
+    // track instead of describing the louder passage several bars away.
+    // Require sustained energy at both ends to reject fades and noise.
+    let gate = (0.08 * reference).max(80.);
+    let mut trim = quiet;
+    if quiet >= 12
+        && let Some(at) = levels[..quiet].iter().position(|&v| v >= gate)
+    {
+        let part = &levels[at..quiet];
+        let third = part.len() / 3;
+        if third >= 4 {
+            let outer = part[..third].iter().sum::<f32>();
+            let inner = part[part.len() - third..].iter().sum::<f32>();
+            let active = part.iter().filter(|&&v| v >= gate).count();
+            if active * 4 >= part.len() * 3 && outer >= 0.8 * inner && inner >= gate * third as f32
+            {
+                trim = at;
+            }
+        }
+    }
+    Some(Boundary {
+        quiet: quiet as u16,
+        trim: trim * 10,
+    })
+}
+
+// Bound the influence of a single 10 ms transient on the levels of
+// both edges. Keep the peak scale of older measurements on dense audio.
+fn reference(head: &[f32], tail: &[f32]) -> f32 {
+    let mut levels: Vec<_> = head.iter().chain(tail).copied().collect();
+    let peak = levels.iter().copied().fold(1., f32::max);
+    if levels.len() < 10 {
+        return peak;
+    }
+    let at = levels.len() - 10;
+    let sustained = *levels.select_nth_unstable_by(at, f32::total_cmp).1;
+    peak.min(1.5 * sustained.max(80.))
+}
+
+fn consensus(votes: &mut [u32]) -> Option<u32> {
+    // A plain median of 80, 119 and 160 picks the unrelated 119 BPM.
+    // Prefer a supported pulse family, then the best-supported octave.
+    votes.sort_unstable();
+    let &median = votes.get(votes.len() / 2)?;
+    votes.iter().copied().max_by_key(|&bpm| {
+        let mut related = 0;
+        let mut direct = 0;
+        let mut error = 0;
+        for &other in votes.iter() {
+            if preview::drift(bpm, other) <= 0.035 {
+                related += 1;
+                if other.max(bpm) * 2 < other.min(bpm) * 3 {
+                    direct += 1;
+                    error += bpm.abs_diff(other);
+                }
+            }
+        }
+        (
+            related,
+            direct,
+            std::cmp::Reverse((error, bpm.abs_diff(median))),
+        )
+    })
 }
 
 // Reuse each half-second Goertzel calculation for the whole track and
@@ -327,7 +530,7 @@ fn describe(
     reference: f32,
     notes: [f64; 12],
     tail: bool,
-) -> EdgeProfile {
+) -> (EdgeProfile, Option<tempo::Evidence>) {
     // Measure rhythm over the available overlap and energy over the five
     // nearest the handoff. A low-pass envelope can expose a kick pattern
     // hidden in a loud sustained vocal or guitar.
@@ -358,14 +561,16 @@ fn describe(
         (slice.iter().map(|x| x * x).sum::<f32>() / n.max(1) as f32).sqrt()
     };
     let volume = rms(levels).max(1.);
-    let (bpm, shape) = preview::measure(levels, &bass, &treble, tail, reference);
-    EdgeProfile {
+    let (bpm, shape, evidence) = tempo::measure([levels, &bass, &treble], tail, reference);
+    let profile = EdgeProfile {
         bpm,
         shape: Some(shape),
+        spectrum: Some(Spectrum::new(notes, rms(&treble) / volume)),
         key: key(notes),
         level: (20. * (reference / volume).log10()).round().clamp(0., 40.) as u8,
         bass: (100. * rms(&bass) / volume).round().min(100.) as u8,
-    }
+    };
+    (profile, evidence)
 }
 
 pub(super) fn measure(first: &[u8], last: Option<&[u8]>, complete: bool) -> Profile {
@@ -380,17 +585,17 @@ pub(super) fn measure(first: &[u8], last: Option<&[u8]>, complete: bool) -> Prof
     if intro.is_none() && outro.is_none() {
         return Profile::default();
     }
-    let mut votes: Vec<_> = head
+    let votes: Vec<_> = head
         .chunks(1000)
         .chain(tail.as_deref().unwrap_or_default().chunks(1000))
         .filter_map(bpm)
         .collect();
-    votes.sort_unstable();
-    let tempo = votes.get(votes.len() / 2).copied();
     let mut pitches = Chroma::default();
     let closing = tail.as_deref().unwrap_or(&head);
-    let start = intro.map(|v| usize::from(v) * 10);
-    let end = outro.map(|v| closing.len().saturating_sub(usize::from(v) * 10));
+    let start = intro.as_ref().map(|edge| edge.trim);
+    let end = outro
+        .as_ref()
+        .map(|edge| closing.len().saturating_sub(edge.trim));
     chroma(
         first,
         &mut pitches,
@@ -400,9 +605,9 @@ pub(super) fn measure(first: &[u8], last: Option<&[u8]>, complete: bool) -> Prof
     if let Some(bytes) = last {
         chroma(bytes, &mut pitches, None, end);
     }
-    let reference = head.iter().chain(closing).copied().fold(1., f32::max);
+    let reference = reference(&head, tail.as_deref().unwrap_or_default());
     let head = start.map(|start| {
-        let stop = head.len().min(start + EDGE_FRAMES);
+        let stop = head.len().min(start + 2400);
         describe(
             &first[start * FRAME * 2..stop * FRAME * 2],
             &head[start..stop],
@@ -412,7 +617,7 @@ pub(super) fn measure(first: &[u8], last: Option<&[u8]>, complete: bool) -> Prof
         )
     });
     let tail = end.map(|end| {
-        let start = end.saturating_sub(EDGE_FRAMES);
+        let start = end.saturating_sub(2400);
         describe(
             &last.unwrap_or(first)[start * FRAME * 2..end * FRAME * 2],
             &closing[start..end],
@@ -421,13 +626,13 @@ pub(super) fn measure(first: &[u8], last: Option<&[u8]>, complete: bool) -> Prof
             true,
         )
     });
+    let (bpm, head, tail) = tempo::resolve(votes, head, tail);
     Profile {
-        bpm: tempo
-            .or_else(|| head.and_then(|e| e.bpm))
-            .or_else(|| tail.and_then(|e| e.bpm)),
+        bpm,
         key: key(pitches.all),
-        intro,
-        outro,
+        intro: intro.map(|edge| edge.quiet),
+        outro: outro.map(|edge| edge.quiet),
+        measurement_version: MEASUREMENT_VERSION,
         head,
         tail,
     }

@@ -22,6 +22,7 @@ pub use interact::roulette_trigger;
 #[cfg(test)]
 use orders::order;
 pub use orders::{donation, queue_video, test_order, validate};
+pub(crate) use playback::AutoSource;
 use playback::{Start, play_current, prepare_head};
 use serde_json::{Value, json};
 use std::{
@@ -53,6 +54,7 @@ struct PlaylistPosition {
     at: f64,
     heard: f64,
     gain: Option<f64>,
+    live_gain: Option<crate::audio::LiveGain>,
     alternative: Option<String>,
 }
 
@@ -249,7 +251,7 @@ pub struct Engine {
     pub s: Value,
     pub lib: Library,
     pub dir: PathBuf,
-    cache: Arc<Cache>,
+    pub(crate) cache: Arc<Cache>,
     reply: UnboundedSender<(String, bool)>,
     current: Option<Entry>,
     orders: VecDeque<Entry>,
@@ -257,10 +259,12 @@ pub struct Engine {
     resume: Option<(Entry, f64)>,
     earlier: HashMap<String, PlaylistPosition>,
     upcoming: Vec<Preload>,
+    endings: playback::Endings,
     position: f64,
     playback: Playback,
     draining: bool,
     pending_mix: Option<playback::PendingMix>,
+    auto_mix: Option<Box<playback::AutoMix>>,
     prepared: Option<Start>,
     selection: Option<Selection>,
     reconnecting: bool,
@@ -270,6 +274,9 @@ pub struct Engine {
     session: u64,
     track_epoch: u64,
     auto_attack_ms: u64,
+    // Only the exact personal track promoted at a natural EOF may use
+    // a verified intro when its overlap was not ready in time.
+    natural_intro_for: Option<u64>,
     changed: Arc<Notify>,
     interrupted: Arc<Notify>,
     notices: VecDeque<Value>,
@@ -309,10 +316,12 @@ impl Engine {
             resume: None,
             earlier: HashMap::new(),
             upcoming: Vec::new(),
+            endings: Default::default(),
             position: 0.,
             playback: Playback::new(),
             draining: false,
             pending_mix: None,
+            auto_mix: None,
             prepared: None,
             selection: None,
             reconnecting: false,
@@ -322,6 +331,7 @@ impl Engine {
             session: 0,
             track_epoch: 0,
             auto_attack_ms: 0,
+            natural_intro_for: None,
             changed: Arc::new(Notify::new()),
             interrupted: Arc::new(Notify::new()),
             notices: VecDeque::new(),
@@ -333,6 +343,7 @@ impl Engine {
             next_id: 1,
         };
         engine.proxy = string(&engine.s, "music_proxy").into();
+        engine.harmonic.restore(&engine.lib, &engine.s);
         engine.ducker().configure(&engine.s);
         engine.load_history();
         engine
@@ -409,12 +420,14 @@ impl Engine {
     // finish the new entry, even when both entries refer to the same URL.
     fn interrupt(&mut self, pos: f64) {
         self.auto_attack_ms = 0;
+        self.natural_intro_for = None;
         self.close_airtime_segment();
         if let Some(item) = &mut self.current {
             item.heard += self.playback.heard();
         }
         self.prepared = None;
         self.pending_mix = None;
+        self.auto_mix = None;
         self.selection = None;
         self.reconnecting = false;
         self.draining = false;
@@ -691,6 +704,7 @@ impl Engine {
             item.resume_at = point.at;
             item.heard = point.heard;
             item.gain = point.gain;
+            item.live_gain.clone_from(&point.live_gain);
             item.alternative.clone_from(&point.alternative);
         }
         Some(item)
@@ -932,6 +946,7 @@ impl Engine {
         } else {
             self.lookahead()
         };
+        self.prepare_endings(&next);
         self.cache.prioritize(
             self.immediate()
                 .or_else(|| next.first())
@@ -1216,6 +1231,7 @@ impl Engine {
                                     at,
                                     heard: prior.heard,
                                     gain: prior.gain,
+                                    live_gain: prior.live_gain,
                                     alternative: prior.alternative,
                                 },
                             );
@@ -1377,7 +1393,9 @@ impl Engine {
                 self.paused = !self.paused;
                 self.fails = 0;
                 let (played, fade) = self.playback.park();
+                let auto = self.auto_mix.take();
                 self.interrupt(self.position + played);
+                self.auto_mix = auto;
                 self.playback.resume_fade(fade);
             }
             "seek" => {
@@ -1793,6 +1811,7 @@ impl Engine {
         state["queue"] = Value::Array(queue);
         state["personal_queue"] = Value::Array(personal);
         state["airtime_rev"] = json!(self.airtime.rev);
+        state["transition_rev"] = json!(self.last_mix["rev"].as_u64().unwrap_or_default());
         state["mix"] = self.mix.state();
         state["upcoming"] = Value::Array(upcoming);
         state["poster_cards"] = Value::Array(self.poster_cards());
@@ -1885,6 +1904,7 @@ async fn run_playback(inner: Shared) {
             } else {
                 e.cache.prioritize(String::new());
                 e.cache.prime(Vec::new());
+                e.endings.clear();
             }
             (!e.paused && e.current.is_some()).then_some(e.generation)
         };

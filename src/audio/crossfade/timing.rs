@@ -99,9 +99,16 @@ fn callback_lag_keeps_beats_on_the_same_frame_across_pause() {
 
 #[test]
 fn unmatched_or_stalled_transition_keeps_the_planned_entrance() {
-    for (matched, late) in [(false, 441), (true, RATE / 25 + 1)] {
+    for (matched, late, shaped) in [
+        (false, 441, false),
+        (false, 441, true),
+        (true, RATE / 25 + 1, false),
+    ] {
         let mut plan = Plan::plain(RATE).unwrap();
         plan.info["matched"] = matched.into();
+        if shaped {
+            plan.info["contour_db"] = 1.5.into();
+        }
         let mut old = Buffers::default();
         old.pcm.resize((RATE - late) * FRAME, 0);
         let mut new = Buffers::default();

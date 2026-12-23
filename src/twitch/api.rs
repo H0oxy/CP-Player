@@ -16,6 +16,59 @@ const REWARD_SCOPE: &str = "channel:manage:redemptions";
 pub(super) const REWARDS: &str = "/channel_points/custom_rewards";
 const REDEMPTIONS: &str = "/channel_points/custom_rewards/redemptions";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClientIssue {
+    MissingSecret,
+    InvalidSecret,
+    InvalidId,
+}
+
+impl ClientIssue {
+    fn from_response(body: &Value) -> Option<Self> {
+        // Never forward the OAuth body or arbitrary error text to the dock.
+        ["message", "error_description", "error"]
+            .iter()
+            .find_map(|field| {
+                let reason = body[*field]
+                    .as_str()?
+                    .trim()
+                    .to_ascii_lowercase()
+                    .replace('_', " ");
+                match reason.as_str() {
+                    "missing client secret" | "client secret is required" => {
+                        Some(Self::MissingSecret)
+                    }
+                    "invalid client secret"
+                    | "incorrect client secret"
+                    | "client secret is invalid" => Some(Self::InvalidSecret),
+                    "invalid client id" | "missing client id" => Some(Self::InvalidId),
+                    _ => None,
+                }
+            })
+    }
+}
+
+impl std::fmt::Display for ClientIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MissingSecret => crate::i18n::text(
+                "Twitch требует Client Secret для обновления входа. Откройте настройки Twitch в плеере.",
+                "Twitch requires a Client Secret to refresh your sign-in. Open Twitch settings in the player.",
+            ),
+            Self::InvalidSecret => crate::i18n::text(
+                "Twitch отклонил Client Secret. Проверьте его в настройках Twitch.",
+                "Twitch rejected the Client Secret. Check it in Twitch settings.",
+            ),
+            Self::InvalidId => crate::i18n::text(
+                "Twitch отклонил Client ID. Проверьте ID приложения в настройках Twitch.",
+                "Twitch rejected the Client ID. Check the app ID in Twitch settings.",
+            ),
+        })
+    }
+}
+
+impl std::error::Error for ClientIssue {}
+
 #[derive(Debug)]
 pub(super) struct PointsUnavailable;
 
@@ -83,7 +136,10 @@ impl Api {
             }
         };
         Ok(Self {
-            http: Client::builder().timeout(Duration::from_secs(20)).build()?,
+            http: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(20))
+                .build()?,
             oauth: "https://id.twitch.tv/oauth2".into(),
             helix: "https://api.twitch.tv/helix".into(),
             client_id,
@@ -262,11 +318,19 @@ impl Api {
         else {
             return Ok(false);
         };
-        let request = self.http.post(format!("{}/token", self.oauth)).form(&[
+        let secret = credentials::secret(&self.path, &self.client_id)?;
+        let mut fields = vec![
             ("client_id", self.client_id.as_str()),
             ("grant_type", "refresh_token"),
             ("refresh_token", rt),
-        ]);
+        ];
+        if let Some(value) = secret.as_deref() {
+            fields.push(("client_secret", value));
+        }
+        let request = self
+            .http
+            .post(format!("{}/token", self.oauth))
+            .form(&fields);
         // A chat timeout, a dropped socket or shutdown may cancel this
         // caller *after* Twitch consumed the single-use grant. Finish the
         // exchange and persist its result under the same lock in all cases.
@@ -275,21 +339,30 @@ impl Api {
             let _guard = guard;
             let mut token = token;
             let res = request.send().await?;
-            if matches!(res.status(), StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED) {
+            if matches!(
+                res.status(),
+                StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+            ) {
                 let body = res.json::<Value>().await?;
+                if let Some(issue) = ClientIssue::from_response(&body) {
+                    return Err(issue.into());
+                }
                 let reason = body["message"].as_str().unwrap_or("");
-                if reason.eq_ignore_ascii_case("invalid refresh token") || body["error"] == "invalid_grant" {
+                if reason.eq_ignore_ascii_case("invalid refresh token")
+                    || body["error"] == "invalid_grant"
+                {
                     return Ok(false);
                 }
                 // A gateway or configuration error does not revoke a grant.
                 bail!(crate::i18n::text(
-                    "Twitch не подтвердил обновление входа. Проверьте Client ID и тип клиента Public.",
-                    "Twitch could not refresh the sign-in. Check the Client ID and Public client type."
+                    "Twitch не подтвердил обновление входа. Данные входа сохранены.",
+                    "Twitch did not confirm the refresh. Your saved sign-in is intact."
                 ));
             }
             api.store(&mut token, res.error_for_status()?.json().await?, true)?;
             Ok(true)
-        }).await?
+        })
+        .await?
     }
 
     pub async fn login(

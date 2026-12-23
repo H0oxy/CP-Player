@@ -14,7 +14,7 @@ fn dock_shows_measurements_only_for_the_current_mixed_song() {
     measured["mix_bpm"] = json!(113);
     measured["mix_key"] = json!("8A");
     e.lib
-        .apply_mix(&pid, vec![track(2), measured], vec![1, 0], &url);
+        .apply_mix(&pid, vec![track(2), measured], vec![1, 0], &url, false);
     let current = e.now(true).unwrap();
     assert_eq!(current["mix_bpm"], 113);
     assert_eq!(current["mix_key"], "8A");
@@ -251,7 +251,10 @@ async fn nested_interruptions_resume_each_song_unless_its_position_was_cancelled
         e.lib.add(&pid, vec![track(1), track(2)]);
         e.take_next();
         e.position = 90.;
-        e.current.as_mut().unwrap().heard = 90.;
+        let current = e.current.as_mut().unwrap();
+        current.heard = 90.;
+        current.gain = Some(0.);
+        current.live_gain = Some(crate::audio::LiveGain::default());
         let first = enqueue(&mut e, 3);
         e.play_now(first);
         e.lib.move_upcoming(&pid, 1, 0);
@@ -303,6 +306,10 @@ async fn nested_interruptions_resume_each_song_unless_its_position_was_cancelled
         e.take_next();
         assert_eq!(e.current.as_ref().unwrap().meta, track(1));
         assert_eq!(e.elapsed(), expected);
+        assert_eq!(
+            e.current.as_ref().unwrap().live_gain.is_some(),
+            action == "resume"
+        );
         assert!(e.resume.is_none() && e.earlier.is_empty());
     }
 }

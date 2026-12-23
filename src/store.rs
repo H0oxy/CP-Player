@@ -535,6 +535,9 @@ pub struct Playlist {
     original_order: Option<Arc<Vec<usize>>>,
     #[serde(default, skip_serializing)]
     mix_version: u32,
+    // An edit or a saved-only reorder can leave new inputs unscanned.
+    #[serde(default, skip_serializing)]
+    mix_pending: bool,
 }
 
 fn mix_flag<S: serde::Serializer>(
@@ -559,7 +562,7 @@ pub fn track_keys(tracks: &[Value]) -> Vec<String> {
 
 impl Playlist {
     // Bump when cached measurements should be ranked again.
-    const MIX_VERSION: u32 = 1;
+    const MIX_VERSION: u32 = 4;
 
     pub(crate) fn needs_mix_refresh(&self) -> bool {
         self.smart_mix() && self.mix_version < Self::MIX_VERSION
@@ -567,6 +570,24 @@ impl Playlist {
 
     pub fn smart_mix(&self) -> bool {
         self.original_order.is_some()
+    }
+
+    pub(crate) fn original_slots(&self) -> Option<Arc<Vec<usize>>> {
+        self.original_order.clone()
+    }
+
+    pub(crate) fn completed_mix_rows(&self) -> Option<Vec<&Value>> {
+        if self.mix_pending {
+            return None;
+        }
+        let order = self.original_order.as_deref()?;
+        // The loader validated this permutation. Rebuild only references,
+        // leaving the saved order and the playback cursor untouched.
+        let mut original: Vec<_> = self.tracks.iter().collect();
+        for (row, &slot) in self.tracks.iter().zip(order) {
+            original[slot] = row;
+        }
+        Some(original)
     }
 
     // Both imports and history are bounded batches. Index the requested
@@ -771,6 +792,7 @@ impl Library {
             tracks: Arc::default(),
             original_order: None,
             mix_version: 0,
+            mix_pending: false,
         });
         if select {
             self.active.clone_from(&id);
@@ -785,6 +807,7 @@ impl Library {
         tracks: Vec<Value>,
         mut order: Vec<usize>,
         playing: &str,
+        scan_pending: bool,
     ) {
         let Some(p) = self.get_mut(pid) else { return };
         debug_assert_eq!(order.len(), p.tracks.len());
@@ -807,6 +830,8 @@ impl Library {
             for slot in &mut order {
                 *slot = original[*slot];
             }
+        } else {
+            p.mix_pending = scan_pending;
         }
         p.original_order = Some(Arc::new(order));
         p.mix_version = Playlist::MIX_VERSION;
@@ -819,6 +844,7 @@ impl Library {
         let Some(order) = p.original_order.take() else {
             return;
         };
+        p.mix_pending = false;
         p.pos = p
             .tracks
             .iter()
@@ -860,6 +886,7 @@ impl Library {
             tracks: Arc::new(tracks),
             original_order: None,
             mix_version: 0,
+            mix_pending: false,
         });
         self.save();
         count
@@ -925,6 +952,7 @@ impl Library {
             // Delay copy-on-write until we know the import changes the list.
             let saved = Arc::make_mut(&mut p.tracks);
             if let Some(order) = &mut p.original_order {
+                p.mix_pending = true;
                 Arc::make_mut(order).extend(saved.len()..saved.len() + added);
             }
             saved.reserve(added);
@@ -952,6 +980,9 @@ impl Library {
                         || meta[k].as_f64().is_some_and(|x| x > 0.))
                 {
                     Arc::make_mut(&mut p.tracks)[i][k] = meta[k].take();
+                    if k == "duration" && p.original_order.is_some() {
+                        p.mix_pending = true;
+                    }
                     changed = true;
                 }
             }
@@ -969,6 +1000,7 @@ impl Library {
             if p.tracks.len() < 2 {
                 p.original_order = None;
             } else if let Some(order) = &mut p.original_order {
+                p.mix_pending = true;
                 let order = Arc::make_mut(order);
                 let removed = order.remove(i);
                 for index in order {

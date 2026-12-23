@@ -254,14 +254,19 @@ impl Source {
         let mut cmd = ffmpeg();
         cmd.args(["-filter_threads", "1", "-threads", "1"]);
         self.input(&mut cmd, &self.track.audio, seek, false);
+        let (channels, rate) = (1, 8000);
         let mut child = cmd
             .args(["-vn", "-sn", "-dn", "-t"])
             .arg(seconds.to_string())
-            .args(["-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
+            .arg("-ac")
+            .arg(channels.to_string())
+            .arg("-ar")
+            .arg(rate.to_string())
+            .args(["-f", "s16le", "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let limit = seconds as usize * 8000 * 2;
+        let limit = seconds as usize * rate * channels * 2;
         let mut bytes = Vec::with_capacity(limit + 1);
         child
             .stdout
@@ -426,11 +431,26 @@ impl Backup<'_> {
 }
 
 impl Prepared {
+    // Read a bounded prefix without detaching the decoder. At EOF leave
+    // the status and diagnostics for the normal playback validation.
+    pub(crate) async fn mix_window(&mut self, seconds: u32) -> Option<&[u8]> {
+        let target = audio::pcm_bytes(f64::from(seconds));
+        let pipe = self.child.stdout.as_mut()?;
+        pipe.take(target.checked_sub(self.bytes.len())? as u64)
+            .read_to_end(&mut self.bytes)
+            .await
+            .ok()?;
+        Some(&self.bytes)
+    }
+
     // Keep reading the existing standby decoder. On a slow source the
     // outgoing track wins the race and this entire preparation is dropped.
-    pub(crate) async fn head(&mut self, seconds: f64) -> Option<&[u8]> {
+    pub(crate) async fn head(&mut self, seconds: f64, intro: f64) -> Option<&[u8]> {
         let target = audio::crossfade::head_bytes(seconds);
-        let enough = audio::crossfade::head_bytes(seconds.min(5.));
+        // A six-second partial window can be entirely inside a marked
+        // lead-in. Read through the proposed cue before making the rest
+        // optional. The outgoing device clock can still cancel this wait.
+        let enough = audio::crossfade::head_bytes(seconds.min(5_f64.max(intro)));
         self.bytes
             .reserve_exact(target.saturating_sub(self.bytes.len()));
         while self.bytes.len() < target {
@@ -455,6 +475,20 @@ impl Prepared {
 
     pub(crate) fn take_head(&mut self) -> Vec<u8> {
         std::mem::replace(&mut self.bytes, Vec::with_capacity(16384))
+    }
+
+    pub(crate) fn buffered_head(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    // A natural EOF may keep the prepared decoder without handing its
+    // head to the mixer. Advance both the buffer and the decoder clock.
+    pub(crate) fn discard_intro(&mut self, bytes: usize) -> f64 {
+        let (seconds, aligned) = audio::pcm_time(bytes);
+        assert!(aligned && bytes < self.bytes.len());
+        self.bytes.drain(..bytes);
+        self.skip_intro(seconds);
+        seconds
     }
 
     pub(crate) fn skip_intro(&mut self, seconds: f64) {

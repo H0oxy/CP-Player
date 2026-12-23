@@ -148,6 +148,209 @@ async fn finished(inner: &Shared) -> Value {
 }
 
 #[tokio::test]
+async fn completed_mix_skips_unmeasurable_rows_on_reenable_but_not_after_edits() {
+    use axum::{Router, routing::get};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    // A silent recording has no valid profile. The other 14/15 songs
+    // have usable annotations, so rescanning used to restart at 93%.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let requests = hits.clone();
+    let server = Router::new().route(
+        "/silent.wav",
+        get(move || {
+            requests.fetch_add(1, Relaxed);
+            async { wav(&[0; 32000]) }
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/silent.wav", socket.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let inner = &app.inner;
+    let pid = inner.lock().lib.active.clone();
+    let other = {
+        let mut e = inner.lock();
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        let other = e.lib.create("Other", false, "");
+        let mut rows: Vec<_> = (0..14)
+            .map(|i| json!({"url":format!("https://example.test/{i}"), "mix_bpm":120, "mix_intro":0.1}))
+            .collect();
+        e.lib.add(&other, rows[..2].to_vec());
+        rows.insert(1, json!({"url":url}));
+        e.lib.add(&pid, rows);
+        e.harmonic_start(inner.clone(), &pid);
+        other
+    };
+    let first = finished(inner).await;
+    assert_eq!(first["state"], "done", "{first}");
+    assert_eq!(first["analyzed"], 14);
+    assert_eq!(hits.load(Relaxed), 1);
+    inner.lock().harmonic_start(inner.clone(), &other);
+    assert_eq!(finished(inner).await["state"], "done");
+    {
+        let mut e = inner.lock();
+        e.harmonic_off(&pid);
+        e.lib
+            .update_tracks(&pid, vec![(1, url.clone(), json!({"title":"Fresh"}))]);
+        let repeat = e.harmonic_start(inner.clone(), &pid);
+        assert_eq!(repeat["processed"], 15);
+        assert!(repeat["eta_seconds"].is_null());
+        // A change during ordering should affect the following attempt.
+        e.s["music_sites"] = json!(["127.0.0.1", "extra.invalid"]);
+    }
+    let repeat = finished(inner).await;
+    assert_eq!(repeat["state"], "done", "{repeat}");
+    assert_eq!(repeat["analyzed"], 14);
+    assert_eq!(hits.load(Relaxed), 1);
+    {
+        let mut e = inner.lock();
+        e.harmonic_off(&pid);
+        assert_eq!(e.lib.get(&pid).unwrap().tracks[1]["title"], "Fresh");
+        e.harmonic_start(inner.clone(), &pid);
+    }
+    assert_eq!(finished(inner).await["state"], "done");
+    assert_eq!(hits.load(Relaxed), 2);
+    {
+        let mut e = inner.lock();
+        e.harmonic_off(&pid);
+        e.lib
+            .add(&pid, vec![json!({"url":"https://unknown.invalid/new"})]);
+        e.harmonic_start(inner.clone(), &pid);
+    }
+    assert_eq!(finished(inner).await["state"], "done");
+    assert_eq!(hits.load(Relaxed), 3);
+    server.abort();
+    {
+        let mut e = inner.lock();
+        e.harmonic_off(&pid);
+        // A later playback measurement takes precedence over blank rows.
+        e.profiles.insert(
+            &url_key(&url),
+            2.,
+            Profile {
+                bpm: Some(120),
+                intro: Some(1),
+                ..Default::default()
+            },
+        );
+        assert_eq!(e.harmonic_start(inner.clone(), &pid)["processed"], 16);
+    }
+    assert_eq!(finished(inner).await["analyzed"], 15);
+    let e = inner.lock();
+    let i = e.lib.find(&pid, &url).unwrap();
+    assert_eq!(e.lib.get(&pid).unwrap().tracks[i]["mix_bpm"], 120);
+}
+
+#[tokio::test]
+async fn saved_mix_can_toggle_while_another_playlist_owns_the_scanner() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let inner = &app.inner;
+    // Keep an actual scan pending. A local reorder must never wait for
+    // a decoder, even if some of the stored rows have no measurements.
+    let cache = inner.lock().cache.clone();
+    let mut slots = Vec::new();
+    for _ in 0..*crate::media::ANALYSIS_SLOTS {
+        slots.push(cache.analysis_slot().await);
+    }
+    let (pid, other, job) = {
+        let mut e = inner.lock();
+        let pid = e.lib.active.clone();
+        let other = e.lib.create("Scanning", false, "");
+        e.s["music_sites"] = json!(["127.0.0.1"]);
+        e.lib.add(
+            &pid,
+            vec![
+                json!({"url":"https://example.test/a","mix_bpm":120,"mix_intro":0}),
+                json!({"url":"http://127.0.0.1:0/silent.wav"}),
+                json!({"url":"https://example.test/b","mix_bpm":121,"mix_outro":0}),
+            ],
+        );
+        e.lib.add(
+            &other,
+            vec![
+                json!({"url":"http://127.0.0.1:0/a.wav"}),
+                json!({"url":"http://127.0.0.1:0/b.wav"}),
+            ],
+        );
+        e.harmonic_start(inner.clone(), &other);
+        (pid, other, e.harmonic.id)
+    };
+    for _ in 0..2 {
+        let result = timeout(Duration::from_secs(3), Engine::harmonic_enable(inner, &pid))
+            .await
+            .unwrap();
+        assert_eq!(result["state"], "done", "{result}");
+        assert_eq!(result["result_pid"], pid);
+        let mut e = inner.lock();
+        let list = e.lib.get(&pid).unwrap();
+        assert!(list.smart_mix());
+        assert_eq!(list.tracks[1]["mix_bpm"], 121);
+        e.harmonic_off(&pid);
+        assert_eq!(
+            e.lib.get(&pid).unwrap().tracks[1]["url"],
+            "http://127.0.0.1:0/silent.wav"
+        );
+        assert_eq!(e.harmonic_status()["state"], "running");
+        assert_eq!(e.harmonic.pid, other);
+        assert_eq!(e.harmonic.id, job);
+    }
+    // Editing the list during the cached sort invalidates only this result.
+    let (stale, _) = tokio::join!(
+        biased;
+        Engine::harmonic_enable(inner, &pid),
+        async { inner.lock().lib.move_track(&pid, 0, 1, "") },
+    );
+    assert!(stale["error"].is_string());
+    let mut e = inner.lock();
+    assert!(!e.lib.get(&pid).unwrap().smart_mix());
+    assert_eq!(e.harmonic_cancel(job)["state"], "cancelled");
+}
+
+#[tokio::test]
+async fn metadata_during_analysis_follows_reordered_songs_but_edits_cancel() {
+    for edit in ["metadata", "move", "remove"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let inner = &app.inner;
+        let pid = inner.lock().lib.active.clone();
+        {
+            let mut e = inner.lock();
+            let rows = [("a", 120), ("b", 171), ("c", 120)].map(|(id, bpm)| {
+                json!({"url": format!("https://example.test/{id}"), "mix_bpm":bpm, "mix_intro":0.2})
+            });
+            e.lib.add(&pid, rows.to_vec());
+            assert_eq!(e.harmonic_start(inner.clone(), &pid)["state"], "running");
+            let meta = json!({"title":"Fresh","artist":"Band","thumbnail":"image","duration":137});
+            e.lib
+                .update_tracks(&pid, vec![(1, "https://example.test/b".into(), meta)]);
+            match edit {
+                "move" => e.lib.move_track(&pid, 0, 1, ""),
+                "remove" => e.lib.remove(&pid, "https://example.test/c"),
+                _ => {}
+            }
+        }
+        let status = finished(inner).await;
+        if edit != "metadata" {
+            assert_eq!(status["state"], "error", "{edit}");
+            assert!(!inner.lock().lib.get(&pid).unwrap().smart_mix());
+            continue;
+        }
+        assert_eq!(status["state"], "done", "{status}");
+        let lib = Library::load(dir.path());
+        let song = &lib.get(&pid).unwrap().tracks[2];
+        assert_eq!(song["url"], "https://example.test/b");
+        assert_eq!(song["title"], "Fresh");
+        assert_eq!(song["artist"], "Band");
+        assert_eq!(song["thumbnail"], "image");
+        assert_eq!(song["duration"], 137);
+        assert_eq!(song["mix_bpm"], 171);
+    }
+}
+
+#[tokio::test]
 async fn cancelled_stale_and_unrecognized_jobs_never_publish() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = crate::App::new(dir.path());

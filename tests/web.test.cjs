@@ -76,6 +76,8 @@ async function page(name, data, globals = {}) {
   vm.runInContext(readFileSync(join(__dirname,"../web/music-meter.js"),"utf8"),context);
   if (name === "panel") vm.runInContext(readFileSync(join(__dirname,"../web/panel-i18n.js"),"utf8"),context);
   if (name === "panel") vm.runInContext(readFileSync(join(__dirname,"../web/studio.js"),"utf8"),context);
+  if (name === "panel") vm.runInContext(readFileSync(join(__dirname,"../web/mix-preview.js"),"utf8"),context);
+  if (name === "panel") vm.runInContext(readFileSync(join(__dirname,"../web/spotify.js"),"utf8"),context);
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
   await new Promise(resolve => setImmediate(resolve));
   return {get, timers, posts, tick: context.tick, run: expr => vm.runInContext(expr, context)};
@@ -125,6 +127,47 @@ test("reorder and play use the same track even before the list refreshes", async
   assert.deepEqual(posts[0], {cmd: "pl_move", instance: 1, id: "p", target: "C", after: true, url: "A"});
   assert.equal(posts[1].cmd, "pl_play");
   assert.equal(posts[1].url, "A");
+});
+
+test("playlist covers pause and resume only the current playlist entry", async () => {
+  const song = {url:"https://example.test/a", title:"A"};
+  const other = {url:"https://example.test/b", title:"B"};
+  const lists = ["a","b"].map(id => ({id, name:"Mix", tracks:[song,other], smart_mix:true}));
+  const state = {instance:5, rev:7, notices:[], queue:[], active:"a", upcoming:[song],
+    now:{kind:"playlist", playlist_id:"a", eid:9, playing:true, elapsed:43, ...song}};
+  const {get, posts, run, tick} = await page("panel", {"/api/state":state,
+    "/api/library":{instance:5, rev:7, active:"a", lists, blacklist:[]}, "/api/cmd":{ok:true}});
+  await run("openPlaylist('a')");
+  const row = get("pl-tracks").firstChild, cover = row.firstChild;
+  assert.ok(row.classList.contains("cur"));
+  assert.equal(cover.title,"Пауза");
+  assert.equal(cover.lastChild.firstChild.firstChild.href,"#i-pause");
+  await cover.onclick();
+  state.paused = true;
+  await tick();
+  assert.equal(cover.title,"Продолжить");
+  assert.equal(cover.lastChild.firstChild.firstChild.href,"#i-play");
+  await cover.onclick();
+  await get("upcoming").firstChild.firstChild.onclick();
+  assert.deepEqual(posts, Array(3).fill({cmd:"pause",instance:5,eid:9}));
+  await get("pl-tracks").lastChild.firstChild.onclick();
+  assert.deepEqual(posts.at(-1), {cmd:"pl_play",instance:5,id:"a",url:other.url});
+  // The same recording can also belong to a different playlist or a viewer.
+  state.paused = false;
+  state.now = {...state.now,playlist_id:"b",eid:10};
+  await tick();
+  assert.ok(!row.classList.contains("cur"));
+  assert.equal(cover.title,"Включить сейчас");
+  await cover.onclick();
+  assert.deepEqual(posts.at(-1), {cmd:"pl_play",instance:5,id:"a",url:song.url});
+  state.now = {kind:"order",eid:11,...song};
+  await tick();
+  await cover.onclick();
+  assert.deepEqual(posts.at(-1), {cmd:"pl_play",instance:5,id:"a",url:song.url});
+  state.now = {kind:"playlist",playlist_id:"a",eid:12,...song};
+  await tick();
+  await cover.onclick();
+  assert.deepEqual(posts.at(-1), {cmd:"pause",instance:5,eid:12});
 });
 
 test("dragging across two neighbors does not measure or animate a thousand songs", async () => {
@@ -1164,8 +1207,9 @@ test("chat vote threshold, follower ages and point access save independently",as
 });
 
 async function transitionPanel(preview,lang="ru"){
-  const {run,get}=await page("panel",{"/api/state":{instance:22,rev:3,queue:[],notices:[],lang},
-    "/api/cmd":{ok:true,preview}});
+  const data={"/api/state":{instance:22,rev:3,queue:[],notices:[],lang,transition_rev:preview?.rev??0},
+    "/api/cmd":{ok:true,preview}};
+  const {run,get,tick,posts}=await page("panel",data);
   run(`const create=document.createElement, bars=[], lines=[];
     document.createElement=tag=>{
       const el=create(tag);
@@ -1180,8 +1224,67 @@ async function transitionPanel(preview,lang="ru"){
     Studio.settings({crossfade_seconds:0,crossfade_curve:'linear',crossfade_bass:false,crossfade_beat:false});
     openSheet("fade")`);
   await new Promise(resolve=>setImmediate(resolve));
-  return {run,get,host:get("extra-tools"),graph:()=>JSON.parse(run("JSON.stringify(lines)"))};
+  return {run,get,tick,posts,data,host:get("extra-tools"),graph:()=>JSON.parse(run("JSON.stringify(lines)"))};
 }
+
+test("the open transition graph updates only on a new mix and preserves the controls",async()=>{
+  const {host,graph,tick,posts,data}=await transitionPanel();
+  const preview={rev:1,title_out:"A",title_in:"B",seconds:4,envelope:[[1,0,1,0,0,0],[0,1,0,1,0,0]]};
+  const slider=host.firstChild.lastChild.lastChild;
+  slider.value=700;slider.oninput();
+  const update=async patch=>{
+    data["/api/state"]={...data["/api/state"],...patch};
+    await tick();
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  assert.match(host.lastChild.textContent,/После первого сведения/);
+  data["/api/cmd"]={ok:true,preview};
+  await update({transition_rev:1,now:{eid:3,session:3,title:"B"}});
+  assert.equal(graph().length,2);
+  assert.equal(host.children[5].firstChild.textContent,"B");
+  await update({now:{eid:3,session:4,title:"B"}});
+  await update({now:{eid:4,session:5,title:"C"}});
+  assert.equal(posts.filter(p=>p.cmd==="transition_preview").length,2);
+  data["/api/cmd"]={ok:true,preview:{...preview,rev:2,title_in:"D",bass:true}};
+  await update({transition_rev:2});
+  assert.equal(graph().length,4);
+  assert.equal(host.children[5].firstChild.textContent,"D");
+  assert.equal(host.firstChild.lastChild.lastChild,slider);
+  assert.equal(Number(slider.value),700);
+  const smart=host.children[2].firstChild.firstChild;
+  smart.checked=true;smart.onchange();
+  assert.equal(host.children[5].firstChild.textContent,"D");
+});
+
+test("late transition previews cannot replace a newer mix or a restarted player's empty graph",async()=>{
+  const {host,tick,posts,data,run}=await transitionPanel();
+  const preview={seconds:4,envelope:[[1,0,1,0,0,0],[0,1,0,1,0,0]]};
+  const update=async (transition_rev,instance=22)=>{
+    data["/api/state"]={...data["/api/state"],transition_rev,instance};
+    await tick();
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  let release;
+  data["/api/cmd"]=new Promise(resolve=>{release=resolve;});
+  await update(1);
+  data["/api/cmd"]={ok:true,preview:{...preview,rev:2,title_in:"Latest"}};
+  await update(2);
+  release({ok:true,preview:{...preview,rev:1,title_in:"Old"}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(host.children[5].firstChild.textContent,"Latest");
+  data["/api/cmd"]=new Promise(resolve=>{release=resolve;});
+  await update(3);
+  data["/api/cmd"]={ok:true,preview:null};
+  await update(0,23);
+  assert.equal(run("sheet.open"),false);
+  run('openSheet("fade")');
+  release({ok:true,preview:{...preview,rev:3,title_in:"Previous session"}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(host.lastChild.textContent,/После первого сведения/);
+  run("sheet.close()");
+  await update(1,23);
+  assert.equal(posts.filter(p=>p.cmd==="transition_preview").length,5);
+});
 
 test("the last transition keeps its recorded curves and a shared amplitude scale",async()=>{
   const preview={style:"release",bass:false,seconds:4,incoming:[.2],outgoing:[.8],intro:1.26,outro:.8,
@@ -1229,6 +1332,59 @@ test("the transition graph keeps all six recorded channels when Smart crossfade 
   smart.checked=true;smart.onchange();
   assert.deepEqual(graph(),recorded);
   assert.equal(host.children[6].textContent,legend);
+});
+
+test("a boosted entrance shares the gain scale but leaves filters at full height",async()=>{
+  const envelope=[[1,0,1,0,0,1],[.6,1.3,.4,.1,0,0],[0,2,0,2,1,0]];
+  const {host,graph}=await transitionPanel({style:"overlap",seconds:8.73,bass:true,level_db:6,recovery_seconds:8,envelope});
+  const lines=graph();
+  assert.ok(Math.abs(lines[1].path[0]-448*.264)<1e-6);
+  assert.ok(Math.abs(lines[4].path[2]-448*(.736-.18))<1e-6);
+  assert.ok(Math.abs(lines[5].path[0]-448*(.736-.18))<1e-6);
+  assert.match(host.lastChild.textContent,/НЧ-фильтром на входе и ВЧ-фильтром на выходе.*вход \+6\sдБ · возврат за 8\sс/);
+});
+
+test("the vocal handoff reports the actual overlap and both cuts",async()=>{
+  const preview={style:"lead",seconds:3.78,bass:true,matched:false,intro:8.97,outro:4.96,
+    envelope:[[1,0,1,0,0,1],[.6,.9,.4,.7,.2,0],[0,1,0,1,1,0]]};
+  const {host,graph}=await transitionPanel(preview);
+  assert.equal(graph().length,6);
+  assert.match(host.lastChild.textContent,/3,8\sс · затухание до вокала · конец −5\sс · начало −9\sс/);
+  assert.doesNotMatch(host.lastChild.textContent,/ритм совпал|возврат/);
+  const en=await transitionPanel(preview,"en");
+  assert.match(en.host.lastChild.textContent,/fade before the vocal/);
+});
+
+test("the latest mix explains processing and distinguishes the soft release from a hard stop",async()=>{
+  const report={style:"lead",seconds:4.56,tail_seconds:.76,vocal_after:3.8,volume_mode:"lead",eq_mode:"lead",
+    filter_mode:"low_in_high_out",bass:true,envelope:[[1,0,1,0,0,1],[0,1,0,1,1,0]]};
+  const {host}=await transitionPanel(report);
+  assert.match(host.lastChild.textContent,/тихий хвост после входа вокала 0,8\sс.*смена баса до вокала.*НЧ-фильтр на входе, ВЧ на выходе/);
+  assert.doesNotMatch(host.lastChild.textContent,/затухание до вокала|луп|эхо/);
+  const fx={...report,style:"smooth",volume_mode:"build",eq_mode:"three_band",filter_mode:null,tail_seconds:null,effect:"echo_three_quarter_fade"};
+  const english=await transitionPanel({...fx,contour_db:2.37},"en");
+  assert.match(english.host.lastChild.textContent,/build and quick exit · three-band fade · echo ¾ with fade/);
+  assert.match(english.host.lastChild.textContent,/combined gain adjustment up to 2\.4\sdB/);
+  const carry=await transitionPanel({...fx,volume_mode:"carry",eq_mode:"late",effect:null});
+  assert.match(carry.host.lastChild.textContent,/первый трек поддерживает тихое вступление · смена баса ближе к концу/);
+  const drums={...fx,style:"drums",volume_mode:"drums",eq_mode:"late",filter_mode:"high_both",effect:null};
+  assert.match((await transitionPanel(drums)).host.lastChild.textContent,/плавная смена по ударам барабана · смена баса ближе к концу/);
+  assert.match((await transitionPanel(drums,"en")).host.lastChild.textContent,/drum-aligned crossfade/);
+  const phrase={...drums,style:"phrase",volume_mode:"phrase"};
+  const balanced={...fx,balance_db:3.74};
+  const faded={...phrase,rhythmic_exit:true,outro:10.27};
+  assert.match((await transitionPanel(faded)).host.lastChild.textContent,/выход по ритму до затухания, конец −10,3\sс/);
+  assert.match((await transitionPanel(faded,"en")).host.lastChild.textContent,/beat exit before fade, outro −10\.3\ss/);
+  assert.match((await transitionPanel(balanced)).host.lastChild.textContent,/раздельная коррекция до 3,7\sдБ/);
+  assert.match((await transitionPanel(balanced,"en")).host.lastChild.textContent,/individual gain adjustment up to 3\.7\sdB/);
+  assert.match((await transitionPanel(phrase)).host.lastChild.textContent,/длинное сведение по ритму/);
+  const entry={...fx,intro:10.07,musical_entry:true};
+  assert.match((await transitionPanel(entry)).host.lastChild.textContent,/вход по ритму с 10,1\sс/);
+  assert.match((await transitionPanel(entry,"en")).host.lastChild.textContent,/rhythmic entry at 10\.1\ss/);
+  const loop=await transitionPanel({...fx,effect:null,loop_beats:4,filter_mode:"high_in_low_out"});
+  assert.match(loop.host.lastChild.textContent,/трёхполосное затухание · ВЧ-фильтр на входе, НЧ на выходе · луп на 4 доли/);
+  const unknown=await transitionPanel({...fx,effect:"delay_fake",volume_mode:"constructor",loop_beats:5,contour_db:"oops"});
+  assert.doesNotMatch(unknown.host.lastChild.textContent,/функция|function|delay_fake|луп|undefined|коррекция/);
 });
 
 test("a one-sided filter only draws on its track, with translated style and tempo",async()=>{
@@ -1294,6 +1450,11 @@ test("Smart mix shows precise progress, local finish time and a stable cancel bu
   assert.equal(summary.lastChild.textContent,"99,8%");
   assert.equal(Number(bar.value),423);
   assert.match(host.lastChild.lastChild.textContent,/4 с/);
+  res.processed=424;
+  timers.get(1000)();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(summary.firstChild.textContent,"Умный микс");
+  assert.equal(host.lastChild.lastChild.textContent,"Собираем микс…");
   await cancel.onclick();
   assert.equal(posts.at(-1).cmd,"harmonic_cancel");
   assert.match(host.lastChild.textContent,/отменён/);
@@ -1325,6 +1486,34 @@ test("a stale mix poll cannot restore a canceled job or cancel another playlist"
   assert.ok(!timers.has(1000));
 });
 
+test("a measured playlist can switch its own mix on and off during another scan",async()=>{
+  const tracks=[{url:"a",mix_bpm:121,mix_intro:0},{url:"b"},{url:"c",mix_bpm:120,mix_outro:0}];
+  const library=(rev,on)=>({rev,active:"x",blacklist:[],lists:[
+    {id:"x",name:"Ready",smart_mix:on,tracks:on?[tracks[0],tracks[2],tracks[1]]:tracks},
+    {id:"y",name:"Busy",tracks:[{url:"d"},{url:"e"}]}]});
+  const data={"/api/state":{instance:22,rev:3,queue:[],notices:[],crossfade_seconds:5},
+    "/api/library":library(3,false),"/api/harmonic":{state:"running",pid:"y",job:4,total:2,processed:1},
+    "/api/cmd":{ok:true,state:"done",pid:"x",result_pid:"x"}};
+  const {get,run,posts}=await page("panel",data);
+  const wait=()=>new Promise(resolve=>setImmediate(resolve));
+  await run("openPlaylist('x')");await wait();
+  const toggle=()=>get("mix-order").firstChild.firstChild;
+  assert.equal(toggle().role,"switch");
+  assert.equal(toggle().disabled,false);
+  assert.match(get("mix-order").lastChild.textContent,/сохранённые замеры/);
+  data["/api/library"]=library(4,true);
+  await toggle().onclick();await wait();
+  assert.equal(toggle()["aria-checked"],"true");
+  data["/api/cmd"]={ok:true};
+  data["/api/library"]=library(5,false);
+  await toggle().onclick();await wait();
+  assert.equal(toggle()["aria-checked"],"false");
+  assert.equal(toggle().disabled,false);
+  assert.deepEqual(posts,[{cmd:"harmonic_start",instance:22,pid:"x"},{cmd:"harmonic_off",instance:22,pid:"x"}]);
+  await run("openPlaylist('y')");await wait();
+  assert.equal(get("mix-order").firstChild.firstChild.firstChild.lastChild.textContent,"50%");
+});
+
 test("smart ordering is opt-in and targets the exact source playlist",async()=>{
   const data={"/api/state":{instance:22,rev:3,queue:[],notices:[]},
     "/api/library":{rev:3,active:"x",blacklist:[],lists:[{id:"x",name:"Work",tracks:[{url:"a"},{url:"b"}]}]},
@@ -1342,6 +1531,128 @@ test("smart ordering is opt-in and targets the exact source playlist",async()=>{
   await controls.lastChild.onclick();
   assert.equal(posts[1].cmd,"harmonic_cancel");
   assert.equal(posts[1].job,4);
+});
+
+test("Auto uses the main player, follows its clock and ignores stale responses",async()=>{
+  const tracks=["a","b","c"].map(url=>({url,title:url.toUpperCase(),mix_bpm:120,duration:90}));
+  const current={...tracks[1],playlist_id:"p",kind:"playlist",eid:17,elapsed:20};
+  const data={"/api/state":{instance:5,rev:1,now:current,queue:[],notices:[],crossfade_seconds:5},
+    "/api/library":{rev:1,active:"p",blacklist:[],lists:[{id:"p",name:"Live",tracks,smart_mix:true}]},
+    "/api/harmonic":{state:"idle"}};
+  const calls=[], clips=[];
+  class Clip {
+    constructor(src){this.src=src;this.currentTime=0;this.paused=true;clips.push(this);}
+    pause(){this.paused=true;this.onpause?.();}
+    play(){this.paused=false;this.onplay?.();return Promise.resolve();}
+    removeAttribute(){this.src="";}
+    load(){}
+  }
+  const task=()=>new Promise(resolve=>setImmediate(resolve));
+  const {get,run,timers}=await page("panel",data,{Audio:Clip,fetch:async(url,opt)=>{
+    if(url!=="/api/cmd")return {ok:true,json:async()=>data[url]};
+    return new Promise(send=>calls.push({body:JSON.parse(opt.body),signal:opt.signal,
+      finish:json=>send({ok:true,json:async()=>json})}));
+  }});
+  await run("openPlaylist('p')");
+  const list=get("pl-tracks"),rail=get("pair-rail");
+  assert.equal(list.children.length,3);
+  assert.equal(list.children[1].pairButton["aria-pressed"],"true");
+  timers.get(250)();
+  assert.deepEqual(calls[0].body,{cmd:"mix_preview",pid:"p",instance:5,index:1,from:"b",to:"c",auto:true});
+  list.firstChild.pairButton.onclick();
+  assert.ok(calls[0].signal.aborted);
+  assert.deepEqual(calls[1].body,{cmd:"play_transition",pid:"p",instance:5,index:0,from:"a",to:"b",auto:false});
+  const result={ok:true,eid:18,preview:{seconds:4,join:83,before:3,after:3,volume_mode:"phrase",filter_mode:"low_in",
+    tone_match:true,envelope:[[1,0,1,0,0,1],[0,1,0,1,0,0]]}};
+  calls[1].finish(result);calls[0].finish(result);await task();
+  assert.equal(clips.length,0);
+  assert.ok(rail.lastChild.children.some(row=>row.lastChild?.textContent?.includes("по тембру")));
+  run("S.now.url='a';S.now.eid=18;S.now.elapsed=82;MixPreview.state(S)");
+  assert.equal(list.firstChild.pairButton["aria-pressed"],"true");
+  assert.match(rail.lastChild.children[3].firstChild.textContent,/0:02/);
+  run("S.paused=true;MixPreview.state(S)");
+  assert.ok(!list.firstChild.pairButton.classList.contains("listening"));
+  run("S.now.url='c';S.now.eid=19;MixPreview.state(S)");
+  assert.equal(list.lastChild.pairButton["aria-pressed"],"true");
+  list.lastChild.pairButton.onclick();
+  assert.equal(calls[2].body.to,"a");
+  run("setDetail(false)");
+  calls[2].finish(result);await task();
+  assert.ok(!calls[2].signal.aborted);
+  assert.equal(clips.length,0);
+  assert.ok(rail.classList.contains("hidden"));
+  assert.deepEqual(calls.map(x=>x.body.cmd),["mix_preview","play_transition","play_transition"]);
+});
+
+test("Smart mix time includes skipped cues and retimed audio once, and excludes wraparound",async()=>{
+  const tracks=["a","b","c"].map(url=>({url,title:url,duration:120,mix_bpm:120,mix_intro:2,mix_outro:3}));
+  const data={"/api/state":{instance:5,rev:1,queue:[],notices:[],crossfade_seconds:5},
+    "/api/library":{rev:1,active:"p",blacklist:[],lists:[{id:"p",name:"Live",tracks,smart_mix:true}]},
+    "/api/harmonic":{state:"idle"},"/api/cmd":{ok:true,preview:{seconds:4,tempo_ratio:1.25,intro:1,outro:1,
+      envelope:[[1,0,1,0,0,1],[0,1,0,1,0,0]]}}};
+  const {get,run,timers}=await page("panel",data);
+  await run("openPlaylist('p')");
+  const time=get("pl-mix-time");
+  assert.match(time.textContent,/6:00.*≈ 5:34/);
+  await timers.get(250)();
+  assert.match(time.textContent,/≈ 5:40/);
+  assert.match(time.title,/1 \/ 2/);
+  run("lib.lists[0].smart_mix=false;renderLists()");
+  assert.equal(time.textContent,"");
+});
+
+test("The on-air overlap stays visible on B only for its actual playback occurrence",async()=>{
+  const tracks=["a","b","c"].map(url=>({url,title:url,mix_bpm:124}));
+  const now={...tracks[1],playlist_id:"p",kind:"playlist",eid:2,elapsed:6};
+  const report={eid_in:2,rev:3,playlist_out:"p",url_out:"a",title_out:"Updated title",seconds:5,intro:5.5,
+    envelope:[[1,0,1,0,0,0],[0,1,0,1,0,0]]};
+  const data={"/api/state":{instance:4,rev:1,now,transition_rev:3,queue:[],notices:[]},
+    "/api/library":{rev:1,active:"p",blacklist:[],lists:[{id:"p",name:"X",tracks,smart_mix:true}]},
+    "/api/harmonic":{state:"idle"},"/api/cmd":{ok:true,preview:report}};
+  const {get,run}=await page("panel",data);
+  await run("openPlaylist('p')");
+  await new Promise(resolve=>setImmediate(resolve));
+  const list=get("pl-tracks");
+  assert.equal(list.firstChild.pairButton["aria-pressed"],"true");
+  run("MixPreview.clock(10.49)");
+  assert.equal(list.firstChild.pairButton["aria-pressed"],"true");
+  run("MixPreview.clock(10.5)");
+  assert.equal(list.children[1].pairButton["aria-pressed"],"true");
+  run("S.now.eid=3;MixPreview.state(S)");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(list.children[1].pairButton["aria-pressed"],"true");
+  run("lib.lists[0].smart_mix=false;renderLists()");
+  assert.equal(list.firstChild.pairButton,null);
+  assert.ok(get("pair-rail").classList.contains("hidden"));
+});
+
+test("Only a playing pair in the visible playlist falls back to a source lookup",async()=>{
+  const tracks=["a","b","c"].map(url=>({url,title:url}));
+  const now={...tracks[0],playlist_id:"p",kind:"playlist",eid:2,elapsed:46,playing:true};
+  const data={"/api/state":{instance:4,rev:1,now,active:"p",queue:[],notices:[],upcoming:[tracks[1]],crossfade_seconds:5},
+    "/api/library":{rev:1,active:"p",blacklist:[],lists:[{id:"p",name:"X",tracks,smart_mix:true}]},
+    "/api/harmonic":{state:"idle"},"/api/cmd":{ok:false,pending:true}};
+  const {posts,run,timers}=await page("panel",data,{innerWidth:1600});
+  await run("openPlaylist('p')");
+  await timers.get(250)();
+  assert.equal(posts.at(-1).auto,true);
+  await timers.get(4500)();
+  assert.equal(posts.at(-1).auto,false);
+  run("S.queue=[{eid:65}];MixPreview.state(S)");
+  await timers.get(250)();
+  assert.equal(posts.at(-1).auto,true);
+  assert.ok(!timers.has(4500));
+});
+
+test("Smart mix distinguishes a measured zero from a missing outro",async()=>{
+  const {run}=await page("panel",{});
+  const facts=run("Studio.mixFacts({mix_bpm:123,mix_intro:0.6,mix_outro:0})");
+  assert.equal(facts.lastChild.firstChild.textContent,"Конец");
+  assert.equal(facts.lastChild.lastChild.firstChild,"0 с");
+  const partial=run("Studio.mixFacts({mix_intro:0})");
+  assert.equal(partial.firstChild.lastChild.firstChild,"0 с");
+  assert.equal(partial.lastChild.lastChild.firstChild,"—");
+  assert.match(partial.lastChild.title,/Нет данных/);
 });
 
 test("Smart mix refreshes the same playlist, labels the measurements and restores its order",async()=>{
@@ -1982,6 +2293,28 @@ test("late artwork updates the dock without rewinding playback time", async () =
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(get("np-cover").src,"blob:one");
   assert.equal(run("at"),start);
+});
+
+test("Twitch refresh repair keeps the secret out of settings and clears the field", async () => {
+  const twitch={client_id:"client",login:"",busy:false,rewards:[],secret_required:true,client_issue:"Twitch требует Client Secret"};
+  const state={instance:4,rev:0,queue:[],notices:[],twitch};
+  const {get,posts,run}=await page("panel",{"/api/state":state,"/api/twitch":twitch,"/api/cmd":{ok:true}});
+  await run("loadTwitch()");
+  assert.match(get("tw-who").textContent,/Client Secret/);
+  assert.equal(get("tw-login").disabled,false);
+  assert.ok(!get("tw-secret-settings").classList.contains("hidden"));
+  get("tw-secret").value="local-only";
+  await run("loadTwitch()");
+  assert.equal(get("tw-secret").value,"local-only");
+  await get("tw-login").onclick();
+  assert.equal(get("tw-secret").value,"");
+  assert.deepEqual(posts,[{cmd:"tw_login",instance:4,client_id:"client",client_secret:"local-only"}]);
+  twitch.secret_required=false;
+  twitch.client_issue=null;
+  await run("loadTwitch()");
+  assert.ok(get("tw-secret-settings").classList.contains("hidden"));
+  await get("tw-login").onclick();
+  assert.deepEqual(posts[1],{cmd:"tw_login",instance:4,client_id:"client"});
 });
 
 test("an ineligible channel offers a local order and an explicit retry", async () => {

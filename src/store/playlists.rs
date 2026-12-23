@@ -45,6 +45,8 @@ struct Contents<'a> {
     original_order: Option<&'a [usize]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mix_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mix_pending: Option<bool>,
 }
 
 fn check_order(list: &Playlist) -> Result<()> {
@@ -241,6 +243,7 @@ pub(super) fn prepare(lib: &Library, path: &Path) -> Result<Pending> {
                 tracks: &p.tracks,
                 original_order: p.original_order.as_deref().map(Vec::as_slice),
                 mix_version: p.smart_mix().then_some(p.mix_version),
+                mix_pending: (p.smart_mix() && p.mix_pending).then_some(true),
             };
             let temp = prepare_json(&dir.join(&file), &data, CompactFormatter)?;
             // The very first index replaces the original monolithic library.

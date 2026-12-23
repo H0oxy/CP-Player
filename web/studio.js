@@ -88,6 +88,7 @@ const Studio = (() => {
     const ctx=canvas.getContext?.("2d");
     if(!ctx)return;
     const w=canvas.width, height=canvas.height, W=w*.78, left=w*.11;
+    const scale=envelope.reduce((max,[a,b,x,y])=>Math.max(max,a,b,x,y),1);
     ctx.clearRect(0,0,w,height);
     ctx.fillStyle="#ffffff06";ctx.fillRect(left,0,W,height);
     for(let i=0;i<2;i++){
@@ -104,7 +105,7 @@ const Studio = (() => {
       function line(color,channel) {
         ctx.beginPath();
         for(let j=0;j<envelope.length;j++){
-          const t=j/(envelope.length-1), v=envelope[j][channel+i];
+          const t=j/(envelope.length-1), v=envelope[j][channel+i]/(channel===4?1:scale);
           ctx.lineTo(left+t*W,y+height*(.18-.36*v));
         }
         ctx.strokeStyle=color;ctx.lineWidth=4;ctx.stroke();
@@ -118,30 +119,107 @@ const Studio = (() => {
       }
     }
   }
-  function fadeTools(host,report) {
+  let fadeKey="", fadeNodes=[];
+  const transitionKey=s=>JSON.stringify([s?.instance,s?.transition_rev??s?.now?.eid]);
+  async function refreshFade(host){
+    const seq=++sheetRequest;
+    fadeKey=transitionKey(S);
+    const data=await api("transition_preview");
+    if(seq!==sheetRequest||!active("fade"))return;
+    // Keep the focused slider and any edits in place when a mix arrives.
+    for(const node of fadeNodes)node.remove();
+    fadeNodes=data.ok?transitionNodes(data.preview):[hint(data.error)];
+    host.append(...fadeNodes);
+  }
+  function fadeTools(host) {
     const ms=prefs.switch_fade_ms??DEFAULT_SWITCH_MS;
     const smart=!!prefs.crossfade_seconds;
     const simple=box(ms>0,L("Плавная автосмена","Smooth automatic transitions"),(v,el)=>{
-      change("switch_fade_ms",v?DEFAULT_SWITCH_MS:0,el);fadeTools(host,report);
+      change("switch_fade_ms",v?DEFAULT_SWITCH_MS:0,el);fadeTools(host);
     });
     const toggle=box(smart,tr("Умный кроссфейд"),(v,el)=>{
-      change("crossfade_seconds",v?SMART_ON:0,el);fadeTools(host,report);
+      change("crossfade_seconds",v?SMART_ON:0,el);fadeTools(host);
     });
     host.replaceChildren(
       section(simple,ms?slider(L("Длительность","Duration"),"switch_fade_ms",100,5000,DEFAULT_SWITCH_MS,L(" с"," s"),null,100):null),
       hint(L("Заказы зрителей звучат целиком. Кнопка «Далее» и команда скипа переключают сразу.",
         "Viewer requests play in full. Next and the chat skip command switch immediately.")),
       section(toggle,hint(smart
-        ? L("Для личных треков Luma сама выбирает момент и длину перехода, совмещает ритм и подбирает фильтры. Длительность выше действует на остальные автосмены.",
-            "For personal tracks Luma chooses timing, duration, beat alignment and filters. The duration above applies to other automatic transitions.")
+        ? L("Для личных треков Luma сама выбирает момент и длину перехода, громкость и обработку звука. Если ритмы подходят, совмещает доли. Длительность выше действует на остальные автосмены.",
+            "For personal tracks Luma chooses timing, levels and processing, aligning beats when possible. The duration above applies to other automatic transitions.")
         : L("Включите, чтобы Luma подбирала переход для каждой пары личных треков.",
-            "Enable to let Luma choose a transition for each pair of personal tracks."))));
+            "Enable to let Luma choose a transition for each pair of personal tracks."))),...fadeNodes);
+  }
+  function processing(report,time){
+    const pick=(key,values)=>Object.hasOwn(values,key)?values[key]:null;
+    const curve=pick(report.volume_mode,{
+      drums:L("плавная смена по ударам барабана","drum-aligned crossfade"),
+      phrase:L("длинное сведение по ритму","extended beat blend"),
+      lead:L("место для вокала","room for the vocal"),
+      carry:L("первый трек поддерживает тихое вступление","outgoing track under a quiet intro"),
+      adaptive:L("громкость по уровню треков","level-matched blend"),
+      slow:L("медленное затухание","slow crossfade"),
+      smooth:L("плавное сведение","smooth crossfade"),
+      overlap:L("перекрытие","overlap"),
+      rise_fall:L("нарастание и затухание","rise and fade"),
+      quick_in:L("быстрый вход с затуханием","quick entrance and fade"),
+      quick_out:L("нарастание с коротким выходом","rise and short exit"),
+      middle:L("быстрая смена в середине","quick switch at midpoint"),
+      build:L("нарастание и быстрый выход","build and quick exit")
+    });
+    const eq=pick(report.eq_mode,{
+      early:L("смена баса в начале","early bass swap"),
+      middle:L("смена баса в середине","midpoint bass swap"),
+      late:L("смена баса ближе к концу","late bass swap"),
+      lead:L("смена баса до вокала","bass swap before the vocal"),
+      three_band:L("трёхполосное затухание","three-band fade"),
+      quick_cut:L("быстрый срез баса","quick bass cut"),
+      smooth_cut:L("плавный срез баса","smooth bass cut"),
+      bass_in:L("нарастание баса","bass fade-in"),
+      bass_out:L("затухание баса","bass fade-out")
+    });
+    const filter=pick(report.filter_mode,{
+      low_in:L("НЧ-фильтр на входе","low-pass entrance"),
+      low_out:L("НЧ-фильтр на выходе","low-pass exit"),
+      low_both:L("НЧ-фильтры","low-pass filters"),
+      low_in_high_out:L("НЧ-фильтр на входе, ВЧ на выходе","low-pass entrance, high-pass exit"),
+      high_in:L("ВЧ-фильтр на входе","high-pass entrance"),
+      high_out:L("ВЧ-фильтр на выходе","high-pass exit"),
+      high_both:L("ВЧ-фильтры","high-pass filters"),
+      high_in_low_out:L("ВЧ-фильтр на входе, НЧ на выходе","high-pass entrance, low-pass exit"),
+      soft_high_out:L("мягкий ВЧ-фильтр на выходе","gentle high-pass exit"),
+      air_out:L("затухание верхних частот","treble tail")
+    });
+    const fx=/^(reverb|delay|echo)(?:_(half|three_quarter|one))?_(mid|cut|fade)$/.exec(report.effect);
+    let effect="";
+    if(fx){
+      effect=({reverb:L("реверберация","reverb"),delay:L("дилей","delay"),echo:L("эхо","echo")})[fx[1]]+
+        ({half:" ½",three_quarter:" ¾",one:" 1"}[fx[2]]||"")+
+        ({mid:L(" до середины"," to midpoint"),cut:L(" с быстрым выходом"," with quick exit"),fade:L(" с затуханием"," with fade")})[fx[3]];
+    }
+    const beats=report.loop_beats;
+    const loop=[1,2,4,8,16].includes(beats)
+      ? L("луп на "+beats+(beats===1?" долю":beats<5?" доли":" долей"),beats+"-beat loop"):"";
+    const tail=report.tail_seconds>0&&report.vocal_after>0
+      ? L("тихий хвост после входа вокала ","soft tail after vocal entry ")+time(report.tail_seconds):"";
+    const trim=Number.isFinite(report.contour_db)&&report.contour_db>0
+      ? L("коррекция обоих треков до ","combined gain adjustment up to ")+
+        report.contour_db.toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+L(" дБ"," dB"):"";
+    const balance=Number.isFinite(report.balance_db)&&report.balance_db>0
+      ? L("раздельная коррекция до ","individual gain adjustment up to ")+
+        report.balance_db.toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+L(" дБ"," dB"):"";
+    return {curve,tail,eq,filter,effect,loop,trim,balance};
+  }
+  function transitionParts(report,time){
+    const parts=processing(report,time);
+    return parts.curve?Object.values(parts).filter(Boolean).join(" · "):"";
+  }
+  function transitionNodes(report){
     const samples=report?.envelope;
     const recorded=Array.isArray(samples)&&samples.length>1&&samples.every(row=>
       Array.isArray(row)&&row.length>=6&&row.every(Number.isFinite)) ? samples : null;
     if(!recorded){
-      host.append(hint(L("После первого сведения здесь появится график перехода.","A graph will appear here after the first mix.")));
-      return;
+      return [hint(L("После первого сведения здесь появится график перехода.","A graph will appear here after the first mix."))];
     }
     const canvas=h("canvas",{class:"mix-plot",width:800,height:448,role:"img"});
     const filter=recorded.some(row=>row[4]>0||row[5]>0);
@@ -151,6 +229,10 @@ const Studio = (() => {
       release:L("ранний вход на затухании","early entrance over a fading outro"),
       swell:L("мягкий вход на нарастании","gradual entrance over a rising intro"),
       build:L("нарастание и выход через НЧ-фильтр","build and low-pass exit"),
+      overlap:L("перекрытие с НЧ-фильтром на входе и ВЧ-фильтром на выходе","low-pass entrance and high-pass exit"),
+      lead:L("затухание до вокала","fade before the vocal"),
+      drums:L("сведение по ударам барабана","drum-aligned blend"),
+      phrase:L("длинное сведение по ритму","extended beat blend"),
       highpass:L("перекрытие с ВЧ-фильтрами","high-pass overlap"),
       lowpass:L("перекрытие с НЧ-фильтрами","low-pass overlap")
     }[report?.style];
@@ -165,13 +247,19 @@ const Studio = (() => {
       (filter?L(", пунктир — сила фильтра",", dashes show filter strength"):"")+".";
     canvas.setAttribute("aria-label",legend);
     const time=v=>Number(v).toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+L(" с"," s");
+    const level=Number.isFinite(report.level_db)&&report.recovery_seconds>0
+      ? L(" · вход "," · entrance ")+report.level_db.toLocaleString(PanelI18n.lang,
+        {maximumFractionDigits:1,signDisplay:"exceptZero"})+L(" дБ · возврат за "," dB · restored over ")+time(report.recovery_seconds) : "";
+    const processing=transitionParts(report,time)||style;
     const note=legend+" "+L("Последний переход","Last transition")+" · "+time(report.seconds)+
-      (style?" · "+style:"")+(report.matched ? L(" · ритм совпал"," · beats aligned"):"")+tempo+
-      (report.outro>=.05 ? L(" · конец −"," · outro −")+time(report.outro):"")+
-      (report.intro>=.05 ? L(" · начало −"," · intro −")+time(report.intro):"");
+      (processing?" · "+processing:"")+(report.matched ? L(" · ритм совпал"," · beats aligned"):"")+tempo+level+
+      (report.rhythmic_exit ? L(" · выход по ритму до затухания, конец −"," · beat exit before fade, outro −")+time(report.outro)
+        :report.outro>=.05 ? L(" · конец −"," · outro −")+time(report.outro):"")+
+      (report.musical_entry ? L(" · вход по ритму с "," · rhythmic entry at ")+time(report.intro)
+        :report.intro>=.05 ? L(" · начало −"," · intro −")+time(report.intro):"");
     const song=(name,bpm)=>h("div",{class:"mix-caption"},h("span",{class:"cut",text:name}),bpm?h("b",{text:bpm+" BPM"}):null);
-    host.append(song(report.title_out || L("Конец трека","Outgoing"),report.bpm_out),canvas,
-      song(report.title_in || L("Следующий трек","Incoming"),report.bpm_in),hint(note));
+    return [song(report.title_out || L("Конец трека","Outgoing"),report.bpm_out),canvas,
+      song(report.title_in || L("Следующий трек","Incoming"),report.bpm_in),hint(note)];
   }
 
   function defaults(){
@@ -332,13 +420,18 @@ const Studio = (() => {
     }},icon("ban"));
   }
   async function open(name){
-    const host=$("extra-tools"),seq=++sheetRequest;
+    const host=$("extra-tools");
+    if(name==="fade"){
+      fadeNodes=[hint(tr("Загрузка…"))];
+      fadeTools(host);
+      return refreshFade(host);
+    }
+    const seq=++sheetRequest;
     host.replaceChildren(hint(tr("Загрузка…")));
     if(name==="duck")return duckTools(host);
-    const [data,tw]=await Promise.all([api(name==="fade"?"transition_preview":"interaction"),name==="social"?read("/api/twitch").catch(()=>null):null]);
+    const [data,tw]=await Promise.all([api("interaction"),name==="social"?read("/api/twitch").catch(()=>null):null]);
     if(seq!==sheetRequest||!active(name))return;
     if(!data.ok)return host.replaceChildren(hint(data.error));
-    if(name==="fade")fadeTools(host,data.preview);
     if(name==="social")social(host,data,tw);
     if(name==="viewers")viewers(host,data);
   }
@@ -399,10 +492,11 @@ const Studio = (() => {
     const key=keyName(t.mix_key);
     const pitch=key?metric(L("Тональность","Key"),key,
       h("span",{class:"mix-key",text:t.mix_key,title:L("Код Camelot","Camelot code")})):null;
-    const edge=(label,value,title)=>value>0?metric(label,String(value).replace(".",L(",","."))+L(" с"," s"),null,title):null;
-    const intro=edge(L("Начало","Intro"),t.mix_intro,L("Длительность тихого вступления","Quiet intro duration"));
-    const outro=edge(L("Конец","Outro"),t.mix_outro,L("Длительность тихой концовки","Quiet outro duration"));
-    if(!tempo&&!pitch&&!intro&&!outro)return null;
+    const edge=(label,value,title)=>Number.isFinite(value)&&value>=0
+      ? metric(label,String(value).replace(".",L(",","."))+L(" с"," s"),null,title)
+      : metric(label,"—",null,L("Нет данных о тихом участке","Quiet section not measured"));
+    const intro=edge(L("Начало","Intro"),t.mix_intro,L("Примерная длина тихого вступления. Умное сведение может выбрать удар рядом с этой отметкой или сохранить вступление. Фактический вход показан на графике перехода.","Estimated quiet intro. Smart crossfade can use a beat near this point or keep the intro. The transition graph shows the actual entry."));
+    const outro=edge(L("Конец","Outro"),t.mix_outro,L("Оценка тихой концовки. Перед переходом Luma проверяет оба канала.","Estimated quiet outro. Luma checks both channels before the transition."));
     return h("span",{class:"mix-facts",role:"group","aria-label":L("Анализ трека","Track analysis")},tempo,pitch,intro,outro);
   }
   let jobSeq=0,jobTimer,jobPid="";
@@ -429,6 +523,9 @@ const Studio = (() => {
     const pid=p.id,instance=S?.instance;
     const stamp=JSON.stringify([instance,pid,PanelI18n.lang,p.tracks.length,on]);
     if(stamp===jobPid)return;
+    // Restoring the original order keeps the measurements, even for
+    // playlists where some silent or unavailable tracks were skipped.
+    const measured=p.tracks.some(t=>Number.isFinite(t.mix_intro)||Number.isFinite(t.mix_outro));
     jobPid=stamp;
     const seq=++jobSeq;
     clearTimeout(jobTimer);
@@ -443,7 +540,7 @@ const Studio = (() => {
       "aria-describedby":"mix-help",onclick:()=>{
         if(!ready()||toggle.disabled)return;
         toggle.disabled=true;
-        status.textContent=on?L("Возвращаем исходный порядок…","Restoring original order…"):L("Начинаем анализ…","Starting analysis…");
+        status.textContent=on?L("Возвращаем исходный порядок…","Restoring original order…"):L("Готовим микс…","Preparing mix…");
         return run(on?"harmonic_off":"harmonic_start");
       }},icon("wave"),h("span",{text:L("Умный микс","Smart mix")}),h("span",{class:"mix-switch","aria-hidden":"true"}));
     function showSwitch(message){
@@ -498,8 +595,10 @@ const Studio = (() => {
       }
       if(res.state==="running") {
         const other=res.pid && res.pid!==pid;
-        if(other&&on){
-          if(lastJob!==null)showSwitch();
+        if(other&&(on||measured)){
+          if(!on)showSwitch(L("Используем сохранённые замеры. Треки без замеров останутся в конце.",
+            "Uses saved measurements. Unmeasured tracks stay at the end."));
+          else if(lastJob!==null)showSwitch();
           lastJob=null;
           return;
         }
@@ -512,7 +611,8 @@ const Studio = (() => {
         }
         const total=Math.max(1,res.total),done=res.processed;
         const ratio=100*done/total;
-        count.textContent=other?L("Другой плейлист","Other playlist"):L("Анализ","Analysis")+" · "+done+" / "+total;
+        count.textContent=other?L("Другой плейлист","Other playlist"):
+          done>=total?L("Умный микс","Smart mix"):L("Анализ","Analysis")+" · "+done+" / "+total;
         percent.textContent=done>0 && ratio<.1 ? L("<0,1%","<0.1%") :
           Math.min(done<total?99.9:100,ratio).toLocaleString(PanelI18n.lang,{maximumFractionDigits:1})+"%";
         progress.max=total;
@@ -675,6 +775,7 @@ const Studio = (() => {
       badges();
       if(sheet.open&&label(sheet.dataset.view)&&sheet.dataset.view!=="social")open(sheet.dataset.view);
     }
+    if(active("fade")&&transitionKey(s)!==fadeKey)refreshFade($("extra-tools"));
   }
   function init(){
     $("air-tab").onclick=()=>{air=true;return history(true);};
@@ -682,5 +783,5 @@ const Studio = (() => {
     $("users-tab").onclick=$("ban-viewers").onclick=()=>openSheet("viewers");
     for(const name of ["social","fade","duck"])$("open-"+name).onclick=()=>openSheet(name);
   }
-  return {init,settings,state,history,label,open,playlist,leavePlaylist,mixFacts,keyName,jam,waits,restrict,viewer,block};
+  return {init,settings,state,history,label,open,playlist,leavePlaylist,mixFacts,keyName,jam,waits,restrict,viewer,block,processing};
 })();

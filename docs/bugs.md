@@ -8,9 +8,11 @@
 
 [Dock settings and music providers](bugs-settings.md)
 
+[Auto used a second player and stopped after the overlap](crossfade-preview.md#auto-and-playback)
+
 [OBS Bridge and audio](bugs-bridge.md)
 
-[Crossfade](crossfade.md) · [BPM and keys](harmonic.md) · [Ducking](ducking.md) · [Viewer controls](interactions.md) · [Stream history](airtime.md)
+[Crossfade](crossfade.md) · [Playlist marks and vocal entrances](crossfade-auto.md) · [BPM and keys](harmonic.md) · [Ducking](ducking.md) · [Viewer controls](interactions.md) · [Stream history](airtime.md)
 
 [OBS canvas placement](bugs-obs-canvas.md)
 

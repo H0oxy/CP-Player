@@ -1,0 +1,154 @@
+# Comparing automatic transitions
+
+The player can make a choice for a new pair without ratings or a reference
+mix. It uses decoded stereo audio and the existing [playlist hints](crossfade-auto.md).
+These are bounded signal-processing decisions. No training data, per-track
+rules, new cache or external service are involved.
+
+## Choosing a shorter synchronized phrase
+
+[Boxsmix](https://github.com/mrboxs/boxsmix-ext/blob/master/src/spotify/transitions.ts)
+and [Mix Tools](https://github.com/jeroentvb/spicetify-mix-tools/blob/main/src/services/automix.ts)
+rank candidates supplied by the Spotify client. Luma computes candidates
+and measures their rendered output locally. It uses no Spotify transition
+data. When an aligned transition still has a large level error, try half
+the phrase on the outgoing beat grid after tempo correction. Require an
+even number of bars, at least four, within one eighth of a beat. The
+alternative must retain the alignment and both cuts, have at least three
+seconds available and reduce the measured cost including a shortening
+penalty. Keep protected vocal attacks and verified drum handoffs intact.
+
+## Matching the tone across a beat-aligned handoff
+
+A verified phrase can still introduce the second recording's treble too
+early. The previous locked-phrase path kept the same incoming high-pass
+filter for a very bright entrance and skipped the separate-stem trial.
+The timing stays locked. The mixer now checks whether a different sweep
+would reduce an audible step in the high band.
+
+For overlaps of at least four seconds, compare high/mid power near both
+ends of the rendered overlap. Bass transfer alone cannot trigger the
+test. Require at least 4.5 dB of contrast, sufficient midrange energy,
+a deviation from a smooth ramp and a step within 400 ms. The candidate
+low-passes the brighter part, keeps some dry attack and opens or closes
+gradually. Repeat the loudness correction and measure both parts through
+the output path again. Require improvements in the average timbre error
+and largest step against the original endpoints. Apply the same limits
+on peaks, foreground collisions, balance and loudness as other trials.
+Leave protected vocals, short transitions, loops, dedicated three-band
+processing, effects and late standby alone. The result carries
+`tone_match` only when the alternative wins.
+
+On the 190 to 192 BPM example in the 30-track demo, both versions overlapped
+for 7.335 s. The largest adjacent K-weighted one-second step fell from
+1.75 to 0.99 dB and the 400 ms step from 1.68 to 1.16 dB. Of 29 marked
+joins and 870 ordered pairs with no hints, 25 accepted the alternative.
+The test with a gentler synthetic attack checks rejection when a smoother
+high band would worsen the one-second step.
+
+## Choosing neighbors for the same handoff
+
+The [playlist scorer](harmonic.md) compares stored spectra and edge
+shapes. A large brightness jump combined with a bass change costs more
+than either alone. Two reliable direct beat grids reduce that cost within
+the existing tempo correction range. At 16 beats, a dip on one side,
+support from the other and similar levels on both sides of the dip are
+stronger evidence than two simultaneous drops. A half-time match or
+track-wide tempo alone cannot earn that reduction. Uncertain local tempo,
+distant keys and large differences in speed or level still carry costs.
+The profile schema and saved-order version are unchanged.
+
+In 160 resampled lists from the same 30 recordings, 2,961 joins were
+looked up in the 870 rendered ordered pairs without hints. The fraction
+marked beat-aligned for at least four seconds rose from 21.8% to 25.8%.
+These repeated combinations are a regression check on this collection.
+Individual playlists can lose good pairs. Keep the original demo order
+available when comparing it with a new run.
+
+## Ending before a recorded fade
+
+A quiet-edge detector could leave several bars of declining percussion in
+the overlap. A continuous level curve could then mask the loss of rhythm.
+For a smart transition, `analysis/release.rs` checks the outgoing pulse
+against the full decay, including the part the quiet-edge detector would
+discard. It compares two bars before each attack and three bars after it.
+At least five attacks in the preceding eight beats must support the pulse.
+A sudden drop, a plateau or a later rise can veto the cut. Slide two-beat
+windows by a quarter beat and check the final window flush with EOF. A
+return straddling adjacent blocks can otherwise go unnoticed.
+
+The extra cut must be one to eight seconds before the original endpoint.
+Replan on the shortened source and restore the absolute frame count
+before comparing the renders. Preserve the incoming start and any existing
+beat lock. Start at least half a second earlier, retain at least three
+quarters of the original overlap and leave a second of preparation time.
+Reject large new level changes. The report marks an accepted cut with
+`rhythmic_exit`. The output still fades to zero under the incoming audio.
+
+For a small tempo difference outside the ordinary drift tolerance and
+within 5%, the player can count back 16, 12 or 8 beats from the new end.
+Keep the pickup and test the projected accents in each third as described
+in [drum alignment](crossfade-drums.md). Only stretch the outgoing audio.
+A grid in one recording alone cannot establish synchronization.
+
+## An opening without a playlist mark
+
+The smart planner may consider 8 or 16 beats of quiet music if the
+entire pattern repeats more loudly in both level and treble contours.
+The second part must stay stronger, with a measured attack at its start.
+Keep 40 ms of pickup. This alternative needs a known incoming budget,
+an improvement of more than 0.9 in the level score and no increase in
+either measured K-weighted step. Keep an existing match or lead cue.
+The correlation checks are estimates and cannot identify lyrics.
+
+## Listening to each side of the mix
+
+A change of the dominant song can be abrupt even when the sum has nearly
+constant power. After choosing the source ranges, the planner runs
+`strategy/preflight/audition.rs` on a private copy of the playback mixer.
+Measure each stereo part after EQ, filter and effects, before the common
+peak guard. The live audio path uses the same code with an empty observer.
+
+- Accumulate bass, middle and treble energy every 50 ms. Smooth the
+  listening-band power over up to nine blocks. Score the largest change
+  in the incoming fraction over 400 ms, backwards motion, simultaneous
+  prominent centre parts and the existing level cost of the sum.
+  A centred lead is only a collision warning, not a vocal stem.
+- Compare independent gain curves, a power-conserving variant when peaks
+  allow it, the mix without sweep and ambience when present, and up to
+  two complementary sweeps. Use the existing ambience selection to limit
+  delays and reverb to gaps. Avoid stacking sweeps on three-band EQ.
+- Keep both gain endpoints, low-end ratios and playback clocks. Bound
+  each additional adjustment to -5 through +2 dB and report its maximum
+  absolute value as `balance_db`. Limit the ramps before smoothing.
+  A new trial must improve the score by more than 0.18. Neither 400 ms
+  nor 1 s peak K-weighted step may rise by more than 0.1 dB in this pass.
+  These tolerances compare the same timing, separate from the exit test.
+- Skip this pass for a late standby, short overlap, protected vocal,
+  verified drum or phrase blend, loop or sustained quiet intro handoff.
+  Drop the individual correction if playback falls back to a plain curve.
+
+## Verification
+
+Run the audio and panel tests in [development](development.md).
+Synthetic fixtures exercise a flat-power but sudden exchange between
+channels, individual peak headroom, bass ratios, a repeated intro,
+a returning phrase, a plateau and a locally supported tempo correction.
+The [offline render procedure](crossfade-auto.md#local-verification)
+uses the same planner, buffer transfer and device callback as playback.
+
+On the local set of 30 recordings, 29 transitions with playlist hints
+and 870 directed pairs without hints gave 42 earlier exits, 11 of them
+with a verified beat match. None met the new unmarked opening test.
+The benchmark used normalized stereo PCM. The live player can see
+different buffer lengths and running gain estimates.
+
+In the updated demo, transitions 4 and 5 started 2.62 and 3.58 seconds
+earlier. Both remained over eight seconds long. Transition 5 gained
+alignment at 114 to 110 BPM. The maximum adjacent one-second K-weighted
+change fell from 1.91 to 1.53 dB there, while the 400 ms change rose from
+3.23 to 3.45 dB. The two cuts measured 10.27 and 14.23 seconds in both
+the demo and the muted portable player with 43-second excerpts. The live
+overlaps were 10.80 and 8.78 seconds. On 64-second excerpts, transition 9
+received a 2 dB separate correction. Transition 18 kept the initial
+balance in the player but received a 4 dB correction in the offline mix.

@@ -9,19 +9,28 @@ seeking and blocking do not use either transition. A skip during an overlap
 discards the outgoing audio when the next source is ready.
 
 When smart crossfade is off, automatic personal-track transitions use
-constant-power gains. The gain curve brings both tracks up to useful
-levels sooner and rounds the outer 3% of the transition. There is no
-tempo detection, bass processing or trimming. The decoded frames and
-one third of each recording limit the overlap. A priority viewer request can take over buffered personal
-audio as soon as the request is ready. Viewer requests retain their own
-playback clocks. For a natural handoff involving a request, apply half
+constant-power gains without tempo detection or bass processing. For
+level differences above 3 dB, move the crossfade toward a gradual change
+in dB. Trim sustained silence at the end and silent lead-ins of at least
+750 ms, leaving 40 ms on each trimmed side. A long release can move
+the join earlier. The decoded frames and
+one third of each recording limit the overlap. A priority viewer request
+can take over buffered personal audio as soon as the request is ready.
+For a natural handoff involving a request, apply half
 the duration to the outgoing volume and half to the incoming volume with
 no early completion or discarded frames. The same ramps can smooth a
 repeat, resume or other non-overlapping handoff. Both outputs receive
 the same envelope before ducking and individual volume controls.
 
-Playback measurements for future Smart mix playlists are independent of
-these envelopes. The regular transition never waits for a measurement.
+The player checks the current personal track and the next five queue
+slots (three or four if configured). Read up to 48 seconds from the end
+of each completed cache file at 8 kHz mono. Skip viewer requests. Drop
+the temporary estimates and cancel pending reads on removal or pause.
+Never request media for this check. A saved playlist outro or a quiet
+ending in the cache can extend the stereo buffer to 67 seconds. Both
+modes confirm the cut on stereo PCM. A second below both −46 dBFS and
+3% of a sustained reference qualifies as noise. Keep 160 ms of decay.
+See [how stereo marks and late starts are handled](crossfade-auto.md#playlist-marks).
 
 ## Smart crossfade
 
@@ -39,25 +48,27 @@ handoff. When enabled, smart crossfade takes precedence over ordinary
 overlap for eligible personal tracks.
 
 The player prepares transitions after FFmpeg reaches a verified end.
-It reserves up to 29 seconds of outgoing PCM and requests up to
+It normally reserves 29 seconds of outgoing PCM and requests up to
 21 seconds of incoming PCM for Smart mode. The normal five-second
-transition reserves 12 seconds on the outgoing side to give a slow
-decoder a head start. A smart transition can use a partial window
+transition reserves 16 seconds on the outgoing side. Late duration
+confirmation from metadata or a verified cache file can enable a mix
+while the output drains. An unverified EOF still follows recovery rules.
+Both modes can use a [partial window](crossfade-auto.md#successor-with-no-known-duration)
 when the next decoder stalls for 150 ms after the first six seconds.
-The current track keeps playing during preparation.
-Previously the decoder could win
-too late for a fade or miss EOF entirely. A fallback volume ramp now
-starts even if opening the standby stalls. Once audible it finishes
+If only silence remains when the standby opens, fade it in immediately.
+A fallback ramp protects against stalls. Once audible it finishes
 without a jump back to full volume. A new selection, changed audio
 route, rule rejection or queue edit can invalidate a pending transition.
-The engine rechecks the head before committing. A setting changed after
+If the next eligible song changes or arrives late, the engine discards
+the stale preparation and plans again while enough audio remains.
+It rechecks the head before committing. A setting changed after
 analysis started can defer the new behavior to the following transition.
 
 ## Timing and levels
 
-The overlap is bounded by the buffered audio, one third of each
-track's remaining length and a 12-second ceiling. Analysis runs once
-on decoded stereo PCM at 44.1 kHz, off the audio thread.
+The buffered audio, a third of each track's remaining length and a
+12-second ceiling bound the overlap. Analysis runs off the audio thread
+on decoded stereo PCM at 44.1 kHz.
 
 - Use 10 ms RMS blocks. Trim sustained near-silence of at least 150 ms
   with a 40 ms safety margin. Short low-level edges around a rhythmic
@@ -69,16 +80,16 @@ on decoded stereo PCM at 44.1 kHz, off the audio thread.
   release around this threshold. A steep drop into noise keeps half a
   second. This works even without a beat and leaves an internal breakdown
   alone if a loud section follows. Compare the outer and inner thirds
-  of a sustained quiet passage before treating it as a long fade. Keep
-  the steady part of a quiet ending and at least half the active part
-  of a steady introduction during this step. The incoming clock includes the skipped
-  intro. The panel reports both cuts. Audio files stay intact.
-- Estimate tempo between 60 and 200 BPM by autocorrelation of attacks.
-  Require four attacks. Try low-frequency attacks when the full-band
-  envelope has no reliable pulse. If both estimates fail,
-  measure rises across total energy, bass and adjacent-sample differences
-  in both channels. Require at least seven supporting peaks distributed
-  over half the available passage. [Smart mix](harmonic.md#measurements)
+  of a sustained quiet passage before treating it as a long fade. Preserve
+  steady passages at either end. Check a proposed cut for a stable pulse
+  independently of the louder body. Phrase matching can still choose a
+  musical cue. The incoming clock includes the skipped intro. The panel
+  reports both cuts. Audio files stay intact.
+- Estimate tempo from total energy, bass and adjacent-sample differences.
+  Check periodic attacks and reinforce a grid with repeated accents
+  over multiple beats. Protect quiet rhythmic passages independently
+  from the louder body. A weak grid can suggest an overlap length
+  without authorizing time stretching. [Smart mix](harmonic.md#measurements)
   also uses this detector on its 8 kHz mono samples. It shares the tempo
   limits and phrase classification to rank pairs. Playback chooses the
   actual cuts, timing and filters from the available stereo buffers.
@@ -95,8 +106,8 @@ on decoded stereo PCM at 44.1 kHz, off the audio thread.
   smaller steps and shallower dips, with a penalty for added duration.
   Compare the first and final thirds of the selected overlap. Adjust
   the midpoint and let one source fill space left by the other's
-  natural fade. Neither gain exceeds unity. Avoid chasing individual
-  transients by keeping these parameters fixed for the entire fade.
+  natural fade. Both modes can then apply [local level matching](crossfade-levels.md)
+  to the actual overlap and return to unity after the handoff.
 - For bass near 150 Hz, prefer a gap between incoming beats near the
   level-adjusted center. Limit conflicting bass patterns to a 650 ms
   handoff. A stereo-linked peak guard limits high peaks during the mix.
@@ -105,22 +116,24 @@ Each source retains its own normalization. The callback interpolates
 precomputed gains and mixes before microphone ducking, headphone and
 stream gains. Both outputs stay open. Old mirror frames keep their
 place without advancing the new song. Pause saves the outgoing PCM,
-filter state and gain progress. Seek and skip discard the overlap.
+filter state and gain progress, including single-track ramps. Nested
+interruptions preserve each song's live normalization. Seek and skip
+discard the overlap.
 The private transition report contains downsampled levels, titles,
 timing, curve and confident estimates. The transition report is in memory only.
 
 ## Automatic transitions on rhythmic material
 
-The reference transitions use different volume and filter envelopes even
-when the bass moves at the center. To choose a handoff, Auto compares
+To choose a handoff, Auto compares
 short sections around candidate beats. Compress peaks before measuring
 sustained level and upper-band changes so one loud kick cannot decide the
 transition. Compare accents separately. A gap of exactly one missing beat
 between hits or a release just after the last kick can mark a change.
 
-Prefer an eight-beat overlap for a short change. Allow sixteen beats
-for a longer build when the release and the buffered segments support
-it. These are targets in 4/4. Four bars at 84 BPM take 11.43 seconds.
+Prefer eight beats for a short break and sixteen for a long build or
+steady, fast material requiring tempo correction. An uncorrected drift
+above 2.5% falls back to smooth blending. This prevents a drifting
+half-time pair from forcing a late two-second change.
 
 When the natural edges lack a clear handoff and both grids are steady,
 try pairs of interior beats. Compare sustained levels, changes in bass
@@ -135,20 +148,20 @@ this decision.
 
 - If the ending loses energy or brightness, bring up the next track
   through the first half. Close a low-pass filter on the old track after
-  the swap and taper the outgoing gain over 56% of the remaining interval.
+  the swap and taper the outgoing gain across the remaining interval.
 - A dying, relatively quiet ending and an already active entrance favor
   high-pass filters. A soft intro that grows as the old song recedes
   favors low-pass filters. Open the incoming filter before the exchange
-  and close the outgoing filter afterward. Ramp volume over 56% of each
-  half independently of the shorter bass swap. Reserve headroom according to
-  the relative power of the two parts. When the incoming part is more
-  than twice as loud in the first half, spread its rise over the whole
-  transition. Apply the reverse rule to a dominant ending.
+  and close the outgoing filter afterward. A high-pass entrance opens
+  over 60% of the first half. Other ramps use their whole half. Above a
+  6 dB level difference, spread the louder source's change across the
+  whole transition, including blends without a filter sweep.
 - Transfer the bass in about a third of a beat ending on the incoming
   attack. With no detectable outgoing pulse, only a sustained release
-  can use the incoming grid alone. This never reports a rhythmic match.
+  can use that grid for an aligned exchange. A quiet intro can instead
+  suggest a [four-bar overlap](crossfade-levels.md#quiet-entrances) without a sync claim.
   The graph plots the applied gain, bass settings and filter strength.
-  No echo, loops or extra audio effects are needed.
+  See [drum alignment before a coda](crossfade-drums.md) and [automatic processing](crossfade-auto.md).
 
 Auto can also correct accumulating drift when both
 grids have at least six regular attacks, the faster tempo is within 8%
@@ -231,12 +244,29 @@ still fool the detector.
   entrance in 165 ms at 174 BPM. Separate the envelopes. The fast
   two-bar fixture checks volume at 10% and 90% and the incoming bass
   after the exchange.
+- Quiet intros and endings could lose entire bars to the fade detector.
+  Tests keep all 9.60 and 6.56 seconds at 12–25% of the body amplitude
+  with unrelated tempos, plus the first attack of a 4.80-second intro.
+- Late additions and reorders could reduce the overlap to zero. The
+  Windows test checks a three-second overlap on nine-second sources in
+  both cases. The open settings graph follows the applied transition
+  revision and ignores stale responses.
+- Pause and priority requests could restore full volume during a release.
+  Carry the envelope offset forward. During an overlap, render up to
+  150 ms of the continuing mix for the priority fade. PCM tests compare
+  consecutive samples across each handoff.
 
 ## Verification
 
+The old five-second blend could start entirely inside a silent ending.
+With a 24-second loopback WAV of initially unknown duration, 8.6 seconds
+of silence and a 0.8-second silent intro, both modes started around
+10.45 seconds and overlapped for 4.99 seconds. The PCM test also covers
+a 34-second silent tail, opposite stereo phase and a late returning section.
+
 Run `cargo test --locked crossfade` for the DSP, timing and queue tests.
 On Windows with FFmpeg and two muted output streams, run
-`cargo test --locked crossfade -- --ignored --nocapture --test-threads=1`.
+`cargo test --locked --jobs 1 --bin luma crossfade -- --ignored --nocapture --skip render_local_pair --test-threads=1`.
 The fixture uses 440 Hz in the first track's left channel and 880 Hz
 in the second track's right channel. It verifies the 160 ms intro skip,
 a pause during overlap, the new clock and a complete second track.

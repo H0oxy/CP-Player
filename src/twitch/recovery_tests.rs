@@ -2,6 +2,126 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[tokio::test]
+async fn confidential_client_recovers_without_replacing_the_grant_or_the_reward_owner() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let tw = crate::App::new(dir.path()).0.twitch;
+    tw.apply_client_id("client").await?;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let base = mock_server(
+        Router::new()
+            .route(
+                "/validate",
+                get(|h: HeaderMap| async move {
+                    if h["authorization"] == "OAuth new" {
+                        (StatusCode::OK, account())
+                    } else {
+                        (StatusCode::UNAUTHORIZED, Json(Value::Null))
+                    }
+                }),
+            )
+            .route(
+                "/token",
+                post(
+                    move |axum::Form(form): axum::Form<HashMap<String, String>>| {
+                        let n = count.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            assert_eq!(form["client_id"], "client");
+                            assert_eq!(
+                                form["refresh_token"],
+                                if n < 3 { "once" } else { "rotated" }
+                            );
+                            match form.get("client_secret").map(String::as_str) {
+                                None => (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"message":"missing client secret"})),
+                                ),
+                                Some("my-test-secret") => (
+                                    StatusCode::OK,
+                                    Json(json!({"access_token":"new","refresh_token":"rotated"})),
+                                ),
+                                _ => (
+                                    StatusCode::UNAUTHORIZED,
+                                    Json(json!({"message":"invalid client secret"})),
+                                ),
+                            }
+                        }
+                    },
+                ),
+            ),
+    )
+    .await?;
+    credentials::save(
+        &tw.path(),
+        &json!({"access_token":"old","refresh_token":"once"}),
+    )?;
+    let mut api = Api::mock(tw.path(), base.clone())?;
+    let err = timeout(Duration::from_secs(2), tw.login(&mut api, false))
+        .await?
+        .unwrap_err();
+    assert!(err.to_string().contains("Client Secret"));
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        credentials::read(&tw.path())?.unwrap()["refresh_token"],
+        "once"
+    );
+    credentials::set_secret(&tw.path(), "client", "wrong")?;
+    let err = tw.login(&mut api, false).await.unwrap_err();
+    assert!(!err.to_string().contains("wrong"));
+    credentials::set_secret(&tw.path(), "client", "my-test-secret")?;
+    assert!(tw.login(&mut api, false).await?);
+    assert_eq!(
+        credentials::read(&tw.path())?.unwrap()["refresh_token"],
+        "rotated"
+    );
+    assert!(!std::fs::read_to_string(dir.path().join("player.json"))?.contains("my-test-secret"));
+    assert!(!tw.state().to_string().contains("my-test-secret"));
+    assert!(!tw.path().exists());
+    let mut restart = Api::mock(tw.path(), base.clone())?;
+    assert!(restart.login(false, |_, _| panic!()).await?);
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
+    // The following expiry must use the new grant and the stored app
+    // secret without a second prompt, even after a process restart.
+    credentials::save(
+        &tw.path(),
+        &json!({"access_token":"expired","refresh_token":"rotated"}),
+    )?;
+    let mut expired = Api::mock(tw.path(), base)?;
+    assert!(tw.login(&mut expired, false).await?);
+    assert_eq!(requests.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        credentials::secret(&tw.path(), "client")?.as_deref(),
+        Some("my-test-secret")
+    );
+    assert!(credentials::secret(&tw.path(), "other")?.is_none());
+    tw.apply_client_id("other").await?;
+    assert!(credentials::secret(&tw.path(), "client")?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn secret_repair_is_bound_to_the_failed_client_and_player_instance() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let tw = crate::App::new(dir.path()).0.twitch;
+    tw.apply_client_id("client").await?;
+    let instance = tw.engine.lock().instance;
+    let mut payload = json!({"cmd":"tw_login","client_id":"client","client_secret":"example","instance":instance});
+    assert!(tw.command(&payload).await.is_err());
+    tw.state.lock().client_issue = Some(ClientIssue::MissingSecret);
+    assert_eq!(tw.state()["secret_required"], true);
+    assert_eq!(tw.state()["busy"], false);
+    payload["client_id"] = json!("other");
+    assert!(tw.command(&payload).await.is_err());
+    payload["client_id"] = json!("client");
+    payload["instance"] = Value::Null;
+    assert!(tw.command(&payload).await.is_err());
+    assert!(credentials::secret(&tw.path(), "client")?.is_none());
+    assert_eq!(tw.client_id(), "client");
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancelled_refresh_finishes_once_and_the_next_launch_uses_the_rotated_grant() -> Result<()>
 {
     let dir = tempfile::tempdir()?;

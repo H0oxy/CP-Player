@@ -11,7 +11,7 @@ fn mix_survives_restart_and_restores_edits_and_cursor_in_place() -> Result<()> {
     lib.add(&pid, original.clone());
     let order = vec![0, 3, 1, 4, 2];
     let mixed = order.iter().copied().map(row).collect();
-    lib.apply_mix(&pid, mixed, order, "https://example.test/1");
+    lib.apply_mix(&pid, mixed, order, "https://example.test/1", false);
     lib.flush_on_exit();
     let mut lib = Library::load(temp.path());
     let playlist = lib.get(&pid).unwrap();

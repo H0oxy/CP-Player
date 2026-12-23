@@ -4,6 +4,9 @@ use super::super::blend::{Blend, Style};
 use super::{Edge, HOP, RATE, Rhythm, accent_error, rms};
 
 mod cues;
+pub(super) mod drums;
+mod extension;
+pub(super) use extension::{before_fade, retry_tail};
 
 pub(super) struct Join {
     // Additional 10 ms blocks beyond the initial silence/fade trims.
@@ -184,12 +187,12 @@ pub(super) fn choose(
                 mismatch = error;
             }
             let center = intro as f32 / frames as f32;
-            // Prefer a two-bar exchange for short breaks, with room for
-            // four bars of buildup when both the music and limit allow it.
-            let goal = if matches!(style, Some(Style::Build))
-                && max as f64 >= 15. * beat
-                && (tail - x) as f64 >= 6. * period
-            {
+            // A real break can call for a two-bar exchange. With a steady
+            // grid and no break, eight fast beats can be under three
+            // seconds. Prefer four bars if they fit on both clocks.
+            let build = matches!(style, Some(Style::Build)) && (tail - x) as f64 >= 6. * period;
+            let steady = style.is_none() && 8. * beat < 5. * RATE as f64;
+            let goal = if (build || steady) && max as f64 >= 15. * beat * speed.max(1.) {
                 16.
             } else {
                 8.
@@ -229,13 +232,18 @@ pub(super) fn choose(
             }
         }
     }
-    // Keep an existing phrase boundary at the natural edges. Only
-    // spend more of either song when those edges have no clear handoff.
+    // Prefer a natural boundary. A longer build can also coincide with
+    // the actual loss of high frequencies over a continuing beat. In
+    // that case require a repeated opening figure on the other side.
     if let Some(a) = a
-        && !selected
-            .as_ref()
-            .is_some_and(|(join, _, _)| join.blend.is_some())
         && let Some(join) = cues::choose(old, new, a, b, max)
+        && selected.as_ref().is_none_or(|(natural, _, _)| {
+            natural.blend.is_none()
+                || (matches!(natural.blend.as_ref().map(|b| b.style), Some(Style::Build))
+                    && matches!(join.blend.as_ref().map(|b| b.style), Some(Style::Build))
+                    && join.frames >= natural.frames * 3 / 2
+                    && super::lead::repeated(&new.levels[..join.skip]))
+        })
     {
         return Some(join);
     }
@@ -253,6 +261,9 @@ pub(super) fn choose(
             join.source = source;
             join.frames = frames;
         }
+    }
+    if let Some(a) = a {
+        extension::lengthen(&mut join, old, new, a, b, max);
     }
     Some(join)
 }

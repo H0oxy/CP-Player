@@ -1,10 +1,10 @@
-//! Decode only the two measurement windows. A missing byte range, unsupported
-//! codec or imprecise seek leaves the original FFmpeg path available.
+//! Network sources need only the two edge windows. A local file can
+//! also supply a tempo check when neither edge has a steady pulse.
 use super::{
     Profile, measure,
     samples::{Mono, WINDOW},
 };
-use std::sync::LazyLock;
+use std::{io::Seek, sync::LazyLock};
 use symphonia::core::{
     codecs::registry::CodecRegistry,
     common::Tier,
@@ -21,6 +21,31 @@ static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
 });
 
 pub(super) fn analyze(input: impl MediaSource + 'static, expected: f64) -> Option<Profile> {
+    let (duration, read) = windows(input, expected)?;
+    edges(duration, read)
+}
+
+pub(super) fn analyze_local(input: std::fs::File, expected: f64) -> Option<Profile> {
+    // Some MP4 readers cannot resume after the EOF check. Let the
+    // first reader drop before rewinding its shared file position.
+    let second = input.try_clone().ok();
+    let (duration, read) = windows(input, expected)?;
+    let mut profile = edges(duration, read)?;
+    if profile.needs_body(duration)
+        && let Some(mut file) = second
+        && file.rewind().is_ok()
+        && let Some((_, mut read)) = windows(file, duration)
+        && let Some(part) = read(24., WINDOW)
+        && part.len() == WINDOW
+    {
+        profile.check_body(&super::analysis::Body::new(&part));
+    }
+    Some(profile)
+}
+
+type WindowReader = Box<dyn FnMut(f64, usize) -> Option<Vec<u8>>>;
+
+fn windows(input: impl MediaSource + 'static, expected: f64) -> Option<(f64, WindowReader)> {
     let stream = MediaSourceStream::new(Box::new(input), Default::default());
     let mut format = symphonia::default::get_probe()
         .probe(&Hint::new(), stream, Default::default(), Default::default())
@@ -48,7 +73,7 @@ pub(super) fn analyze(input: impl MediaSource + 'static, expected: f64) -> Optio
         0.
     };
     let mut samples = Vec::<i16>::new();
-    let mut window = |offset: f64, limit: usize| {
+    let window = move |offset: f64, limit: usize| {
         if offset > 0. {
             format
                 .seek(
@@ -111,6 +136,10 @@ pub(super) fn analyze(input: impl MediaSource + 'static, expected: f64) -> Optio
         }
         None
     };
+    Some((duration, Box::new(window)))
+}
+
+fn edges(duration: f64, mut window: WindowReader) -> Option<Profile> {
     let short = duration <= 48.;
     let head = window(0., if short { 2 * WINDOW } else { WINDOW })?;
     if short {

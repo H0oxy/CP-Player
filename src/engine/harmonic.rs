@@ -1,6 +1,7 @@
 //! Cancellable analysis and reversible ordering of a personal playlist.
 mod analysis;
 mod native;
+mod parallel;
 mod profiles;
 mod ranges;
 mod samples;
@@ -13,12 +14,13 @@ mod tests;
 use super::*;
 use analysis::{Profile, arrange, measure};
 use futures_util::{StreamExt, stream};
-use std::sync::Weak;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Weak,
+};
 use tokio::{task::AbortHandle, time::timeout};
 
-// Pipeline catalogue lookups, decoding and measurement. The media cache
-// separately limits FFmpeg, and urgent playback retains a lookup slot.
-const IN_FLIGHT: usize = 5;
+const SCAN_BUDGET: Duration = Duration::from_secs(40);
 
 #[derive(Default)]
 pub(super) struct Job {
@@ -35,14 +37,32 @@ pub(super) struct Job {
     // Also keep incomplete measurements until the next playlist job.
     source: Weak<Vec<Value>>,
     measurements: Arc<Vec<Profile>>,
+    // Recover completed enabled mixes from their saved original slots.
+    // Never persist a failed lookup as a measurement.
+    completed: HashMap<String, u64>,
 }
 
 impl Job {
-    fn estimate(&mut self, start: Instant, now: Instant, completed: usize) {
+    pub(super) fn restore(&mut self, lib: &Library, settings: &Value) {
+        for list in &lib.lists {
+            let Some(rows) = list.completed_mix_rows() else {
+                continue;
+            };
+            // Older versions saved the permutation, but no scan marker.
+            if rows
+                .iter()
+                .filter(|row| Profile::stored(row).is_some_and(Profile::useful))
+                .nth(1)
+                .is_some()
+            {
+                self.completed
+                    .insert(list.id.clone(), scan_key(rows, settings));
+            }
+        }
+    }
+
+    fn estimate(&mut self, start: Instant, now: Instant, samples: usize) {
         let left = self.total - self.processed;
-        // The first completions overlap. Avoid charging the entire startup
-        // delay to each song while the first batch is still in flight.
-        let samples = completed.max(IN_FLIGHT.min(left + completed));
         if left > 0 && samples > 0 {
             let seconds = (now - start).as_secs_f64() * left as f64 / samples as f64;
             self.estimated_end = now.checked_add(Duration::from_secs_f64(seconds));
@@ -72,6 +92,61 @@ impl Drop for Job {
     }
 }
 
+// Measurements refer to exact source slots. A metadata lookup may replace
+// the backing vector without changing which recordings occupy those slots.
+fn same_order(current: &[Value], source: &[Value]) -> bool {
+    std::ptr::eq(current, source)
+        || current.len() == source.len()
+            && current
+                .iter()
+                .zip(source)
+                .all(|(a, b)| a["url"] == b["url"])
+}
+
+// Applying and restoring an order both replace the original Arc. Ignore
+// cosmetic metadata, but retry missing rows after an edit or route change.
+fn scan_key<'a>(rows: impl IntoIterator<Item = &'a Value>, settings: &Value) -> u64 {
+    let mut hash = DefaultHasher::new();
+    settings["music_sites"].hash(&mut hash);
+    settings["music_proxy"].hash(&mut hash);
+    for row in rows {
+        string(row, "url").hash(&mut hash);
+        (duration(row).round() as u32).hash(&mut hash);
+    }
+    hash.finish()
+}
+
+fn saved_profiles(db: &Profiles, rows: &[Value]) -> Vec<Profile> {
+    rows.iter()
+        .map(|row| {
+            db.get(&url_key(string(row, "url")), duration(row))
+                .or_else(|| Profile::stored(row))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+struct SavedMix {
+    ordered: (Vec<Value>, Vec<usize>),
+    profiles: Vec<Profile>,
+}
+
+async fn saved_mix(
+    db: Arc<Profiles>,
+    source: &Arc<Vec<Value>>,
+    slots: Option<Arc<Vec<usize>>>,
+) -> Option<SavedMix> {
+    let rows = source.clone();
+    tokio::task::spawn_blocking(move || {
+        let profiles = saved_profiles(&db, &rows);
+        let ordered =
+            analysis::arrange_from_slots(&rows, &profiles, slots.as_deref().map(Vec::as_slice))?;
+        Some(SavedMix { ordered, profiles })
+    })
+    .await
+    .ok()?
+}
+
 impl Engine {
     // Once per ranking change, one playlist at a time. Never start a
     // decoder or a catalogue request as a side effect of opening Luma.
@@ -85,7 +160,7 @@ impl Engine {
             .map(|list| list.id.clone())
             .collect();
         for pid in pending {
-            let (source, db) = {
+            let (source, db, slots) = {
                 let e = inner.lock();
                 if e.lib.save_error().is_some() {
                     return;
@@ -93,35 +168,52 @@ impl Engine {
                 let Some(list) = e.lib.get(&pid).filter(|p| p.needs_mix_refresh()) else {
                     continue;
                 };
-                (list.tracks.clone(), e.profiles.clone())
+                (
+                    list.tracks.clone(),
+                    e.profiles.clone(),
+                    list.original_slots(),
+                )
             };
-            let snapshot = source.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let profiles: Vec<_> = snapshot
-                    .iter()
-                    .map(|row| {
-                        db.get(&url_key(string(row, "url")), duration(row))
-                            .or_else(|| Profile::stored(row))
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                arrange(&snapshot, &profiles)
-            })
-            .await;
-            let Ok(Some((tracks, order))) = result else {
+            let Some(mix) = saved_mix(db, &source, slots).await else {
                 continue;
             };
             let mut e = inner.lock();
             if e.lib.save_error().is_none()
                 && e.lib
                     .get(&pid)
-                    .is_some_and(|p| p.needs_mix_refresh() && Arc::ptr_eq(&p.tracks, &source))
+                    .is_some_and(|p| p.needs_mix_refresh() && same_order(&p.tracks, &source))
             {
-                let playing = e.playing_in(&pid).to_owned();
-                e.lib.apply_mix(&pid, tracks, order, &playing);
-                e.wake();
+                e.publish_mix(&pid, &source, mix.ordered, &mix.profiles);
             }
         }
+    }
+
+    // Callers validate the sequence under this same engine lock.
+    // Only re-annotate rows updated while the worker was sorting.
+    fn publish_mix(
+        &mut self,
+        pid: &str,
+        source: &Arc<Vec<Value>>,
+        (mut tracks, order): (Vec<Value>, Vec<usize>),
+        profiles: &[Profile],
+    ) {
+        let list = self.lib.get(pid).unwrap();
+        let current = &list.tracks;
+        if !Arc::ptr_eq(current, source) {
+            for (row, &i) in tracks.iter_mut().zip(&order) {
+                if current[i] != source[i] {
+                    *row = profiles[i].annotate(current[i].clone());
+                }
+            }
+        }
+        let playing = self.playing_in(pid).to_owned();
+        // Sorting available profiles while another list owns the scanner
+        // must not mark unvisited rows as scanned across a restart.
+        let pending = !list.smart_mix()
+            && profiles.iter().any(|p| !p.valid())
+            && self.harmonic.completed.get(pid) != Some(&scan_key(current.iter(), &self.s));
+        self.lib.apply_mix(pid, tracks, order, &playing, pending);
+        self.wake();
     }
 
     pub fn harmonic_status(&self) -> Value {
@@ -186,7 +278,52 @@ impl Engine {
         json!({})
     }
 
-    pub fn harmonic_start(&mut self, inner: Shared, pid: &str) -> Value {
+    // While another playlist owns the scanner, an already measured list
+    // can still be sorted locally. The command awaits its own result so
+    // polls, cancellation and progress continue to belong to the scanner.
+    pub async fn harmonic_enable(inner: &Shared, pid: &str) -> Value {
+        let (source, db) = {
+            let mut e = inner.lock();
+            if e.harmonic.task.is_none() || e.harmonic.pid == pid {
+                return e.harmonic_start(inner.clone(), pid);
+            }
+            let Some(list) = e
+                .lib
+                .get(pid)
+                .filter(|p| !p.smart_mix() && p.tracks.len() >= 2)
+            else {
+                return json!({"error":crate::i18n::text("Плейлист изменился", "The playlist changed")});
+            };
+            (list.tracks.clone(), e.profiles.clone())
+        };
+        let Some(mix) = saved_mix(db, &source, None).await else {
+            return json!({"error":crate::i18n::text(
+                "Не хватает замеров. Дождитесь окончания анализа другого плейлиста.",
+                "Not enough measurements. Wait for the other playlist to finish."
+            )});
+        };
+        {
+            let mut e = inner.lock();
+            if let Some(reason) = e.lib.save_error() {
+                return json!({"error":reason});
+            }
+            if e.harmonic.task.is_some() && e.harmonic.pid == pid
+                || e.lib
+                    .get(pid)
+                    .is_none_or(|p| p.smart_mix() || !same_order(&p.tracks, &source))
+            {
+                return json!({"error":crate::i18n::text("Плейлист изменился", "The playlist changed")});
+            }
+            e.publish_mix(pid, &source, mix.ordered, &mix.profiles);
+        }
+        Library::flush_pending(inner).await;
+        if let Some(reason) = inner.lock().lib.save_error() {
+            return json!({"error":reason});
+        }
+        json!({"state":"done","pid":pid,"result_pid":pid})
+    }
+
+    fn harmonic_start(&mut self, inner: Shared, pid: &str) -> Value {
         if self.harmonic.task.is_some() {
             return json!({"error":crate::i18n::text(
                 "Уже анализирую плейлист. Дождитесь окончания или отмените анализ.",
@@ -203,7 +340,14 @@ impl Engine {
             return json!({"error":crate::i18n::text("Умный микс уже включён", "Smart mix is already on")});
         }
         let source = list.tracks.clone();
-        let same = self.harmonic.source.ptr_eq(&Arc::downgrade(&source));
+        let same = self.harmonic.source.ptr_eq(&Arc::downgrade(&source))
+            && self.harmonic.measurements.len() == source.len();
+        let mut completed = std::mem::take(&mut self.harmonic.completed);
+        if completed.len() > self.lib.lists.len() {
+            completed.retain(|pid, _| self.lib.get(pid).is_some());
+        }
+        let key = scan_key(source.iter(), &self.s);
+        let repeat = completed.get(pid) == Some(&key);
         let id = self.harmonic.id + 1;
         let mut job = Job {
             id,
@@ -211,7 +355,10 @@ impl Engine {
             pid: pid.into(),
             total: source.len(),
             source: Arc::downgrade(&source),
-            measurements: if same {
+            completed,
+            measurements: if repeat {
+                Arc::default()
+            } else if same {
                 self.harmonic.measurements.clone()
             } else {
                 Arc::new(vec![Profile::default(); source.len()])
@@ -224,15 +371,26 @@ impl Engine {
             task: None,
         };
         let mut pending = Vec::new();
-        for (index, profile) in job.measurements.iter().enumerate() {
-            if profile.valid() {
-                job.processed += 1;
-                job.analyzed += usize::from(profile.useful());
-            } else {
-                pending.push(index);
+        if repeat {
+            job.processed = job.total;
+        } else {
+            for (index, profile) in job.measurements.iter().enumerate() {
+                if profile.valid() {
+                    job.processed += 1;
+                    job.analyzed += usize::from(profile.useful());
+                } else {
+                    pending.push(index);
+                }
             }
         }
-        let task = tokio::spawn(analyze(Arc::downgrade(&inner), id, source, pending));
+        let task = tokio::spawn(analyze(
+            Arc::downgrade(&inner),
+            id,
+            source,
+            pending,
+            repeat,
+            key,
+        ));
         job.task = Some(task.abort_handle());
         self.harmonic = job;
         self.harmonic_status()
@@ -243,18 +401,22 @@ impl Engine {
         if job.id != id || job.state != "running" {
             return false;
         }
-        if !self
-            .lib
-            .get(&job.pid)
-            .is_some_and(|p| Arc::ptr_eq(&p.tracks, source))
-        {
-            job.fail(crate::i18n::text(
-                "Плейлист изменился. Запустите анализ заново.",
-                "The playlist changed. Restart the analysis.",
-            ));
-            return false;
+        if let Some(list) = self.lib.get(&job.pid) {
+            let current = Arc::downgrade(&list.tracks);
+            if job.source.ptr_eq(&current) {
+                return true;
+            }
+            if same_order(&list.tracks, source) {
+                // Compare URLs only once per changed snapshot, not per scan.
+                job.source = current;
+                return true;
+            }
         }
-        true
+        job.fail(crate::i18n::text(
+            "Плейлист изменился. Запустите анализ заново.",
+            "The playlist changed. Restart the analysis.",
+        ));
+        false
     }
 }
 
@@ -298,6 +460,8 @@ async fn analyze(
     id: u64,
     tracks: Arc<Vec<Value>>,
     mut pending: Vec<usize>,
+    repeat: bool,
+    key: u64,
 ) {
     let Some(db) = owner.upgrade().map(|inner| inner.lock().profiles.clone()) else {
         return;
@@ -359,47 +523,51 @@ async fn analyze(
     let started = Instant::now();
     let cached = tracks.len() - pending.len();
     let pool = ranges::Pool::default();
-    let scans = stream::iter(pending)
-        .map(|index| {
-            let inputs = owner.upgrade().and_then(|inner| {
-                let mut e = inner.lock();
-                if !e.harmonic_current(id, &tracks) {
-                    return None;
-                }
+    let mut limit = parallel::Limit::new(*crate::media::ANALYSIS_SLOTS);
+    let mut scans = stream::FuturesUnordered::new();
+    let mut pending = pending.into_iter();
+    loop {
+        {
+            let Some(inner) = owner.upgrade() else { return };
+            let mut e = inner.lock();
+            if !e.harmonic_current(id, &tracks) {
+                return;
+            }
+            // A smaller limit drains existing work without cancelling a
+            // download or issuing its requests a second time.
+            let free = limit.available(&e).saturating_sub(scans.len());
+            for index in pending.by_ref().take(free) {
+                let cache = e.cache.clone();
                 let settings =
                     json!({"music_sites":e.s["music_sites"],"music_proxy":e.s["music_proxy"]});
-                Some((e.cache.clone(), settings))
-            });
-            let track = &tracks[index];
-            let db = &db;
-            let pool = &pool;
-            async move {
-                let (cache, settings) = inputs?;
-                let key = url_key(string(track, "url"));
-                let seconds = duration(track);
-                if let Some(profile) = db.get(&key, seconds) {
-                    return Some((index, profile));
-                }
-                let profile = timeout(
-                    Duration::from_secs(40),
-                    scan(&cache, pool, track, &settings),
-                )
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-                if profile.outro.is_some() {
-                    db.insert(&key, seconds, profile);
-                }
-                Some((index, profile))
+                let track = &tracks[index];
+                let db = &db;
+                let pool = &pool;
+                scans.push(async move {
+                    let key = url_key(string(track, "url"));
+                    let seconds = duration(track);
+                    if let Some(profile) = db.get(&key, seconds) {
+                        return (index, profile, None);
+                    }
+                    let start = Instant::now();
+                    let measured = timeout(SCAN_BUDGET, scan(&cache, pool, track, &settings))
+                        .await
+                        .ok()
+                        .flatten();
+                    let profile = measured.unwrap_or_default();
+                    if profile.outro.is_some() {
+                        db.insert(&key, seconds, profile);
+                    }
+                    (index, profile, Some((start.elapsed(), measured.is_some())))
+                });
             }
-        })
-        .buffer_unordered(IN_FLIGHT);
-    tokio::pin!(scans);
-    while let Some(result) = scans.next().await {
-        let Some((index, profile)) = result else {
-            return;
+        }
+        let Some((index, profile, sample)) = scans.next().await else {
+            break;
         };
+        if let Some((elapsed, success)) = sample {
+            limit.completed(elapsed, success);
+        }
         let Some(inner) = owner.upgrade() else { return };
         let mut e = inner.lock();
         if !e.harmonic_current(id, &tracks) {
@@ -411,19 +579,37 @@ async fn analyze(
         Arc::make_mut(&mut job.measurements)[index] = profile;
         job.processed += 1;
         job.analyzed += usize::from(profile.useful());
-        job.estimate(started, Instant::now(), job.processed - cached);
+        // Account for the actual overlapping first batch, including this row.
+        let samples = (job.processed - cached).max(scans.len() + 1);
+        job.estimate(started, Instant::now(), samples);
     }
-    db.flush(true).await;
-    let data = {
+    if !repeat {
+        db.flush(true).await;
+    }
+    let (data, source) = {
         let Some(inner) = owner.upgrade() else { return };
         let mut e = inner.lock();
         if !e.harmonic_current(id, &tracks) {
             return;
         }
-        e.harmonic.measurements.clone()
+        (
+            e.harmonic.measurements.clone(),
+            e.lib.get(&e.harmonic.pid).unwrap().tracks.clone(),
+        )
     };
-    let list = tracks.clone();
-    let ordered = tokio::task::spawn_blocking(move || arrange(&list, &data)).await;
+    let list = source.clone();
+    let db = db.clone();
+    let ordered = tokio::task::spawn_blocking(move || {
+        // Full playback may have improved partial profiles since the last
+        // mix. Read them again, including rows previously left unmeasured.
+        let data = if repeat {
+            Arc::new(saved_profiles(&db, &list))
+        } else {
+            data
+        };
+        arrange(&list, &data).map(|result| (result, data))
+    })
+    .await;
     let Some(inner) = owner.upgrade() else {
         return;
     };
@@ -432,7 +618,7 @@ async fn analyze(
         if !e.harmonic_current(id, &tracks) {
             return;
         }
-        let Ok(Some((tracks, order))) = ordered else {
+        let Ok(Some((ordered, profiles))) = ordered else {
             e.harmonic.fail(crate::i18n::text(
                 "Для сортировки нужно распознать параметры хотя бы двух треков.",
                 "Sorting requires measurements for at least two tracks.",
@@ -447,10 +633,15 @@ async fn analyze(
             return;
         }
         let pid = e.harmonic.pid.clone();
-        let playing = e.playing_in(&pid).to_owned();
-        e.lib.apply_mix(&pid, tracks, order, &playing);
+        // Only remember the original inputs. Routes and durations may have
+        // changed during the scan without invalidating the URL order.
+        e.harmonic.completed.insert(pid.clone(), key);
+        if repeat {
+            e.harmonic.analyzed = profiles.iter().filter(|p| p.useful()).count();
+            e.harmonic.measurements = profiles.clone();
+        }
+        e.publish_mix(&pid, &source, ordered, &profiles);
         e.harmonic.result_pid = pid;
-        e.wake();
     }
     loop {
         Library::flush_pending(&inner).await;
@@ -511,7 +702,7 @@ async fn scan(
             let cached = file.clone();
             if let Ok(Some(profile)) = tokio::task::spawn_blocking(move || {
                 let _slot = slot;
-                native::analyze(cached.path.open().ok()?, cached.seconds)
+                native::analyze_local(cached.path.open().ok()?, cached.seconds)
             })
             .await
             {
@@ -556,7 +747,14 @@ async fn scan(
                 first = Some(head);
                 track
             }
-            None => music::analysis_track(page, proxy).await.ok()?,
+            None => {
+                // Queue extra work before the provider's shorter lookup
+                // timeout. This wait still counts toward SCAN_BUDGET.
+                static LOOKUPS: tokio::sync::Semaphore =
+                    tokio::sync::Semaphore::const_new(music::MAX_PREFETCH);
+                let _lookup = LOOKUPS.acquire().await.ok()?;
+                music::analysis_track(page, proxy).await.ok()?
+            }
         };
         let expected = track.meta["duration"]
             .as_f64()
@@ -606,7 +804,11 @@ async fn scan(
         }
     );
     let head = head?;
-    tokio::task::spawn_blocking(move || measure(&head, tail.as_deref(), short))
-        .await
-        .ok()
+    let slot = cache.analysis_slot().await;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        measure(&head, tail.as_deref(), short)
+    })
+    .await
+    .ok()
 }

@@ -153,3 +153,32 @@ the dock at widths from 300 to 1300 pixels with simulated OBS and Twitch data.
   a new process reading the replacement, management-only permissions,
   denial of a single operation, explicit revocation and ambiguous failures.
   The tests use a private credential backend.
+
+### Confidential Twitch apps stuck on sign-in
+
+- **Symptom** The first device login worked but a later launch kept
+  retrying and disabled the sign-in button. A refresh returned HTTP 400
+  with `missing client secret`.
+- **Cause** Device authorization supports both client types. The player
+  only sent the public-client fields during [token refresh](https://dev.twitch.tv/docs/authentication/refresh-tokens/).
+  A retry could never supply the missing field.
+- **Fix** End automatic retries on a recognized client configuration
+  error, keeping the grant intact. Show a masked repair field only when
+  Twitch requests or rejects the secret. For the user's own Confidential
+  app, save the secret separately in Windows Credential Manager, bound to
+  the installation and Client ID. Send it only during refresh. Switching
+  to Public and submitting the empty field removes it. Logout and a client
+  change clear it too. Never return the value to the panel, include it in
+  settings or echo the OAuth error body. Network failures still retry.
+- **Verification** Local OAuth fixtures cover a missing secret, a wrong
+  one, rotation, restart, the next expiry, stale commands and switching
+  clients. The panel test checks that the field clears after submission.
+
+### Clicking the current playlist cover restarted playback
+
+- **Cause** The cover always sent `pl_play` and the highlight only checked
+  the URL, even when another playlist or a viewer owned the current song.
+- **Fix** Match the player instance, playlist origin, list ID and URL.
+  Toggle pause using the current entry ID. Keep explicit play actions.
+- **Verification** The dock test checks pause, resume, upcoming covers,
+  a different song, duplicate URLs across playlists and viewer requests.

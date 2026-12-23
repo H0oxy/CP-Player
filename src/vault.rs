@@ -20,6 +20,8 @@ mod backend {
             .is_some_and(|name| name.starts_with("donations-"))
         {
             "CP Player/Donations/"
+        } else if path.file_name().is_some_and(|s| s == "spotify-account") {
+            "CP Player/Spotify/"
         } else {
             "CP Player/Twitch/"
         };

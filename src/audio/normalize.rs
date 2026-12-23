@@ -10,14 +10,14 @@ const CEILING: f64 = 29_196.; // -1 dBFS sample peak on signed 16-bit PCM
 
 // Two biquads for ITU-R BS.1770 K-weighting at 44.1 kHz. Only the meter
 // sees the filtered signal. Coefficients do not apply at other sample rates.
-#[derive(Default)]
-struct Meter {
+#[derive(Clone, Default)]
+pub(super) struct Meter {
     shelf: [f64; 2],
     high_pass: [f64; 2],
 }
 
 impl Meter {
-    fn energy(&mut self, pcm: i16) -> f64 {
+    pub(super) fn energy(&mut self, pcm: i16) -> f64 {
         let x = f64::from(pcm) / 32768.;
         let y = self.shelf[0] + 1.530841230050348 * x;
         self.shelf[0] = self.shelf[1] - 2.65097999515473 * x + 1.66365511325602 * y;
@@ -29,6 +29,7 @@ impl Meter {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Level {
     meters: [Meter; 2],
     energy: f64,
@@ -40,6 +41,7 @@ pub(super) struct Level {
     gain: f64,
     target: f64,
     limit: f64,
+    no_boost_blocks: usize,
 }
 
 impl Default for Level {
@@ -55,11 +57,21 @@ impl Default for Level {
             gain: 1.,
             target: 1.,
             limit: 4.,
+            no_boost_blocks: 0,
         }
     }
 }
 
 impl Level {
+    // A detected lead follows a quieter backing. Keep measuring both,
+    // but do not turn up the backing just before the first word. After
+    // two seconds of context the usual slow gain return takes over.
+    pub(super) fn protect_lead(&mut self, overlap: usize) {
+        if self.blocks == 0 && self.frames == 0 {
+            self.no_boost_blocks = (overlap + 2 * RATE).div_ceil(HOP);
+        }
+    }
+
     // Attenuate a loud opening from at most 10 ms of already queued PCM.
     // Never wait for more bytes or boost a quiet intro on such a short sample.
     pub(super) fn prime(&mut self, pcm: &VecDeque<u8>) {
@@ -114,6 +126,10 @@ impl Level {
         self.frames += 1;
         if self.frames == HOP {
             self.update();
+            if self.no_boost_blocks > 0 {
+                self.no_boost_blocks -= 1;
+                self.target = self.target.min(1.);
+            }
         }
         // Settle quickly on first play, then preserve musical dynamics by
         // turning up much more slowly than turning down.

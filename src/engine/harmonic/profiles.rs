@@ -1,5 +1,5 @@
 //! A bounded index of numeric measurements, shared by playback and every playlist.
-use super::{Profile, measure};
+use super::Profile;
 use crate::store;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use parking_lot::Mutex;
@@ -13,6 +13,8 @@ use std::{
 use tokio::sync::Semaphore;
 
 const LIMIT: usize = 10_000;
+// Include both detailed edges when estimating the largest compact index.
+const MAX_INDEX_BYTES: u64 = 1024 * LIMIT as u64;
 const FILE: &str = "mix-profiles-v1.json";
 type Rows = HashMap<String, (u32, Profile)>;
 
@@ -41,7 +43,7 @@ impl Profiles {
         let mut rows: Rows = path
             .metadata()
             .ok()
-            .filter(|m| m.len() <= 6_000_000)
+            .filter(|m| m.len() <= MAX_INDEX_BYTES)
             .and_then(|_| std::fs::read(&path).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
@@ -132,8 +134,13 @@ impl Profiles {
         key: &str,
         seconds: f64,
     ) -> Option<super::samples::Capture> {
-        (seconds > 0. && !self.get(key, seconds).is_some_and(Profile::detailed))
-            .then(super::samples::Capture::new)
+        // A stream can acquire a verified duration only at EOF. Keep the
+        // bounded windows until then and validate them in learn().
+        (seconds <= 0.
+            || !self
+                .get(key, seconds)
+                .is_some_and(|p| p.playback_ready(seconds)))
+        .then(super::samples::Capture::new)
     }
 
     pub(in crate::engine) fn learn(
@@ -142,7 +149,11 @@ impl Profiles {
         seconds: f64,
         pcm: super::samples::Capture,
     ) {
-        if !pcm.complete(seconds) || self.get(&key, seconds).is_some_and(Profile::detailed) {
+        if !pcm.complete(seconds)
+            || self
+                .get(&key, seconds)
+                .is_some_and(|p| p.playback_ready(seconds))
+        {
             return;
         }
         let Ok(permit) = self.learning.clone().try_acquire_owned() else {
@@ -151,11 +162,20 @@ impl Profiles {
         let db = self.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let (head, tail) = pcm.windows();
-            let profile = measure(&head, tail.as_deref(), tail.is_none());
-            if profile.detailed() || db.get(&key, seconds).is_none() {
-                db.insert(&key, seconds, profile);
+            let mut profile = pcm.profile(seconds);
+            if !profile.detailed()
+                && let Some(old) = db.get(&key, seconds)
+            {
+                if profile.tail.is_none() {
+                    return;
+                }
+                // A quiet opening can leave only the ending measurable.
+                profile.head = profile.head.or(old.head);
+                profile.intro = profile.intro.or(old.intro);
+                profile.bpm = profile.bpm.or(old.bpm);
+                profile.key = profile.key.or(old.key);
             }
+            db.insert(&key, seconds, profile);
         });
     }
 }

@@ -1,11 +1,15 @@
 //! Measure already decoded PCM once per transition, off the audio thread.
+use super::blend::{Blend, Style};
 use super::{FRAME, RATE};
 use serde_json::{Value, json};
 
+pub(super) mod entrance;
+mod lead;
 mod levels;
 mod phrase;
 pub(crate) mod preview;
 mod pulse;
+pub(super) mod release;
 
 const HOP: usize = RATE / 100; // 10 ms
 
@@ -17,7 +21,11 @@ struct Rhythm {
 
 // Ratios are the same for BPM and for the interval between beats. A
 // half-time beat can line up with every other beat on the faster side.
-const MAX_DRIFT: f64 = 0.04;
+// Keep uncorrected drift within 50 ms either side of the swap over at
+// least four seconds. Otherwise a drifting half-time match can force a
+// two-second transition even when both buffers are full.
+const DRIFT_SECONDS: f64 = 0.1;
+const MAX_DRIFT: f64 = DRIFT_SECONDS / 4.;
 
 fn tempo_distance(a: f64, b: f64) -> f64 {
     let (lo, hi) = (a.min(b), a.max(b));
@@ -29,9 +37,7 @@ fn can_retime(a: f64, b: f64) -> bool {
 }
 
 fn edge_rhythm(levels: &[f32], bass: &[f32], treble: &[f32]) -> Option<Rhythm> {
-    rhythm(levels)
-        .or_else(|| rhythm(bass))
-        .or_else(|| pulse::detect(levels, bass, treble))
+    pulse::detect(levels, bass, treble)
 }
 
 impl Rhythm {
@@ -157,7 +163,9 @@ impl<'a> Edge<'a> {
                 let energy = hop
                     .as_chunks::<FRAME>()
                     .0
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|samples| {
                         let (f, adjacent) = (&samples[0], &samples[1]);
                         let left = i16::from_le_bytes([f[0], f[1]]) as f32;
@@ -189,9 +197,30 @@ impl<'a> Edge<'a> {
         };
         let mut quiet = if quiet >= 15 { quiet - 4 } else { 0 };
         if max >= 2 * RATE {
-            quiet = quiet
-                .max(faded_edge(&levels, head))
-                .max(soft_edge(&levels, head, max));
+            let cut = faded_edge(&levels, head).max(soft_edge(&levels, head, max));
+            // Look at the material we would throw away, independently of
+            // the loud body. A steady but softer beat is still music.
+            if cut > quiet {
+                let part = if head {
+                    quiet..cut
+                } else {
+                    levels.len() - cut..levels.len() - quiet
+                };
+                let section = &levels[part.clone()];
+                let third = section.len() / 3;
+                let outer = &section[..third];
+                let inner = &section[section.len() - third..];
+                let (outer, inner) = if head { (outer, inner) } else { (inner, outer) };
+                // A slow swell can still carry a full rhythmic opening.
+                // Keep it if the pulse survives an independent check.
+                let threshold = if head && third >= 80 { 0.45 } else { 0.65 };
+                if third < 40
+                    || outer.iter().sum::<f32>() < threshold * inner.iter().sum::<f32>()
+                    || edge_rhythm(section, &bass[part.clone()], &treble[part]).is_none()
+                {
+                    quiet = cut;
+                }
+            }
         }
         for signal in [&mut levels, &mut bass, &mut treble] {
             if head {
@@ -242,7 +271,7 @@ impl<'a> Edge<'a> {
 
 // Find the shoulder of a long fade, even in beatless music. Work inward
 // from the edge so a breakdown followed by a loud final bar is preserved.
-fn faded_edge(levels: &[f32], head: bool) -> usize {
+pub(super) fn faded_edge(levels: &[f32], head: bool) -> usize {
     const WINDOW: usize = 25; // 250 ms
     let count = levels.len() / WINDOW;
     if count < 20 {
@@ -274,25 +303,65 @@ fn faded_edge(levels: &[f32], head: bool) -> usize {
     if weak < 9 {
         return 0;
     }
+    // A quiet final phrase can return below the main section's gate.
+    // On a long release, compare adjacent seconds from the outside in.
+    // Preserve the last return plus half a second of its decay.
+    if !head && weak >= 28 {
+        let mean = |part: &[f32]| part.iter().sum::<f32>() * 0.25;
+        for i in 0..=weak - 8 {
+            let after = &windows[i..i + 4];
+            let before = &windows[i + 4..i + 8];
+            let level = mean(after);
+            if level > 1.8 * mean(before)
+                && level > (reference * 0.14).max(160.)
+                && after.iter().filter(|&&v| v > 0.10 * reference).count() >= 3
+            {
+                let last = (0..=i)
+                    .find(|&at| mean(&windows[at..at + 4]) >= 0.65 * level)
+                    .unwrap_or(i);
+                return last.saturating_sub(2) * WINDOW;
+            }
+        }
+    }
     // A quieter arrangement can continue at a steady level for many
     // bars. Keep it, trimming only any actual fade beyond that plateau.
     let active = windows[..weak]
         .iter()
-        .position(|&x| x >= 0.18 * reference)
+        .position(|&x| x >= (0.08 * reference).max(18.))
         .unwrap_or(weak);
     let span = (weak - active) / 3;
     if span >= 4 {
         let outer = windows[active..active + span].iter().sum::<f32>();
         let inner = windows[weak - span..weak].iter().sum::<f32>();
         let step = windows[weak - 2..weak].iter().sum::<f32>() < reference * 0.8;
-        if head && outer >= 0.82 * inner {
-            // Leave several seconds of a soft introduction under the
-            // ending. Let the louder section arrive within the mix, but
-            // never cut more than half of a sustained musical passage.
-            return (weak.saturating_sub(16).min(active + (weak - active) / 2)) * WINDOW;
-        }
-        if !head && (outer >= 0.82 * inner || (step && outer >= 0.60 * inner)) {
+        // A short, steady intro can lose its downbeat if we retain only
+        // its last few seconds. Leave musical cuts to phrase matching.
+        if outer >= 0.82 * inner || (!head && step && outer >= 0.60 * inner) {
             return active.saturating_sub(2) * WINDOW;
+        }
+    }
+    // A long quiet coda can have its own fade. The last third then
+    // looks much softer than the first, despite several bars holding a
+    // steady level. Find six consecutive seconds within about 2.6 dB
+    // and measure the release against that passage, not the chorus.
+    if !head && weak >= 28 {
+        let mean = |p: &[f32]| p.iter().sum::<f32>() * 0.25;
+        for start in 0..=weak - 24 {
+            let group = &windows[start..start + 24];
+            let mut quietest = f32::INFINITY;
+            let mut loudest = 0f32;
+            for second in group.as_chunks::<4>().0 {
+                let level = mean(second);
+                quietest = quietest.min(level);
+                loudest = loudest.max(level);
+            }
+            if quietest < (reference * 0.16).max(160.) || quietest < 0.74 * loudest {
+                continue;
+            }
+            let edge = (0..=start)
+                .find(|&at| mean(&windows[at..at + 4]) >= 0.65 * loudest)
+                .unwrap_or(start);
+            return edge.saturating_sub(2) * WINDOW;
         }
     }
     // Keep an audible part of the swell/release in the blend. For a
@@ -305,6 +374,24 @@ fn faded_edge(levels: &[f32], head: bool) -> usize {
         5
     };
     (weak - keep) * WINDOW
+}
+
+#[test]
+fn a_long_quiet_final_phrase_survives_its_own_release() {
+    let mut music = vec![5000.; 1100];
+    for level in [
+        2000., 1800., 1900., 1550., 1750., 1670., 1900., 1760., 1610., 1800., 1730., 1800., 1700.,
+        1600., 1350., 1000., 700., 250.,
+    ] {
+        music.extend([level; 100]);
+    }
+    let cut = faded_edge(&music, false);
+    assert!((125..=350).contains(&cut), "cut {cut} hops");
+    // A continuous diminuendo with no second plateau still needs an
+    // earlier entrance, even when it lasts several bars.
+    let mut ramp = vec![5000.; 1100];
+    ramp.extend((1..=1800).rev().map(|n| 5000. * n as f32 / 1800.));
+    assert!(faded_edge(&ramp, false) >= 900);
 }
 
 // A recording can have hiss, a long reverb or a very soft lead-in above
@@ -355,9 +442,9 @@ fn align(
         return (fallback.min(frames), false);
     }
 
-    // Keep predicted drift below 50 ms either side of the swap.
-    let limit = if drift > 0.01 {
-        frames.min((0.1 * RATE as f64 / drift) as usize)
+    let allowed = DRIFT_SECONDS * RATE as f64;
+    let limit = if drift * frames as f64 > allowed {
+        (allowed / drift) as usize
     } else {
         frames
     };
@@ -448,12 +535,55 @@ fn accent_error(
     (count >= 3 && last - first >= outgoing.len() / 3).then(|| error / count as f32)
 }
 
+// A clear pulse can disappear in the rest of the head, e.g. when a voice
+// comes in. Recheck the quiet intro alone before committing to four bars.
+// The earlier tempo is a length suggestion, never a synchronization claim.
+fn quiet_overlap(
+    old: &Edge<'_>,
+    new: &Edge<'_>,
+    a: &Rhythm,
+    max: usize,
+) -> Option<(usize, Option<u32>)> {
+    let frames = (16. * a.beat * HOP as f64).round() as usize;
+    if !a.steady() || frames < 6 * RATE || frames > max.min(10 * RATE) {
+        return None;
+    }
+    let n = frames / HOP;
+    let start = old.levels.len() - n;
+    let tail = &old.levels[start..];
+    let head = &new.levels[..n];
+    if !levels::steady_gap(tail, head) {
+        return None;
+    }
+    let local = edge_rhythm(head, &new.bass[..n], &new.treble[..n]);
+    if let Some(b) = local {
+        if !b.steady() || (b.beat / a.beat - 1.).abs() > MAX_DRIFT {
+            return None;
+        }
+        let length = (16. * b.beat * HOP as f64).round() as usize;
+        let length = if (6 * RATE..=max.min(10 * RATE)).contains(&length) {
+            length
+        } else {
+            frames
+        };
+        return Some((length, Some(b.bpm())));
+    }
+    // A genuinely unmetered intro can follow a steady ending. If the
+    // detected pulse belongs only to a previous verse, keep the short fade.
+    let hits = &a.hits[a.hits.partition_point(|&hit| hit < start)..];
+    (hits.len() >= 6 && hits.last()? - hits[0] >= n / 2).then_some((frames, None))
+}
+
+#[derive(Clone)]
 pub(crate) struct Plan {
     pub(super) frames: usize,
+    pub(super) recovery: usize,
     pub(super) trailing: usize,
     pub(super) leading: usize,
     pub(super) curve: Vec<[f32; 4]>,
     pub(super) sweep: Option<super::blend::Sweep>,
+    pub(super) processing: super::strategy::Processing,
+    pub(super) beat_frames: Option<usize>,
     pub(super) retimed: Option<(usize, std::collections::VecDeque<u8>)>,
     pub(crate) info: Value,
 }
@@ -479,13 +609,16 @@ impl Plan {
             .map(|i| {
                 let (incoming, outgoing) =
                     (progress(i as f32 / 200.) * std::f32::consts::FRAC_PI_2).sin_cos();
-                [outgoing, incoming, 0., 0.]
+                [outgoing.max(0.), incoming, 0., 0.]
             })
             .collect();
         Some(Self {
             frames,
+            recovery: 0,
             curve,
             sweep: None,
+            processing: Default::default(),
+            beat_frames: None,
             retimed: None,
             trailing: 0,
             leading: 0,
@@ -493,21 +626,47 @@ impl Plan {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn new(tail: &[u8], head: &[u8], max: usize) -> Option<Self> {
+        Self::analyze(tail, head, max, super::ending::Mode::Smart)
+    }
+
+    pub(super) fn analyze(
+        tail: &[u8],
+        head: &[u8],
+        max: usize,
+        mode: super::ending::Mode,
+    ) -> Option<Self> {
+        let use_grid = !matches!(mode, super::ending::Mode::Unmatched);
         let old = Edge::new(tail, false, max)?;
         let new = Edge::new(head, true, max)?;
         // Keep a small reserve for device callbacks during preparation and
         // the next decoder read. Never fade away the only available audio.
         let available = (tail.len() / FRAME - old.quiet).min(head.len() / FRAME - new.quiet);
         let frames = max.min(available.saturating_sub(RATE / 10));
-        let beats = (old.rhythm(), new.rhythm());
+        let mut beats = if use_grid {
+            (old.rhythm(), new.rhythm())
+        } else {
+            (None, None)
+        };
         if frames < RATE / 3 {
             return None;
         }
-        let join = beats
-            .1
-            .as_ref()
-            .and_then(|b| phrase::choose(&old, &new, beats.0.as_ref(), b, frames));
+        let join = beats.1.as_ref().and_then(|b| {
+            if matches!(mode, super::ending::Mode::BeforeFade)
+                && let Some(a) = beats.0.as_ref()
+                && let Some(join) = phrase::before_fade(&old, a, b, frames)
+            {
+                return Some(join);
+            }
+            if beats.0.is_none()
+                && let Some((grid, join)) = phrase::retry_tail(&old, &new, b, frames)
+            {
+                beats.0 = Some(grid);
+                return Some(join);
+            }
+            phrase::choose(&old, &new, beats.0.as_ref(), b, frames)
+        });
         // Dense, unrelated parts need a shorter handoff. Give a long
         // release or a rising intro extra time to develop.
         let n = (frames / HOP).min(800);
@@ -521,18 +680,81 @@ impl Plan {
         } else {
             (frames.min(fallback), false)
         };
-        let frames = if join.is_none() && !matched {
+        let overlap = match (&beats.0, &beats.1) {
+            (Some(a), None) => quiet_overlap(&old, &new, a, frames),
+            _ => None,
+        };
+        let natural = if !use_grid {
+            // An unmetered alternative tests a specific duration chosen
+            // after measuring the first render, with the same edge guards.
+            frames
+        } else if let Some((length, _)) = overlap {
+            length
+        } else if join.is_none() && !matched {
             levels::duration(&old.levels, &new.levels, duration, frames.min(9 * RATE))
         } else {
             duration
         };
+        let aligned_skip = join
+            .as_ref()
+            .map(|j| j.skip)
+            .or_else(|| matched.then_some(0));
+        let cue = if use_grid {
+            lead::choose(&old, &new, beats.0.as_ref(), natural, frames, aligned_skip)
+        } else {
+            None
+        };
+        let drums = if cue.is_none()
+            && let (Some(a), Some(b)) = (&beats.0, &beats.1)
+        {
+            let aligned = matched.then(|| {
+                let end = old.levels.len() - join.as_ref().map_or(0, |j| j.cut);
+                let length = join.as_ref().map_or(natural, |j| j.source);
+                (
+                    end.saturating_sub(length / HOP)..end,
+                    aligned_skip.unwrap_or(0),
+                )
+            });
+            phrase::drums::choose(&old, &new, a, b, frames, aligned)
+        } else {
+            None
+        };
+        let (natural, matched) = drums
+            .as_ref()
+            .map_or((natural, matched), |j| (j.frames, true));
+        let join = drums.or(join);
+        let (frames, matched) = if let Some(c) = &cue {
+            // After a shorter release the old beat match may no longer
+            // hold. Keep it only if the new window still has aligned hits.
+            let mut selected = (c.frames, false);
+            if matched
+                && c.skip == 0
+                && let (Some(a), Some(b)) = (&beats.0, &beats.1)
+            {
+                let aligned = align(a, b, &old, &new, c.frames, c.frames);
+                if aligned.1
+                    && aligned.0 + RATE / 10 >= c.frames
+                    && aligned.0 >= (c.onset + 20) * HOP
+                {
+                    selected = aligned;
+                }
+            }
+            selected
+        } else {
+            (natural, matched)
+        };
+        let join = join.filter(|_| cue.is_none());
         if frames < RATE / 3 {
             return None;
         }
         // A louder entrance comes up more gradually. Interpolate these
         // gains per sample, with complementary bass through the midpoint.
         let source = join.as_ref().map_or(frames, |j| j.source);
-        let (cut, skip) = join.as_ref().map_or((0, 0), |j| (j.cut, j.skip));
+        let (cut, skip) = match (&cue, &join) {
+            (Some(c), _) => (c.cut, c.skip),
+            (_, Some(j)) => (j.cut, j.skip),
+            _ => (0, 0),
+        };
         let end = old.levels.len() - cut;
         let outgoing = &old.levels[end - source / HOP..end];
         let incoming = &new.levels[skip..skip + frames / HOP];
@@ -543,15 +765,38 @@ impl Plan {
             release,
             rise,
             bias,
+            ..
         } = envelope;
         let mut pivot = 0.5 - bias * 0.7;
         let mut bass_width = 0.4;
-        let blend = join.and_then(|j| j.blend);
+        let ratio = rms(incoming) / rms(outgoing).max(1.);
+        let blend = cue
+            .as_ref()
+            .map(|c| {
+                let (before, voice) = incoming.split_at(c.onset);
+                let first = rms(&voice[..voice.len().min(40)]);
+                let old = rms(outgoing).max(1.);
+                let backing = rms(&before[before.len() - 35..]) / first.min(old).max(1.);
+                Blend::lead(
+                    ratio,
+                    (c.onset * HOP) as f32 / frames as f32,
+                    c.residual,
+                    backing,
+                    first / old,
+                )
+            })
+            .or_else(|| join.and_then(|j| j.blend))
+            .or_else(|| overlap.map(|_| Blend::overlap(ratio)));
         if let Some(blend) = &blend {
-            // Complete the swap just before the new kick, not halfway
-            // through its attack.
             bass_width = blend.width;
-            pivot = blend.center - bass_width * 0.5;
+            pivot = if matches!(blend.style, Style::Overlap | Style::Lead { .. }) {
+                // Open the intro before passing the bass in the last half.
+                // Finish before the exit filter removes the old low end.
+                blend.center * (11. / 8.)
+            } else {
+                // Finish the swap just before the new kick.
+                blend.center - bass_width * 0.5
+            };
         } else if let (Some(a), Some(b)) = (&beats.0, &beats.1) {
             // Trade low frequencies between adjacent kicks. With conflicting
             // tempos a short bass handoff avoids two kick patterns for seconds
@@ -569,30 +814,17 @@ impl Plan {
                     pivot = gap;
                     bass_width = beat * 0.8;
                 }
-            } else if tempo_distance(a.beat, b.beat) > MAX_DRIFT {
+            } else if !matched {
                 bass_width = (0.65 * RATE as f32 / frames as f32).min(0.4);
             }
+        } else if beats.0.is_none() && beats.1.is_none() {
+            bass_width = envelope.bass_width(pivot);
         }
         let count = frames.div_ceil(HOP);
-        // A short filtered overlap can otherwise introduce a much louder
-        // part in a fraction of a second. Spread large level differences
-        // over the whole transition without chasing individual beats.
-        let soften =
-            |loud: &[f32], quiet: &[f32]| (2. - 4. * rms(quiet) / rms(loud).max(1.)).clamp(0., 0.6);
-        let (old_start, old_end) = outgoing.split_at(outgoing.len() / 2);
-        let (new_start, new_end) = incoming.split_at(incoming.len() / 2);
-        let enter = soften(new_start, old_start);
-        let leave = soften(old_end, new_end);
         let curve: Vec<_> = (0..=count)
             .map(|i| {
                 let t = i as f32 / count as f32;
-                let (incoming, outgoing) = if let Some(blend) = &blend {
-                    let (input, output) = blend.gains(t);
-                    let u = t * t * (3. - 2. * t);
-                    (input * (1. - enter * (1. - u)), output * (1. - leave * u))
-                } else {
-                    envelope.gains(t)
-                };
+                let (incoming, outgoing) = envelope.gains(t, blend.as_ref());
                 let x = (0.5 + (t - pivot) / bass_width).clamp(0., 1.);
                 let low = x * x * (3. - 2. * x);
                 [
@@ -606,11 +838,16 @@ impl Plan {
         let peak = outgoing.iter().chain(incoming).copied().fold(1., f32::max);
         let mut info = json!({
             "outgoing":waveform(outgoing,peak), "incoming":waveform(incoming,peak),
-            "bpm_out":beats.0.as_ref().map(Rhythm::bpm), "bpm_in":beats.1.as_ref().map(Rhythm::bpm),
+            "bpm_out":beats.0.as_ref().map(Rhythm::bpm),
+            "bpm_in":beats.1.as_ref().map(Rhythm::bpm).or_else(|| cue.as_ref().and_then(|c| c.bpm)).or_else(|| overlap.and_then(|(_, bpm)| bpm)),
             "matched":matched, "curve":"auto", "bass":true, "bias":bias, "pivot":pivot,
             "bass_width":bass_width,
             "intro":leading as f64/RATE as f64, "outro":trailing as f64/RATE as f64
         });
+        if let Some(cue) = cue {
+            info["vocal_after"] = ((cue.onset * HOP) as f64 / RATE as f64).into();
+            info["tail_seconds"] = ((frames - cue.onset * HOP) as f64 / RATE as f64).into();
+        }
         let sweep = blend.map(|b| b.prepare(&curve, &mut info));
         if sweep.is_none() {
             info["style"] = if release >= rise && release > 0.15 {
@@ -629,7 +866,14 @@ impl Plan {
         });
         Some(Self {
             frames,
+            recovery: 0,
             sweep,
+            processing: Default::default(),
+            beat_frames: beats
+                .0
+                .as_ref()
+                .filter(|b| b.steady())
+                .map(|b| (b.beat * HOP as f64 * frames as f64 / source as f64).round() as usize),
             retimed,
             trailing,
             leading,
@@ -639,23 +883,14 @@ impl Plan {
     }
 
     pub(super) fn record_envelope(&mut self) {
-        if self.sweep.is_none() {
-            let n = self.curve.len() - 1;
-            let rows: Vec<_> = (0..=100.min(n))
-                .map(|i| {
-                    let [a, b, x, y] = self.curve[i * n / n.min(100)];
-                    [a, b, a - x, b - y, 0., 0.]
-                })
-                .collect();
-            self.info["envelope"] = json!(rows);
-        }
+        self.info["envelope"] = super::blend::envelope(&self.curve, self.sweep.as_ref());
     }
 
     pub(super) fn source_frames(&self) -> usize {
         self.retimed.as_ref().map_or(self.frames, |(n, _)| *n)
     }
 
-    pub(super) fn target(&self) -> usize {
+    pub(crate) fn target(&self) -> usize {
         self.source_frames() + self.trailing
     }
 
@@ -686,4 +921,74 @@ fn progress(t: f32) -> f32 {
     let u = (x / 0.03).min(1.);
     let phase = (x + 0.65 * x * (1. - x) * (1. - 2. * x)) * u * (2. - u);
     if t < 0.5 { phase } else { 1. - phase }
+}
+
+#[test]
+fn rising_rhythmic_opening_survives_small_changes_in_level_and_alignment() {
+    for (offset, start) in [(0, 1000), (1, 1200), (3, 1100)] {
+        let mut head = Vec::new();
+        for i in 0..1800 {
+            let mut level: i16 = if i < 600 { start + i * 3 } else { 6000 };
+            if (i + offset) % 50 < 3 {
+                level *= 2;
+            }
+            head.extend(level.to_le_bytes().repeat(HOP * 2));
+        }
+        let opening = Edge::new(&head, true, RATE * 12).unwrap();
+        assert_eq!(opening.quiet, 0, "offset {offset}");
+        assert!(faded_edge(&opening.levels, true) >= 300);
+    }
+}
+
+#[test]
+fn quiet_intro_can_use_four_bars_without_skipping_or_claiming_sync() {
+    let mut tail = Vec::new();
+    for i in 0..1100 {
+        let level = if i % 50 == 10 { 6000i16 } else { 3000 };
+        tail.extend(level.to_le_bytes().repeat(HOP * 2));
+    }
+    let head = 1200i16.to_le_bytes().repeat(11 * RATE * 2);
+    let plan = Plan::new(&tail, &head, 10 * RATE).unwrap();
+    assert_eq!(plan.info["style"], "overlap");
+    assert_eq!(plan.frames, 8 * RATE);
+    assert_eq!((plan.leading, plan.trailing), (0, 0));
+    assert!(plan.retimed.is_none());
+    assert_eq!(plan.info["matched"], false);
+    assert!(plan.info["bpm_in"].is_null());
+    let rows = plan.info["envelope"].as_array().unwrap();
+    assert!(rows[25][5].as_f64().unwrap() > 0.4);
+    assert!(rows[75][4].as_f64().unwrap() > 0.4);
+    assert!(rows[50][0].as_f64().unwrap() > 0.8 && rows[50][1].as_f64().unwrap() > 0.8);
+    assert_eq!(rows[50][3], 0.);
+    assert!(rows[85][3].as_f64().unwrap() > 0.9);
+    assert!(Plan::new(&tail, &head, 7 * RATE).unwrap().sweep.is_none());
+}
+
+#[test]
+fn an_earlier_verse_needs_local_confirmation_for_a_long_overlap() {
+    let edge = |level| Edge {
+        pcm: &[],
+        levels: vec![level; 1600],
+        bass: vec![100.; 1600],
+        treble: vec![100.; 1600],
+        quiet: 0,
+    };
+    let old = edge(3000.);
+    let mut new = edge(1200.);
+    let verse = Rhythm {
+        beat: 50.,
+        hits: (10..800).step_by(50).collect(),
+        accents: vec![1.; 16],
+    };
+    let chosen = |head: &Edge<'_>| quiet_overlap(&old, head, &verse, 10 * RATE);
+    assert!(chosen(&new).is_none());
+    for i in (10..800).step_by(50) {
+        new.levels[i] = 2400.;
+    }
+    assert_eq!(chosen(&new), Some((8 * RATE, Some(120))));
+    new.levels.fill(1200.);
+    for i in (10..800).step_by(40) {
+        new.levels[i] = 2400.;
+    }
+    assert!(chosen(&new).is_none());
 }

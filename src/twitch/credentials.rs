@@ -7,6 +7,30 @@ use std::{fs, io::ErrorKind, path::Path};
 use crate::vault;
 pub(super) use crate::vault::read;
 
+// Optional for a user's own confidential app. Never store this in
+// player.json or the legacy token file. A grant can rotate independently.
+pub(super) fn secret(path: &Path, id: &str) -> Result<Option<String>> {
+    let saved = vault::read(&path.with_file_name("twitch-client"))?;
+    Ok(saved
+        .filter(|data| data["client_id"] == id)
+        .and_then(|data| data["secret"].as_str().map(str::to_owned)))
+}
+
+pub(super) fn set_secret(path: &Path, id: &str, value: &str) -> Result<()> {
+    let key = path.with_file_name("twitch-client");
+    if value.is_empty() {
+        return vault::delete(&key);
+    }
+    anyhow::ensure!(
+        value.len() <= 512 && value.bytes().all(|c| c.is_ascii_graphic()),
+        crate::i18n::text(
+            "Проверьте Client Secret Twitch",
+            "Check the Twitch Client Secret"
+        )
+    );
+    vault::write(&key, &serde_json::json!({"client_id":id, "secret":value}))
+}
+
 pub(super) fn legacy(path: &Path) -> Result<Option<Value>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -51,5 +75,6 @@ pub(super) fn save(path: &Path, token: &Value) -> Result<()> {
 
 pub(super) fn clear(path: &Path) -> Result<()> {
     remove_legacy(path)?;
+    vault::delete(&path.with_file_name("twitch-client"))?;
     vault::delete(path)
 }

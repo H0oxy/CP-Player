@@ -1,5 +1,7 @@
 //! Reduce decoded music to the same 8 kHz mono windows as the FFmpeg path.
 //! No work happens inside the hardware callback and no microphone samples enter here.
+use super::analysis::Body;
+
 const RATE: usize = 8000;
 pub(super) const WINDOW: usize = 24 * RATE * 2;
 
@@ -41,6 +43,7 @@ pub(in crate::engine) struct Capture {
     used: usize,
     head: Vec<u8>,
     tail: Vec<u8>,
+    body: Option<Body>,
     written: usize,
 }
 
@@ -52,6 +55,7 @@ impl Capture {
             used: 0,
             head: Vec::new(),
             tail: Vec::new(),
+            body: None,
             written: 0,
         }
     }
@@ -66,6 +70,9 @@ impl Capture {
             } else if self.tail.len() < WINDOW {
                 self.tail.extend_from_slice(&bytes);
             } else {
+                if self.written == 2 * WINDOW {
+                    self.body = Some(Body::new(&self.tail));
+                }
                 let i = self.written % WINDOW;
                 self.tail[i..i + 2].copy_from_slice(&bytes);
             }
@@ -95,6 +102,18 @@ impl Capture {
 
     pub(super) fn complete(&self, seconds: f64) -> bool {
         self.used == 0 && seconds > 0. && (self.written as f64 / 16000. - seconds).abs() <= 1.
+    }
+
+    pub(super) fn profile(mut self, seconds: f64) -> super::Profile {
+        let body = self.body.take();
+        let (head, tail) = self.windows();
+        let mut profile = super::measure(&head, tail.as_deref(), tail.is_none());
+        if profile.needs_body(seconds)
+            && let Some(body) = body
+        {
+            profile.check_body(&body);
+        }
+        profile
     }
 
     pub(super) fn windows(mut self) -> (Vec<u8>, Option<Vec<u8>>) {

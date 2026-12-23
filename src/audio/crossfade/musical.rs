@@ -106,6 +106,86 @@ fn slower_entrance_stays_on_grid_across_the_build_and_bass_swap() {
 }
 
 #[test]
+fn fast_steady_tempo_correction_has_room_for_four_bars() {
+    let old = music(175, true, 1., 1.);
+    let new = music(168, false, 1., 1.);
+    let long = Plan::new(&old, &new, 12 * RATE).unwrap();
+    assert!(
+        long.retimed.is_some() && long.sweep.is_none(),
+        "{}",
+        show(&long)
+    );
+    let beats = long.frames as f64 / RATE as f64 * 168. / 60.;
+    assert!((beats - 16.).abs() < 1., "{}", show(&long));
+    let short = Plan::new(&old, &new, 4 * RATE).unwrap();
+    assert!(short.frames <= 4 * RATE && short.source_frames() <= 4 * RATE);
+}
+
+#[test]
+fn drifting_half_time_does_not_force_a_late_two_second_handoff() {
+    let old = music(150, true, 1., 1.);
+    let new = music(78, false, 1., 1.);
+    let plan = Plan::new(&old, &new, 12 * RATE).unwrap();
+    assert!(plan.frames >= 5 * RATE, "{}", show(&plan));
+    assert_eq!(plan.info["matched"], false);
+    assert!(plan.retimed.is_none());
+    // Ordering must anticipate the competing low end on these grids.
+    let cost = |bass| preview::penalty(Some((150, 78)), None, bass);
+    assert!(cost(80) > cost(0));
+}
+
+#[test]
+fn sustained_level_changes_are_spread_across_the_rendered_handoff() {
+    // Isolate the sources on opposite channels. Alternate polarity to
+    // exercise the upper band and hold it steady to test the bass path.
+    for alternate in [true, false] {
+        let signal = |level: i16, channel: usize| {
+            let mut pair = [0; FRAME * 2];
+            for (i, frame) in pair.as_chunks_mut::<FRAME>().0.iter_mut().enumerate() {
+                let value = if i == 1 && alternate { -level } else { level };
+                frame[channel..channel + 2].copy_from_slice(&value.to_le_bytes());
+            }
+            pair.repeat(5 * RATE)
+        };
+        for (from, to) in [(1200, 12000), (12000, 1200)] {
+            let old = signal(from, 0);
+            let new = signal(to, 2);
+            let mut plan = Plan::new(&old, &new, 5 * RATE).unwrap();
+            assert_eq!(plan.frames, 5 * RATE);
+            let mut previous = Buffers::default();
+            previous
+                .pcm
+                .extend(&old[old.len() - plan.target() * FRAME..]);
+            let next = Playback::new();
+            next.volume(1., 1.);
+            let mut buf = next.buffers.lock();
+            plan.transfer(&mut previous, &mut buf, new.into()).unwrap();
+
+            let mut power = vec![f64::from(from).powi(2); 5];
+            let mut block = [0i16; 2 * RATE / 10];
+            for _ in 0..50 {
+                assert_eq!(buf.render(&mut block), RATE / 10);
+                power.push(
+                    block.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / (RATE / 10) as f64,
+                );
+            }
+            power.extend([f64::from(to).powi(2); 5]);
+            // Compare consecutive half-second RMS windows every 100 ms.
+            let jump = power
+                .windows(10)
+                .map(|w| {
+                    (10. * (w[..5].iter().sum::<f64>() / w[5..].iter().sum::<f64>()).log10()).abs()
+                })
+                .fold(0., f64::max);
+            assert!(
+                jump < 4.0,
+                "{from} -> {to}, alternate {alternate}: {jump:.2} dB"
+            );
+        }
+    }
+}
+
+#[test]
 fn quiet_release_and_strong_intro_exchange_bass_over_about_two_bars() {
     let old = music(175, true, 0.5, 0.09);
     let new = music(174, false, 0.9, 1.);
@@ -212,6 +292,11 @@ fn soft_entrance_opens_through_lowpass() {
     let new = music(114, false, 0.25, 1.);
     let auto = Plan::new(&old, &new, 6 * RATE).unwrap();
     assert_eq!(auto.info["style"], "lowpass", "{}", show(&auto));
+    // Neither part should finish its volume change halfway through
+    // the filter sweep. Both sides still have room to move.
+    let rows = auto.info["envelope"].as_array().unwrap();
+    assert!(rows[25][1].as_f64().unwrap() < 0.65);
+    assert!(rows[75][0].as_f64().unwrap() < 0.65);
 }
 
 #[test]

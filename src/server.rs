@@ -30,6 +30,8 @@ use tokio_util::io::ReaderStream;
 use crate::{App, audio, engine::Engine, music, store};
 
 mod jam;
+mod mix_preview;
+mod spotify;
 
 // A watch receiver can skip notifications. Keep the actual events together
 // with the cursor, so a slow widget and a reconnect both replay the same tail.
@@ -90,6 +92,10 @@ impl OrderEvents {
 
     // Audio transitions never serialize JSON or wait for a browser. Each
     // subscriber builds only the latest snapshot when it is ready to read.
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.state.subscribe()
+    }
+
     pub fn state_changed(&self) {
         let _ = self.state.send(());
     }
@@ -112,15 +118,21 @@ struct Server {
     save_scheduled: Arc<AtomicBool>,
     searches: Arc<Mutex<VecDeque<Search>>>,
     bridge_setup: Arc<tokio::sync::Mutex<()>>,
+    preview_slot: Arc<Semaphore>,
+    previews: mix_preview::Previews,
+    spotify: spotify::State,
 }
 
 impl Server {
     fn new(app: App) -> Self {
         Self {
+            spotify: spotify::State::default(),
+            previews: Default::default(),
             app,
             save_scheduled: Arc::default(),
             searches: Arc::default(),
             bridge_setup: Arc::default(),
+            preview_slot: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -230,6 +242,24 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/studio.js"),
+                )
+            }),
+        )
+        .route(
+            "/spotify.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/spotify.js"),
+                )
+            }),
+        )
+        .route(
+            "/mix-preview.js",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/mix-preview.js"),
                 )
             }),
         )
@@ -949,6 +979,12 @@ async fn wrapped_png(
 async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     let cmd = d["cmd"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
     let app = &server.app;
+    if cmd.starts_with("spotify_") {
+        return Ok(spotify::command(&server, &d).await);
+    }
+    if matches!(cmd, "mix_preview" | "play_transition") {
+        return Ok(mix_preview::show(&server, &d).await);
+    }
     if matches!(cmd, "open_track" | "jam") {
         return Ok(jam::current(&server, &d).await);
     }
@@ -956,13 +992,14 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
         return Ok(jam::add(&server, &d));
     }
     if matches!(cmd, "harmonic_start" | "harmonic_cancel" | "harmonic_off") {
-        let result = {
+        if d["instance"] != app.inner.lock().instance {
+            return Ok(error(restarted()));
+        }
+        let result = if cmd == "harmonic_start" {
+            Engine::harmonic_enable(&app.inner, text(&d["pid"])).await
+        } else {
             let mut e = app.inner.lock();
-            if d["instance"] != e.instance {
-                return Ok(error(restarted()));
-            }
             match cmd {
-                "harmonic_start" => e.harmonic_start(app.inner.clone(), text(&d["pid"])),
                 "harmonic_off" => e.harmonic_off(text(&d["pid"])),
                 _ => e.harmonic_cancel(d["job"].as_u64().unwrap_or_default()),
             }
@@ -1420,9 +1457,15 @@ fn apply_listing(
     (title, mut tracks, many, truncated): (String, Vec<Value>, bool, bool),
 ) -> Json<Value> {
     let found = tracks.len();
-    let blacklist = store::Blacklist::new(&app.inner.lock().s);
-    tracks.retain(|t| blacklist.reason(t).is_none());
     let mut e = app.inner.lock();
+    if source.starts_with("https://open.spotify.com/") && Server::route(&e) != settings {
+        return error(crate::i18n::text(
+            "Источники музыки изменились. Повторите импорт",
+            "Music sources changed. Import again.",
+        ));
+    }
+    let blacklist = store::Blacklist::new(&e.s);
+    tracks.retain(|t| blacklist.reason(t).is_none());
     if tracks.is_empty() {
         let Some(p) = e.lib.get(pid) else {
             return error(crate::i18n::text(

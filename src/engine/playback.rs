@@ -1,8 +1,13 @@
 use super::*;
 use music::timing;
 
+mod auto;
 mod crossfade;
+pub(super) use auto::AutoMix;
+pub(crate) use auto::AutoSource;
+mod endings;
 pub(super) use crossfade::PendingMix;
+pub(super) use endings::Endings;
 
 pub(super) struct Start {
     capture: Option<super::harmonic::Capture>,
@@ -249,7 +254,7 @@ pub(super) async fn prepare_head(
                         start.live_gain.as_ref(),
                     );
                     e.play_now(id);
-                    e.playback.resume_fade(fade);
+                    e.playback.start_priority(fade);
                 }
                 e.current.as_mut().unwrap().ready = item.ready;
                 e.prepared = Some(start);
@@ -322,10 +327,21 @@ async fn attempt(
     item: Entry,
     last_try: bool,
 ) -> Result<(), Failure> {
-    let (start, requested) = {
+    let (start, requested, natural) = {
         let mut e = inner.lock();
-        (e.prepared.take(), e.position)
+        (
+            e.prepared.take(),
+            e.position,
+            e.natural_intro_for == Some(item.id),
+        )
     };
+    let mut start = match start {
+        Some(ready) => ready,
+        None => prepare(inner, &item, requested, last_try).await?,
+    };
+    if natural {
+        crossfade::apply_natural_intro(inner, generation, &item, &mut start).await;
+    }
     let Start {
         mut capture,
         pcm,
@@ -337,15 +353,13 @@ async fn attempt(
         gain,
         live_gain,
         seek,
-    } = match start {
-        Some(ready) => ready,
-        None => prepare(inner, &item, requested, last_try).await?,
-    };
+    } = start;
     let (cache, settings, playback) = {
         let mut e = inner.lock();
         if e.generation != generation {
             return Ok(());
         }
+        e.natural_intro_for = None;
         let alternate = policy(&item, &track, expected, &e.s)?;
         if alternate && item.alternative.is_none() {
             e.notice(crate::i18n::text(
@@ -393,9 +407,9 @@ async fn attempt(
         gain,
         probed: Default::default(),
     };
+    let confirmed = Notify::new();
     let play = async {
-        let overlap = crossfade::reserve(&item, &settings);
-        playback.reserve_tail(overlap);
+        inner.lock().reserve_mix();
         let mut out = pcm
             .play(
                 playback.clone(),
@@ -414,21 +428,55 @@ async fn attempt(
                 },
             )
             .await?;
+        let mut length = expected;
+        if length <= 0. {
+            // A successful decoder EOF by itself may be a short transfer.
+            // Accept late metadata or a verified cache copy while the last
+            // frames are still playing, without delaying the output.
+            length = backup.duration();
+            if length <= 0. {
+                inner.lock().soften_automatic_end();
+                loop {
+                    tokio::select! {
+                        done = out.finish() => {
+                            done?;
+                            return Ok(false);
+                        }
+                        _ = confirmed.notified(), if backup.probed.get().is_none() => {}
+                        _ = cache.wait_for_file(&key) => {}
+                    }
+                    length = backup.duration();
+                    if length > 0. {
+                        break;
+                    }
+                }
+            }
+            // If late confirmation exposes a short stream, let all the
+            // validated frames play before retrying from the device cursor.
+            let decoded = seek + playback.decoded();
+            if let Err(error) = crate::media::check_duration(decoded, length) {
+                out.finish().await?;
+                return Err(error);
+            }
+            // A shorter estimate must not shorten the measured profile or
+            // the overlap budget when the live decoder reached further.
+            length = length.max(decoded);
+        }
         if let Some(tap) = capture.take() {
             let db = inner.lock().profiles.clone();
-            db.learn(key.clone(), expected, tap);
+            db.learn(key.clone(), length, tap);
         }
         let mix_settings = {
             let mut e = inner.lock();
             if e.generation != generation {
-                return Ok(());
+                return Ok(true);
             }
-            if expected > 0. {
-                e.draining = true;
-                e.changed.notify_one();
+            if expected <= 0. {
+                e.current.as_mut().unwrap().meta["duration"] = json!(length);
             }
-            let mix = expected > 0.
-                && crossfade::seconds(&item, &e.s) > 0.
+            e.draining = true;
+            e.changed.notify_one();
+            let mix = (e.auto_mix.is_some() || crossfade::seconds(&item, &e.s) > 0.)
                 && ["device_self", "device_stream", "music_proxy"]
                     .iter()
                     .all(|k| e.s[*k] == settings[*k]);
@@ -438,20 +486,20 @@ async fn attempt(
             mix.then(|| e.s.clone())
         };
         if let Some(mix) = mix_settings {
-            if crossfade::drain(inner, generation, &mix, out, &playback, expected - seek).await? {
-                return Ok(());
+            if crossfade::drain(inner, generation, &mix, out, &playback, length - seek).await? {
+                if expected <= 0.
+                    && let Some(copy) = cache.file(&key)
+                    && crate::media::check_duration(copy.seconds, length).is_err()
+                {
+                    cache.invalidate(&key);
+                }
+                return Ok(true);
             }
         } else {
             out.finish().await?;
         }
-        crate::media::check_duration(
-            seek + playback.played(),
-            if expected > 0. {
-                expected
-            } else {
-                backup.duration()
-            },
-        )
+        crate::media::check_duration(seek + playback.played(), length)?;
+        Ok(false)
     };
     tokio::pin!(play);
     // Fast starts defer the full download until the first output. A slow
@@ -484,9 +532,9 @@ async fn attempt(
     let probe = async {
         // Give the independent cache copy a head start. Ask for metadata in
         // parallel with playback if a duration is still missing.
-        sleep(Duration::from_secs(2)).await;
-        if let Some(copy) = cache.file(&key) {
-            return Some(copy.seconds);
+        tokio::select! {
+            copy = cache.wait_for_file(&key) => return Some(copy.seconds),
+            _ = sleep(Duration::from_secs(2)) => {}
         }
         music::meta(string(&track.meta, "url"), string(&settings, "music_proxy"))
             .await
@@ -496,13 +544,14 @@ async fn attempt(
     };
     tokio::pin!(probe);
     let mut started = false;
-    let result = loop {
+    let result: Result<bool> = loop {
         tokio::select! {
             biased;
             _=&mut first, if !started=>started=true,
             result=&mut play=>break result,
             duration=&mut probe, if expected<=0. && backup.probed.get().is_none()=> {
                 let _ = backup.probed.set(duration);
+                confirmed.notify_one();
                 if let Some(seconds) = duration {
                     let mut e = inner.lock();
                     if e.generation == generation && let Some(current) = &mut e.current {
@@ -517,6 +566,11 @@ async fn attempt(
         && crate::media::check_duration(copy.seconds, seconds).is_err()
     {
         cache.invalidate(&key);
+    }
+    if matches!(result, Ok(true)) {
+        // The handoff has already verified the full source including
+        // unplayed trailer frames. The old device clock stops at the join.
+        return Ok(());
     }
     if let Err(err) = result {
         if err.is::<crate::audio::StreamUnavailable>() {
@@ -634,12 +688,17 @@ pub(super) async fn play_current(inner: &Shared, generation: u64) -> Option<(u64
                     let target = e
                         .target()
                         .filter(|_| e.selection.as_ref().is_none_or(|s| e.valid_choice(s)));
+                    let marked = target.is_none() && crossfade::marked_successor(&mut e);
                     e.finish(true);
                     if let Some(token) = target {
                         if e.current.is_none() {
                             e.take_next();
                         }
                         return Some((token, e.generation));
+                    }
+                    if marked && e.current.is_none() {
+                        e.take_next();
+                        e.natural_intro_for = e.current.as_ref().map(|current| current.id);
                     }
                 }
                 Err(Failure::Rejected(reason)) => e.failed(&reason),

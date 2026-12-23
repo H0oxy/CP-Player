@@ -27,16 +27,57 @@ async fn crossfade_reuses_the_output_counts_the_intro_and_survives_pause() {
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(1)
         .clamp(1, crate::audio::crossfade::MAX_SECONDS);
-    check_overlap(seconds, true).await;
+    check_overlap(seconds, true, QueueSetup::Ready).await;
 }
 
 #[tokio::test]
-#[ignore = "Checks automatic switching without analysis on muted Windows outputs"]
-async fn crossfade_plain_keeps_the_intro_and_skips_analysis() {
-    check_overlap(5, false).await;
+#[ignore = "Checks ordinary switching on muted Windows outputs"]
+async fn crossfade_plain_keeps_the_short_intro_and_skips_tempo_analysis() {
+    check_overlap(5, false, QueueSetup::Ready).await;
 }
 
-async fn check_overlap(seconds: u32, smart: bool) {
+#[tokio::test]
+#[ignore = "Verifies a late duration, 8.6 s runout and 0.8 s intro on muted Windows outputs"]
+async fn crossfade_before_quiet_end_with_unknown_initial_duration() {
+    for smart in [false, true] {
+        check_overlap(8, smart, QueueSetup::QuietEnd).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "Checks an incoming track with no duration and a stalled full download on muted outputs"]
+async fn crossfade_can_use_a_decoded_intro_before_the_incoming_duration_is_known() {
+    for smart in [false, true] {
+        check_overlap(8, smart, QueueSetup::UnknownNext).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "Checks both saved marks and natural EOF without an overlap on muted Windows audio"]
+async fn crossfade_honors_confirmed_marks_even_when_the_old_track_is_too_short() {
+    check_overlap(8, true, QueueSetup::Marked).await;
+    check_overlap(3, true, QueueSetup::NoOverlap).await;
+}
+
+#[tokio::test]
+#[ignore = "Changes the queue during playback on muted Windows outputs"]
+async fn crossfade_replans_after_late_arrival_and_reorder() {
+    check_overlap(3, true, QueueSetup::Late).await;
+    check_overlap(3, false, QueueSetup::Reorder).await;
+}
+
+#[derive(PartialEq)]
+enum QueueSetup {
+    Ready,
+    Late,
+    Reorder,
+    QuietEnd,
+    UnknownNext,
+    Marked,
+    NoOverlap,
+}
+
+async fn check_overlap(seconds: u32, smart: bool, setup: QueueSetup) {
     let duration = seconds * 3;
     let dir = tempfile::tempdir().unwrap();
     let (app, mut replies) = App::new(dir.path());
@@ -44,64 +85,190 @@ async fn check_overlap(seconds: u32, smart: bool) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let a = format!("{base}/a.wav");
     let b = format!("{base}/b.wav");
+    let unknown = setup == QueueSetup::UnknownNext;
+    let quiet = unknown || matches!(setup, QueueSetup::QuietEnd | QueueSetup::Marked);
+    let marked = unknown || matches!(setup, QueueSetup::Marked | QueueSetup::NoOverlap);
+    let short = setup == QueueSetup::NoOverlap;
+    let length = move |incoming: bool| if short && !incoming { 1 } else { duration };
     let routes = Router::new().route(
         "/{name}",
         get(
             move |axum::extract::Path(name): axum::extract::Path<String>,
                   headers: axum::http::HeaderMap| async move {
                 let channel = usize::from(name == "b.wav");
-                let mut bytes = wav(44100 * duration);
+                let mut bytes = wav(44100 * length(channel == 1));
                 for (i, pair) in bytes[44..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    if channel == 1 && i < 8820 {
+                    let intro = if marked {
+                        242550
+                    } else if quiet {
+                        35280
+                    } else {
+                        8820
+                    };
+                    let low = channel == 1 && i < intro
+                        || quiet && channel == 0 && i >= 44100 * duration as usize - 379260;
+                    if low && !marked {
                         continue;
                     }
+                    // Above the digital silence gate. Only the marked
+                    // fixtures have a confirmed low-level lead-in.
+                    let amplitude = if low { 550. } else { 8500. };
                     let phase =
                         i as f64 * std::f64::consts::TAU * if channel == 0 { 440. } else { 880. }
                             / 44100.;
                     pair[channel * 2..channel * 2 + 2]
-                        .copy_from_slice(&((phase.sin() * 8500.) as i16).to_le_bytes());
+                        .copy_from_slice(&((phase.sin() * amplitude) as i16).to_le_bytes());
+                }
+                if unknown && channel == 1 {
+                    use futures_util::{StreamExt, stream};
+                    // The decoder has the lead-in and over 16 seconds of
+                    // music, but the independent cache cannot finish yet.
+                    bytes.truncate(44 + 44100 * 4 * 22);
+                    let body = stream::once(async { Ok::<_, std::io::Error>(bytes) })
+                        .chain(stream::pending());
+                    return axum::response::Response::builder()
+                        .header("Content-Type", "audio/wav")
+                        .body(axum::body::Body::from_stream(body))
+                        .unwrap();
                 }
                 wav_response(headers, &bytes)
             },
         ),
     );
     let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-    {
+    let late = {
         let mut e = app.inner.lock();
         e.s["volume_self"] = json!(0.);
         e.s["volume_stream"] = json!(0.);
         e.s["crossfade_seconds"] = json!(if smart { seconds } else { 0 });
         e.s["switch_fade_ms"] = json!(seconds.min(5) * 1000);
-        e.s["normalize"] = json!(seconds > 1);
+        e.s["normalize"] = json!(seconds > 1 && !marked);
         e.s["device_stream"] = json!(crate::audio::devices()[0]);
-        let mut old = regression::local(&mut e, Origin::Manual, a.clone());
-        let mut new = regression::local(&mut e, Origin::Manual, b.clone());
-        for item in [&mut old, &mut new] {
+        let local = |e: &mut Engine, url: String| {
+            let duration = if unknown && url == b {
+                0
+            } else {
+                length(url != a)
+            };
+            let mut item = regression::local(e, Origin::Manual, url);
             item.meta["duration"] = json!(duration);
             let ready = Arc::get_mut(&mut item.ready).unwrap().get_mut().unwrap();
             Arc::get_mut(ready.as_mut().unwrap()).unwrap().meta["duration"] = json!(duration);
+            item
+        };
+        let mut old = local(&mut e, a.clone());
+        if quiet {
+            old.meta["mix_outro"] = json!(8.6);
+        }
+        if setup == QueueSetup::QuietEnd {
+            old.meta["duration"] = json!(0);
+            let ready = Arc::get_mut(&mut old.ready).unwrap().get_mut().unwrap();
+            Arc::get_mut(ready.as_mut().unwrap()).unwrap().meta["duration"] = json!(0);
+        }
+        let mut new = local(&mut e, b.clone());
+        if marked {
+            new.meta["mix_intro"] = json!(5.5);
         }
         e.select_entry(old, 0.);
-        e.orders.push_back(new);
-    }
+        if setup == QueueSetup::Reorder {
+            let other = local(&mut e, format!("{base}/c.wav"));
+            e.orders.push_back(other);
+        }
+        if setup == QueueSetup::Late {
+            Some(new)
+        } else {
+            e.orders.push_back(new);
+            None
+        }
+    };
     let worker = tokio::spawn(run(app.inner.clone()));
     let before = live(&app.inner, &a).await;
+    if short {
+        let after = live(&app.inner, &b).await;
+        assert!(!after.crossfade_active());
+        let start = app.inner.lock().position;
+        assert!(
+            (start - 5.46).abs() < 0.011,
+            "natural EOF started at {start}"
+        );
+        timeout(Duration::from_secs(6), async {
+            while app.inner.lock().current.is_some() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!((after.played() + start - f64::from(duration)).abs() < 0.04);
+        assert_eq!(app.inner.lock().previous.len(), 2);
+        worker.abort();
+        server.abort();
+        return;
+    }
+    if matches!(setup, QueueSetup::Late | QueueSetup::Reorder) {
+        sleep(Duration::from_millis(1200)).await;
+        let mut e = app.inner.lock();
+        assert!(e.draining);
+        if setup == QueueSetup::Reorder {
+            e.orders.swap(0, 1);
+        } else {
+            e.orders.push_back(late.unwrap());
+        }
+        e.wake();
+    }
     // Steady tones with no pulse or dynamics use the five-second blend.
     let expected = seconds.min(5);
-    sleep(Duration::from_secs(u64::from(duration - expected - 2))).await;
+    let wait = duration - expected - 2 - if quiet { 8 } else { 0 };
+    sleep(Duration::from_secs(u64::from(wait))).await;
+    if quiet {
+        assert!((app.inner.lock().current.as_ref().unwrap().duration() - 24.).abs() < 0.05);
+    }
     let after = live(&app.inner, &b).await;
     sleep(Duration::from_millis(330)).await;
-    let overlap = app.inner.lock().last_mix["seconds"]
-        .as_f64()
-        .expect("expected overlap");
+    let overlap = {
+        let e = app.inner.lock();
+        assert_eq!(e.snapshot()["transition_rev"], 1);
+        assert_eq!(e.transition_preview()["rev"], 1);
+        e.last_mix["seconds"].as_f64().expect("expected overlap")
+    };
     let interval = after
         .callback_times(false)
         .0
         .duration_since(before.callback_times(false).1);
     println!("Actual overlap {overlap:.4} s. Last old to first new callback {interval:?}");
     assert!((overlap - f64::from(expected)).abs() < 0.13);
-    assert!((before.played() + overlap - f64::from(duration)).abs() < 0.01);
+    let cut = if quiet {
+        let e = app.inner.lock();
+        let cut = e.last_mix["outro"].as_f64().unwrap();
+        println!(
+            "smart={smart}, join={:.3}, cut={cut:.3}, intro={:.3}",
+            before.played(),
+            e.position
+        );
+        let (expected_cut, expected_intro) = if marked { (8.44, 5.46) } else { (8.56, 0.76) };
+        assert!((cut - expected_cut).abs() < 0.011);
+        assert!((e.position - expected_intro).abs() < 0.011);
+        assert_eq!(e.last_mix["intro"].as_f64(), Some(e.position));
+        if unknown {
+            assert!(e.cache.file(&url_key(&b)).is_none());
+            assert_eq!(e.current.as_ref().unwrap().duration(), 0.);
+            assert!(e.position + 3. * overlap <= 22.);
+        }
+        cut
+    } else {
+        0.
+    };
+    assert!((before.played() + overlap + cut - f64::from(duration)).abs() < 0.01);
     assert!(interval < Duration::from_millis(100));
+    if setup != QueueSetup::Ready {
+        assert!(after.crossfade_active());
+        assert_eq!(
+            app.inner.lock().orders.len(),
+            usize::from(setup == QueueSetup::Reorder)
+        );
+        worker.abort();
+        server.abort();
+        return;
+    }
     let paused = {
         let mut e = app.inner.lock();
         if smart {
@@ -999,6 +1166,28 @@ async fn five_cold_copies() {
         start.elapsed().as_millis()
     );
     assert!(peak >= 4, "expected overlapping transfers, got {peak}");
+    // Measure the five silent copies after the origin has gone offline.
+    {
+        let mut e = app.inner.lock();
+        let current = e.entry(
+            Origin::Manual,
+            json!({"url":"https://example.test/current"}),
+            String::new(),
+        );
+        e.select_entry(current, 0.);
+        let next = e.lookahead();
+        e.prepare_endings(&next);
+    }
+    timeout(Duration::from_secs(8), async {
+        while !urls
+            .iter()
+            .all(|url| app.inner.lock().endings.seconds(&url_key(url)) >= 2.98)
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 // Both a premature EOF and a connection that stops sending bytes must

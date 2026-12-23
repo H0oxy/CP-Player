@@ -66,6 +66,10 @@ fn device(name: &str) -> Result<Device> {
         })
 }
 
+pub(crate) fn pcm_bytes(seconds: f64) -> usize {
+    (seconds * RATE as f64).round() as usize * FRAME
+}
+
 pub fn pcm_time(bytes: usize) -> (f64, bool) {
     (
         (bytes / FRAME) as f64 / RATE as f64,

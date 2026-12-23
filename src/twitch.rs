@@ -7,7 +7,7 @@ mod redemptions;
 #[cfg(test)]
 mod tests;
 
-use self::api::{Api, REWARDS};
+use self::api::{Api, ClientIssue, REWARDS};
 use self::redemptions::Pending;
 use crate::Shared;
 use anyhow::{Context, Result, bail, ensure};
@@ -68,6 +68,7 @@ struct State {
     api: Option<Arc<Api>>,
     session: Option<JoinHandle<()>>,
     busy: bool,
+    client_issue: Option<ClientIssue>,
     online: bool,
     chat_online: bool,
     points_retry: Option<Arc<Notify>>,
@@ -169,6 +170,8 @@ impl Twitch {
         let login = s.api.as_ref().map_or("", |api| api.login.as_str());
         json!({
             "login":login, "online":s.online, "busy":s.busy, "code":s.code, "client_id":client_id,
+            "client_issue":s.client_issue.map(|issue| issue.to_string()),
+            "secret_required":matches!(s.client_issue, Some(ClientIssue::MissingSecret | ClientIssue::InvalidSecret)),
             "chat_access":s.api.as_ref().is_some_and(|a|a.chat), "chat_online":s.chat_online,
             "role_scopes":s.api.as_ref().map(|a| &a.granted),
             "rewards":s.rewards.iter().map(reward_view).collect::<Vec<_>>(),
@@ -200,6 +203,7 @@ impl Twitch {
             return;
         }
         state.busy = true;
+        state.client_issue = None;
         let this = self.clone();
         state.session = Some(tokio::spawn(async move {
             let result = this.connect(cid, interactive).await;
@@ -207,26 +211,38 @@ impl Twitch {
                 let mut s = this.state.lock();
                 s.busy = false;
                 s.code = Value::Null;
+                s.client_issue = result
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<ClientIssue>())
+                    .copied();
                 if let Ok(api) = &result {
                     s.api = api.clone();
                 }
             }
             match result {
                 Ok(Some(api)) => {
-                    tokio::select! {
-                        _ = this.listen(&api) => (),
+                    let issue = tokio::select! {
+                        _ = this.listen(&api) => None,
                         _ = this.chat_loop(&api) => unreachable!(),
-                        _ = this.check_token(&api) => (),
+                        result = this.check_token(&api) => result,
                         _ = this.send_loop(&api) => unreachable!(),
                         _ = this.persist_login(&api) => unreachable!(),
-                    }
-                    // Login was revoked. Drop the socket, queued checks and account
-                    // before allowing another login, even when the network is down.
+                    };
+                    // Stop the expired session before allowing another login.
+                    // A client configuration problem leaves the grant recoverable.
                     let _guard = this.commands.lock().await;
                     let _rotation = this.rotation.lock().await;
                     this.state.lock().session.take();
                     this.engine.lock().cancel_orders();
-                    *this.state.lock() = State::default();
+                    *this.state.lock() = State {
+                        client_issue: issue,
+                        ..State::default()
+                    };
+                    if let Some(problem) = issue {
+                        this.notice(problem);
+                        return;
+                    }
                     if let Err(e) = credentials::clear(&this.path()) {
                         this.notice(e);
                     }
@@ -279,7 +295,7 @@ impl Twitch {
                 })
                 .await;
             match result {
-                Err(e) if !interactive => {
+                Err(e) if !interactive && !e.is::<ClientIssue>() => {
                     if delay == 1 {
                         self.notice(crate::tr!(
                             "Не удалось проверить вход, повторю автоматически: {e}",
@@ -326,7 +342,7 @@ impl Twitch {
         }
     }
 
-    async fn check_token(&self, api: &Api) {
+    async fn check_token(&self, api: &Api) -> Option<ClientIssue> {
         let mut delay = api.validation_delay();
         let mut retrying = false;
         loop {
@@ -336,8 +352,11 @@ impl Twitch {
                     delay = api.validation_delay();
                     retrying = false;
                 }
-                Ok(false) => return,
+                Ok(false) => return None,
                 Err(e) => {
+                    if let Some(issue) = e.downcast_ref::<ClientIssue>() {
+                        return Some(*issue);
+                    }
                     if !retrying {
                         retrying = true;
                         self.notice(crate::tr!(
@@ -508,7 +527,21 @@ impl Twitch {
         let _guard = self.commands.lock().await;
         match d["cmd"].as_str().unwrap_or("") {
             "tw_login" => {
-                if let Some(cid) = d["client_id"].as_str() {
+                if let Some(secret) = d["client_secret"].as_str() {
+                    let id = self.client_id();
+                    let issue = self.state.lock().client_issue;
+                    ensure!(
+                        !id.is_empty()
+                            && d["client_id"] == id
+                            && d["instance"] == self.engine.lock().instance
+                            && matches!(
+                                issue,
+                                Some(ClientIssue::MissingSecret | ClientIssue::InvalidSecret)
+                            ),
+                        crate::i18n::text("Обновите вкладку Twitch", "Refresh the Twitch tab")
+                    );
+                    credentials::set_secret(&self.path(), &id, secret.trim())?;
+                } else if let Some(cid) = d["client_id"].as_str() {
                     self.change_id(cid).await?;
                 }
                 ensure!(

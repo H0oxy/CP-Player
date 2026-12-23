@@ -32,6 +32,28 @@ fn quiet_and_loud_stereo_converge_without_changing_phase() {
 }
 
 #[test]
+fn protecting_a_lead_defers_only_the_initial_boost() {
+    let mut gain = Level::default();
+    gain.protect_lead(2 * RATE);
+    for i in 0..4 * RATE {
+        let frame = tone(i, 1000., -26.);
+        assert_eq!(gain.apply(frame), frame);
+    }
+    let blocks = gain.blocks;
+    gain.protect_lead(5 * RATE);
+    for i in 0..RATE {
+        gain.apply(tone(i, 1000., -26.));
+    }
+    assert!(gain.blocks > blocks && gain.gain > 1.1 && gain.gain < 3.);
+    let mut loud = Level::default();
+    loud.protect_lead(2 * RATE);
+    for i in 0..RATE {
+        loud.apply(tone(i, 1000., -4.));
+    }
+    assert!(loud.gain < 0.4);
+}
+
+#[test]
 fn noise_does_not_raise_the_gain_and_peaks_are_stereo_linked() {
     let mut processor = Level::default();
     for i in 0..RATE {

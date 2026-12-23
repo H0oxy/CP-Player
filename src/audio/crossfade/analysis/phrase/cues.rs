@@ -1,6 +1,7 @@
 //! Look for a change of arrangement inside each song. A long release
 //! can still have bass after the melody has finished, while the other
 //! recording may repeat its opening figure before the verse arrives.
+use super::super::lead::repeated;
 use super::{Blend, Edge, HOP, Join, RATE, Rhythm, Style, accent_error, balance, rms};
 
 struct Boundary {
@@ -10,12 +11,27 @@ struct Boundary {
     change: f32,
     bright: f32,
     low: f32,
+    repeated: bool,
 }
 
 fn boundaries(edge: &Edge<'_>, grid: &Rhythm, half: usize, head: bool) -> Vec<Boundary> {
     let n = edge.levels.len();
     let mut list = Vec::new();
-    for &at in &grid.hits {
+    // A single missing hit may divide a repeated opening figure. Keep
+    // the same two-beat bound as the outgoing grid and still require
+    // measured matching accents elsewhere in the overlap.
+    let gaps = grid.hits.windows(2).filter_map(|pair| {
+        if !head
+            || (half as f64) < 7. * grid.beat
+            || ((pair[1] - pair[0]) as f64 - 2. * grid.beat).abs() > 2.
+        {
+            return None;
+        }
+        let at = (pair[0] + pair[1]).div_ceil(2);
+        let trim = at.checked_sub(half)?;
+        (trim <= half && trim <= 600 && repeated(&edge.levels[..trim])).then_some(at)
+    });
+    for at in grid.hits.iter().copied().chain(gaps) {
         if at < half || at + half > n {
             continue;
         }
@@ -63,6 +79,7 @@ fn boundaries(edge: &Edge<'_>, grid: &Rhythm, half: usize, head: bool) -> Vec<Bo
             change,
             bright,
             low,
+            repeated: head && repeated(&edge.levels[..trim]),
         });
     }
     list
@@ -132,7 +149,7 @@ pub(super) fn choose(
                 // A spectral opening over a continuing beat is stronger
                 // evidence than a momentary dip in overall level.
                 let brightness = x.bright / x.low.clamp(1., 1.5);
-                let score = x.change
+                let score = x.change - if build && y.repeated { 0.12 } else { 0. }
                     + 1.3 * brightness.min(1.)
                     + 1. / y.change.min(2.)
                     + 0.45 * error
@@ -167,4 +184,33 @@ pub(super) fn choose(
         }
     }
     choice
+}
+
+#[test]
+fn a_missing_anchor_needs_a_repeated_opening_and_two_measured_neighbors() {
+    let mut edge = Edge {
+        pcm: &[],
+        levels: vec![800.; 1600],
+        bass: vec![400.; 1600],
+        treble: vec![100.; 1600],
+        quiet: 0,
+    };
+    edge.levels[700..].fill(1800.);
+    let mut grid = Rhythm {
+        beat: 50.,
+        hits: vec![650, 750],
+        accents: vec![1., 1.],
+    };
+    let found = |edge: &Edge<'_>, grid: &Rhythm| {
+        boundaries(edge, grid, 400, true)
+            .iter()
+            .any(|b| b.at == 700)
+    };
+    assert!(!found(&edge, &grid));
+    for i in [3, 35, 91, 153, 185, 241] {
+        edge.levels[i..i + 5].fill(1350.);
+    }
+    assert!(found(&edge, &grid));
+    grid.hits[1] += 5;
+    assert!(!found(&edge, &grid));
 }

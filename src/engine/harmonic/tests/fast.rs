@@ -6,6 +6,139 @@ use axum::{
 };
 
 #[tokio::test]
+async fn unknown_duration_uses_verified_end_to_extend_an_opening_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Profiles::load(dir.path());
+    let key = "test";
+    let initial = Profile {
+        bpm: Some(120),
+        intro: Some(2),
+        ..Default::default()
+    };
+    db.insert(key, 0., initial);
+    for seconds in [0., 28.] {
+        let mut tap = db.capture(key, 0.).unwrap();
+        let silence = vec![0; 44100 * 4];
+        for _ in 0..24 {
+            tap.feed(&silence);
+        }
+        tap.feed(&777i16.to_le_bytes().repeat(44100 * 2 * 3));
+        tap.feed(&silence);
+        db.learn(key.into(), seconds, tap);
+        db.shutdown().await;
+        let profile = db.get(key, 28.).unwrap();
+        assert_eq!(profile.intro, initial.intro);
+        assert_eq!(profile.bpm, initial.bpm);
+        assert_eq!(profile.outro, (seconds > 0.).then_some(10));
+    }
+}
+
+#[tokio::test]
+async fn cached_tempo_is_usable_until_one_complete_playback_upgrades_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "older";
+    let audio = synthetic([261.63, 329.63, 392.], 120, 0, 0);
+    let current = measure(&audio, None, true);
+    assert!(current.detailed());
+    let mut saved = json!(current);
+    saved.as_object_mut().unwrap().remove("measurement_version");
+    saved["bpm"] = json!(90);
+    let earlier: Profile = serde_json::from_value(saved).unwrap();
+    assert!(earlier.valid_values());
+    let db = Profiles::load(dir.path());
+    db.insert(key, 12., earlier);
+    db.shutdown().await;
+
+    let db = Profiles::load(dir.path());
+    assert_eq!(db.get(key, 12.), Some(earlier));
+    assert!(!earlier.detailed());
+    assert!(
+        earlier
+            .annotate(json!({}))
+            .get("measurement_version")
+            .is_none()
+    );
+    let mut tap = db.capture(key, 12.).unwrap();
+    let mut stereo = Vec::with_capacity(44100 * 12 * 4);
+    for frame in 0..44100 * 12 {
+        let i = frame * 8000 / 44100 * 2;
+        stereo.extend_from_slice(&[audio[i], audio[i + 1], audio[i], audio[i + 1]]);
+    }
+    tap.feed(&stereo);
+    db.learn(key.into(), 12., tap);
+    db.shutdown().await;
+
+    let fresh = Profiles::load(dir.path());
+    let upgraded = fresh.get(key, 12.).unwrap();
+    assert_eq!(upgraded.bpm, Some(120));
+    assert!(upgraded.detailed());
+    assert!(fresh.capture(key, 12.).is_none());
+}
+
+#[tokio::test]
+async fn middle_tempo_is_learned_once_without_inventing_a_pulse_at_the_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Profiles::load(dir.path());
+    let edge = 800i16.to_le_bytes().repeat(24 * 8000);
+    let silent_grid = measure(&edge, Some(&edge), false);
+    assert!(silent_grid.detailed());
+    assert_eq!(silent_grid.bpm, None);
+    for (key, beat) in [("pulsed", true), ("flat", false)] {
+        db.insert(key, 76., silent_grid);
+        let mut tap = db.capture(key, 76.).expect("missing track tempo");
+        let flat = 800i16.to_le_bytes().repeat(44100 * 2);
+        for i in 0..76 {
+            if beat && (24..48).contains(&i) {
+                let mut second = flat.clone();
+                for frame in [0, 11025, 22050, 33075] {
+                    second[4 * frame..][..4 * 1600].fill(42);
+                }
+                for part in second.chunks(1999) {
+                    tap.feed(part);
+                }
+            } else {
+                tap.feed(&flat);
+            }
+        }
+        db.learn(key.into(), 76., tap);
+        db.shutdown().await;
+        let reopened = Profiles::load(dir.path());
+        let learned = reopened.get(key, 76.).unwrap();
+        assert_eq!(learned.bpm, beat.then_some(120));
+        assert_eq!(learned.head, silent_grid.head);
+        assert_eq!(learned.tail, silent_grid.tail);
+        assert!(reopened.capture(key, 76.).is_none());
+    }
+}
+
+#[test]
+fn middle_tempo_requires_a_local_file_and_agreement_across_both_halves() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("unmetered-edges.wav");
+    let flat = 800i16.to_le_bytes().repeat(24 * 8000);
+    for (interval, expected) in [(2000, Some(120)), (2600, None)] {
+        let mut middle = flat.clone();
+        let (first, last) = middle.split_at_mut(12 * 16000);
+        for (half, frames) in [(first, 2000), (last, interval)] {
+            for block in half.chunks_exact_mut(2 * frames) {
+                block[..640].fill(42);
+            }
+        }
+        std::fs::write(&file, wav(&[&flat[..], &middle, &flat].concat())).unwrap();
+        let open = || std::fs::File::open(&file).unwrap();
+        let edges = native::analyze(open(), 72.).unwrap();
+        assert_eq!(edges.bpm, None);
+        assert!(edges.needs_body(72.));
+        assert!(!edges.needs_body(71.));
+        let full = native::analyze_local(open(), 72.).unwrap();
+        assert_eq!(full.bpm, expected);
+        assert_eq!(full.head, edges.head);
+        assert_eq!(full.tail, edges.tail);
+        assert!(!full.needs_body(72.));
+    }
+}
+
+#[tokio::test]
 async fn playback_keeps_only_the_two_edges_and_reuses_them_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let db = Profiles::load(dir.path());

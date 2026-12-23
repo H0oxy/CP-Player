@@ -1,11 +1,78 @@
 use super::*;
 
-#[tokio::test]
-async fn plain_transition_keeps_silent_edges_without_measuring_tempo() {
+#[test]
+fn pause_and_priority_keep_the_current_envelope() {
+    for attack in [true, false] {
+        let p = Playback::new();
+        p.volume(1., 1.);
+        p.buffers
+            .lock()
+            .pcm
+            .extend(12000i16.to_le_bytes().repeat(RATE * 20));
+        if attack {
+            p.soften_start(5000, 10.);
+        } else {
+            p.soften_end(5000);
+        }
+        let n = RATE * if attack { 1 } else { 9 };
+        let mut before = vec![0; n * 2];
+        p.buffers.lock().render(&mut before);
+        let last = before[n * 2 - 1];
+        assert!(last > 4000 && last < 4300);
+        let (elapsed, fade) = p.park();
+        let next = p.successor();
+        next.volume(1., 1.);
+        next.resume_fade(fade);
+        assert_eq!(elapsed, n as f64 / RATE as f64);
+        next.buffers
+            .lock()
+            .pcm
+            .extend(12000i16.to_le_bytes().repeat((RATE * 10 - n) * 2));
+        next.soften_end(5000);
+        let mut first = [0; 2];
+        next.buffers.lock().render(&mut first);
+        assert!(last.abs_diff(first[0]) <= 1, "{last} to {first:?}");
+        let mut priority = next.priority_fade(5000, 30., None).unwrap();
+        assert!(first[0].abs_diff(priority.block()([0; 2])[0]) <= 1);
+    }
+}
+
+#[test]
+fn priority_during_an_overlap_continues_the_mixed_signal() {
     let p = Playback::new();
+    p.volume(1., 1.);
+    let mut old = Buffers::default();
+    old.pcm.extend(12000i16.to_le_bytes().repeat(RATE * 10));
+    Plan::plain(5 * RATE)
+        .unwrap()
+        .transfer(
+            &mut old,
+            &mut p.buffers.lock(),
+            8000i16.to_le_bytes().repeat(RATE * 20).into(),
+        )
+        .unwrap();
+    let mut first = vec![0; RATE * 2];
+    p.buffers.lock().render(&mut first);
+    let mut priority = p.priority_fade(5000, 30., None).unwrap();
+    let frames = priority.frames;
+    let mut mix = priority.block();
+    assert!(first.last().unwrap().abs_diff(mix([5000; 2])[0]) <= 1);
+    for _ in 1..frames - 1 {
+        mix([5000; 2]);
+    }
+    assert_eq!(mix([5000; 2]), [5000; 2]);
+}
+
+#[tokio::test]
+async fn plain_transition_keeps_an_unmeasurable_window_without_measuring_tempo() {
+    let p = Playback::new();
+    p.buffers.lock().frames = (RATE * 10) as u64;
     p.buffers.lock().pcm.extend(vec![0; 5 * RATE * FRAME]);
     let head = vec![0; 5 * RATE * FRAME];
-    let plan = p.plan_fade(&head, 5., false).await.unwrap();
+    let plan = p
+        .plan_fade(&head, 5., false, None, CueHints::default())
+        .await
+        .unwrap();
     assert_eq!(plan.frames, 5 * RATE);
     assert_eq!((plan.leading, plan.trailing), (0, 0));
     assert!(plan.info.get("bpm_in").is_none());
@@ -284,11 +351,14 @@ fn mixed(from: [i16; 2], to: [i16; 2], smart: bool) -> Vec<[i16; 2]> {
     let mut fade = Fade {
         pcm: old.into(),
         gain: None,
+        edges: Edges::default(),
         index: 0,
         advance: 0,
         frames: plan.frames,
+        recovery: plan.recovery,
         curve: plan.curve,
         sweep: plan.sweep,
+        processing: plan.processing,
         low: [[0.; 2]; 2],
         limit: 1.,
     };

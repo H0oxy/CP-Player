@@ -4,6 +4,9 @@ use super::Profile;
 
 const WINDOW: usize = 7;
 const TAIL: usize = 24;
+const BREAKS: usize = 64;
+// Bound the extra full routes independently of the swap search.
+const ROUTE_LIMIT: usize = 64;
 
 pub(super) fn optimize(order: &mut [usize], profiles: &[Profile]) {
     if order.len() < 3 {
@@ -21,6 +24,222 @@ pub(super) fn optimize(order: &mut [usize], profiles: &[Profile]) {
             order.copy_from_slice(&previous);
         }
     }
+    revise_joins(order, profiles, fixed);
+    tempo_routes(order, profiles, fixed);
+    // On long routes fewer than half the joins can enter one boundary
+    // search. Give the newly exposed neighborhoods one more pass.
+    if order.len() > 2 * BREAKS {
+        improve(order, profiles, fixed);
+        revise_joins(order, profiles, fixed);
+    }
+    // Try exchanging complete, distant runs after the original route has
+    // converged. The interior of each run, including its direction, is fixed.
+    for _ in 0..8 {
+        if !trade_runs(order, profiles, fixed) {
+            break;
+        }
+    }
+}
+
+fn revise_joins(order: &mut [usize], profiles: &[Profile], fixed: usize) {
+    exchange(order, profiles, fixed);
+    if reconnect(order, profiles, fixed) {
+        // Revisit local choices at the newly adjacent boundaries.
+        improve(order, profiles, fixed);
+    }
+}
+
+// Compare both directions around one octave at the end of the fixed
+// opening. Seed from track tempo, then score actual outgoing/incoming
+// edges. Keep equal profiles in their current relative order.
+fn tempo_routes(order: &mut [usize], profiles: &[Profile], fixed: usize) {
+    if order.len() <= fixed + WINDOW || order.len() > ROUTE_LIMIT {
+        return;
+    }
+    let folded = |id: usize| {
+        let p = profiles[id];
+        let bpm = p.bpm.or_else(|| p.head?.bpm).or_else(|| p.tail?.bpm)?;
+        // A left shift to the top bit maps b, 2b and 4b to one key.
+        bpm.checked_shl(bpm.leading_zeros())
+    };
+    let Some(anchor) = order[fixed - 1..].iter().find_map(|&id| folded(id)) else {
+        return;
+    };
+    let mut best = cost(order, profiles);
+    for up in [true, false] {
+        let mut trial = order.to_vec();
+        trial[fixed..].sort_by_key(|&id| {
+            folded(id).map_or(u32::MAX, |t| {
+                if up {
+                    t.wrapping_sub(anchor)
+                } else {
+                    anchor.wrapping_sub(t)
+                }
+            })
+        });
+        improve(&mut trial, profiles, fixed);
+        revise_joins(&mut trial, profiles, fixed);
+        let score = cost(&trial, profiles);
+        if score < best {
+            // Take the first remaining copy of each requested profile.
+            for i in fixed..order.len() {
+                let j = (i..order.len())
+                    .find(|&j| profiles[order[j]] == profiles[trial[i]])
+                    .unwrap();
+                order[i..=j].rotate_right(1);
+            }
+            best = score;
+        }
+    }
+}
+
+// Two remote songs may each belong in the other's slot. Moving either
+// alone can make both neighborhoods worse. Check the four directed
+// joins together, preserving the anchor and the order on equal costs.
+fn exchange(order: &mut [usize], profiles: &[Profile], fixed: usize) {
+    let at = |order: &[usize], slot: usize, id: usize| {
+        let before = f64::from(profiles[order[slot - 1]].penalty(profiles[id]));
+        let after = order
+            .get(slot + 1)
+            .map_or(0., |&j| f64::from(profiles[id].penalty(profiles[j])));
+        before + after
+    };
+    let mut gaps: Vec<_> = (fixed..order.len())
+        .map(|i| (i, at(order, i, order[i])))
+        .collect();
+    let rank = |x: &(usize, f64), y: &(usize, f64)| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0));
+    if gaps.len() > TAIL {
+        gaps.select_nth_unstable_by(TAIL, rank);
+        gaps.truncate(TAIL);
+    }
+    gaps.sort_unstable_by(rank);
+    for (i, _) in gaps {
+        let old = at(order, i, order[i]);
+        let mut gain = 0.;
+        let mut best = i;
+        for j in fixed..order.len() {
+            // Adjacent slots share a join. Window refinement handles them.
+            if i.abs_diff(j) < 2 || profiles[order[i]] == profiles[order[j]] {
+                continue;
+            }
+            let saving =
+                old + at(order, j, order[j]) - at(order, i, order[j]) - at(order, j, order[i]);
+            if saving > gain {
+                gain = saving;
+                best = j;
+            }
+        }
+        order.swap(i, best);
+    }
+}
+
+// Evaluate directed connections between the weakest joins. The last
+// column represents the end of the playlist and has no successor cost.
+type Links = [[f64; BREAKS + 1]; BREAKS + 1];
+
+fn boundaries(order: &[usize], profiles: &[Profile], fixed: usize) -> (Vec<usize>, Links) {
+    let mut gaps: Vec<_> = (fixed..order.len())
+        .map(|i| (i, profiles[order[i - 1]].penalty(profiles[order[i]])))
+        .collect();
+    if gaps.len() > BREAKS {
+        gaps.select_nth_unstable_by(BREAKS, |a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        gaps.truncate(BREAKS);
+    }
+    let mut cuts: Vec<_> = gaps.into_iter().map(|g| g.0).collect();
+    cuts.sort_unstable();
+    cuts.push(order.len());
+    let mut edges = [[0.; BREAKS + 1]; BREAKS + 1];
+    for (i, &from) in cuts.iter().enumerate() {
+        let song = profiles[order[from - 1]];
+        for (j, &to) in cuts[..cuts.len() - 1].iter().enumerate() {
+            edges[i][j] = f64::from(song.penalty(profiles[order[to]]));
+        }
+    }
+    (cuts, edges)
+}
+
+// Swap [a,b) and [c,d) without reversing the intervening tracks.
+// For fixed b,c the gains from crossing a,c and b,d are independent.
+// Grow the best left prefix and right suffix to check all four cuts in
+// quadratic time. Neither exchange may introduce a worse peak mismatch.
+fn trade_runs(order: &mut [usize], profiles: &[Profile], fixed: usize) -> bool {
+    if order.len() <= fixed + WINDOW {
+        return false;
+    }
+    let (cuts, edges) = boundaries(order, profiles, fixed);
+    // A lower harmonic cost alone cannot justify a new six-decibel step
+    // across the two measured edges.
+    let jump = |from: usize, to: usize| {
+        let out = profiles[order[cuts[from] - 1]].tail;
+        let input = order.get(cuts[to]).and_then(|&id| profiles[id].head);
+        usize::from(
+            out.zip(input)
+                .is_some_and(|(x, y)| x.level.abs_diff(y.level) >= 6),
+        )
+    };
+    let gain = |i: usize, j: usize| {
+        let old = [edges[i][i], edges[j][j]];
+        let new = [edges[i][j], edges[j][i]];
+        if new[0].max(new[1]) > old[0].max(old[1])
+            || jump(i, j) + jump(j, i) > jump(i, i) + jump(j, j)
+        {
+            return f64::NEG_INFINITY;
+        }
+        old[0] + old[1] - new[0] - new[1]
+    };
+    let n = cuts.len();
+    let mut left = [(f64::NEG_INFINITY, 0); BREAKS + 1];
+    let mut best = 0.;
+    let mut swap = None;
+    for b in 1..n - 2 {
+        let mut right = (f64::NEG_INFINITY, 0);
+        for c in (b + 1..n - 1).rev() {
+            let first = gain(b - 1, c);
+            if first > left[c].0 {
+                left[c] = (first, b - 1);
+            }
+            let last = gain(b, c + 1);
+            if last > right.0 {
+                right = (last, c + 1);
+            }
+            let saving = left[c].0 + right.0;
+            if saving > best {
+                best = saving;
+                swap = Some([cuts[left[c].1], cuts[b], cuts[c], cuts[right.1]]);
+            }
+        }
+    }
+    let Some([a, b, c, d]) = swap else {
+        return false;
+    };
+    order[a..d].rotate_right(d - c);
+    order[a + d - c..d].rotate_left(b - a);
+    true
+}
+
+fn reconnect(order: &mut [usize], profiles: &[Profile], fixed: usize) -> bool {
+    for pass in 0..TAIL {
+        let (gaps, edges) = boundaries(order, profiles, fixed);
+        let mut saving = 0.;
+        let mut best = None;
+        for a in 0..gaps.len() {
+            for b in a + 1..gaps.len() {
+                for c in b + 1..gaps.len() {
+                    let old = edges[a][a] + edges[b][b] + edges[c][c];
+                    let new = edges[a][b] + edges[c][a] + edges[b][c];
+                    if old - new > saving {
+                        saving = old - new;
+                        best = Some((gaps[a], gaps[b], gaps[c]));
+                    }
+                }
+            }
+        }
+        let Some((a, b, c)) = best else {
+            return pass > 0;
+        };
+        order[a..c].rotate_left(b - a);
+    }
+    true
 }
 
 fn cost(order: &[usize], profiles: &[Profile]) -> f64 {
@@ -73,7 +292,7 @@ fn greedy(order: &mut [usize], profiles: &[Profile]) -> usize {
         let from = profiles[order[at - 1]];
         // Legacy rows have fixed penalties for missing measurements.
         // For separate edge measurements only zero is a safe lower bound.
-        let minimum = if from.tail.is_none() {
+        let minimum = if from.tail.is_none() && from.head.is_none() {
             from.penalty(Profile {
                 intro: from.outro,
                 ..from
@@ -223,6 +442,7 @@ mod tests {
                 level: 8,
                 bass: 45,
                 shape: Some(shape),
+                spectrum: None,
             }
         };
         let mut profiles = [song(0, 0); 3];
@@ -273,6 +493,41 @@ mod tests {
     }
 
     #[test]
+    fn distant_runs_trade_places_without_reversing_the_directed_joins() {
+        let mut profiles = vec![song(0, 0), song(0, 0)];
+        let runs = (10..28).chain(0..10).chain(28..36);
+        profiles.extend(runs.map(|i| song(i, i + 1)));
+        let mut order: Vec<_> = (0..profiles.len()).collect();
+        assert!(reconnect(&mut order, &profiles, 2));
+        assert_eq!(total(&order, &profiles), 0.);
+        let expected = (0..2).chain(20..30).chain(2..20).chain(30..38);
+        assert!(order.into_iter().eq(expected));
+    }
+
+    #[test]
+    fn four_seams_repair_two_distant_runs_without_changing_their_interiors() {
+        let profiles: Vec<_> = (0..23).map(|i| song(i, i + 1)).collect();
+        let mut order: Vec<_> = (0..3)
+            .chain(14..20)
+            .chain(6..14)
+            .chain(3..6)
+            .chain(20..23)
+            .collect();
+        assert!(trade_runs(&mut order, &profiles, 2));
+        assert!(order.iter().copied().eq(0..23));
+        assert!(!trade_runs(&mut order, &profiles, 2));
+    }
+
+    #[test]
+    fn exchange_repairs_two_remote_slots_without_touching_the_opening() {
+        let profiles: Vec<_> = (0..32).map(|i| song(i, i + 1)).collect();
+        let mut order: Vec<_> = (0..profiles.len()).collect();
+        order.swap(5, 24);
+        exchange(&mut order, &profiles, 2);
+        assert!(order.iter().copied().eq(0..32));
+    }
+
+    #[test]
     fn a_fully_tied_window_keeps_original_sparse_indices() {
         let profiles = [song(2, 4); 32];
         let mut order = [0, 3, 8, 10, 11, 12, 14, 15, 17, 18, 19, 20, 25, 30];
@@ -282,15 +537,53 @@ mod tests {
     }
 
     #[test]
-    fn a_long_mix_improves_on_greedy_and_keeps_every_recording() {
+    fn octave_routes_preserve_the_fixed_prefix_and_equal_recordings() {
+        let mut profiles = synthetic_profiles(12_345_678);
+        profiles[2] = profiles[0];
+        profiles[8] = profiles[12];
+        profiles[28] = profiles[12];
+        let mut order: Vec<_> = (0..60).step_by(2).collect();
+        order[2..].reverse();
+        let before = order.clone();
+        tempo_routes(&mut order, &profiles, 2);
+        assert!(cost(&order, &profiles) < cost(&before, &profiles));
+        assert_eq!(&order[..2], &before[..2]);
+        assert!(
+            order
+                .iter()
+                .copied()
+                .filter(|id| [8, 12, 28].contains(id))
+                .eq([28, 12, 8])
+        );
+        order.sort_unstable();
+        assert!(order.into_iter().eq((0..60).step_by(2)));
+    }
+
+    #[test]
+    fn extra_tempo_routes_skip_long_lists_and_unmeasured_tempos() {
+        let profiles = synthetic_profiles(12_345_678);
+        let mut order: Vec<_> = (0..=ROUTE_LIMIT).collect();
+        let original = order.clone();
+        tempo_routes(&mut order, &profiles, 1);
+        assert_eq!(order, original);
+        let mut unmeasured = profiles;
+        for p in &mut unmeasured {
+            p.bpm = None;
+            p.head.as_mut().unwrap().bpm = None;
+            p.tail.as_mut().unwrap().bpm = None;
+        }
+        tempo_routes(&mut order[..ROUTE_LIMIT], &unmeasured, 1);
+        assert_eq!(order, original);
+    }
+
+    fn synthetic_profiles(mut seed: u32) -> Vec<Profile> {
         // Deterministic profiles with small changes in tempo and occasional
         // key changes from the opening to the ending of a recording.
-        let mut seed = 12_345_678u32;
         let mut draw = |n: u32| {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             ((u64::from(seed) * u64::from(n)) >> 32) as u32
         };
-        let profiles: Vec<_> = (0..424)
+        (0..424)
             .map(|_| {
                 let bpm = 85 + draw(75);
                 let key = draw(12) as u8;
@@ -311,6 +604,7 @@ mod tests {
                     level: levels[0],
                     bass: draw(60) as u8,
                     shape: None,
+                    spectrum: None,
                 };
                 let tail = EdgeProfile {
                     bpm: Some(ending),
@@ -318,6 +612,7 @@ mod tests {
                     level: levels[1],
                     bass: draw(60) as u8,
                     shape: None,
+                    spectrum: None,
                 };
                 Profile {
                     bpm: Some(bpm),
@@ -326,9 +621,15 @@ mod tests {
                     outro,
                     head: Some(head),
                     tail: Some(tail),
+                    ..Profile::default()
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn a_long_mix_improves_on_greedy_and_keeps_every_recording() {
+        let profiles = synthetic_profiles(12_345_678);
         let mut order: Vec<_> = (0..profiles.len()).collect();
         let mut baseline = order.clone();
         greedy(&mut baseline, &profiles);
@@ -340,5 +641,33 @@ mod tests {
         assert_eq!(order[0], 0);
         order.sort_unstable();
         assert!(order.into_iter().eq(0..profiles.len()));
+    }
+
+    #[test]
+    fn old_profiles_have_fewer_large_jumps_across_long_mixes() {
+        // Measure the joins themselves, independent of the scoring weights.
+        let (mut tempo, mut keys, mut levels) = (0, 0, 0);
+        for seed in 12_345_678..12_345_690 {
+            let profiles = synthetic_profiles(seed);
+            let mut order: Vec<_> = (0..profiles.len()).collect();
+            optimize(&mut order, &profiles);
+            for pair in order.windows(2) {
+                let a = profiles[pair[0]].tail.unwrap();
+                let b = profiles[pair[1]].head.unwrap();
+                let left = f64::from(a.bpm.unwrap());
+                let right = f64::from(b.bpm.unwrap());
+                let (lo, hi) = (left.min(right), left.max(right));
+                let drift = (hi - lo).min((hi * 0.5 - lo).abs()) / lo;
+                tempo += i32::from(drift > 0.08);
+                let (x, m) = a.key.unwrap();
+                let (y, n) = b.key.unwrap();
+                let d = x.abs_diff(y);
+                keys += i32::from(d.min(12 - d) + u8::from(m != n) > 1);
+                levels += i32::from(a.level.abs_diff(b.level) >= 6);
+            }
+        }
+        eprintln!("5,076 joins: {tempo} beyond 8%, {keys} far keys, {levels} at least 6 dB");
+        // Version 1 of the playlist ordering on these same profiles.
+        assert!(tempo < 42 && keys < 211 && levels < 290);
     }
 }
