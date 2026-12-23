@@ -204,7 +204,9 @@ pub(super) async fn command(server: &Server, d: &Value) -> Json<Value> {
                         .collect();
                     response(json!({"results":results}))
                 }
-                Err(reason) => error(reason),
+                Err(failure) => response(json!({
+                    "error": failure.reason, "open_search": failure.restricted,
+                })),
             }
         }
         _ => error(i18n::text(
@@ -350,20 +352,40 @@ fn start(
     response(json!({"job":key}))
 }
 
-async fn run(server: Server, key: String, api: Api, kind: String, id: String, route: Value) {
-    let state = &server.spotify;
-    let public = api.status()["connected"] != true;
-    let metadata = match kind.as_str() {
-        _ if public => public::read(&kind, &id).await,
-        "playlist" => api.playlist(&id).await,
-        "album" => api.album(&id).await,
-        _ => api.track(&id).await.map(|song| Playlist {
+// A connected account can have less catalog access than the public card.
+// Use one source for the entire import, even if a later page was denied.
+async fn metadata(
+    api: &Api,
+    kind: &str,
+    id: &str,
+    card: impl Future<Output = Result<Playlist, String>>,
+) -> Result<(Playlist, bool), String> {
+    if api.status()["connected"] != true {
+        return card.await.map(|list| (list, true));
+    }
+    let result = match kind {
+        "playlist" => api.playlist(id).await,
+        "album" => api.album(id).await,
+        _ => api.track(id).await.map(|song| Playlist {
             title: String::new(),
             songs: vec![song],
             skipped: 0,
         }),
     };
-    let mut list = match metadata {
+    match result {
+        Ok(list) => Ok((list, false)),
+        Err(failure) if failure.restricted => card
+            .await
+            .map(|list| (list, true))
+            .map_err(|_| failure.reason),
+        Err(failure) => Err(failure.reason),
+    }
+}
+
+async fn run(server: Server, key: String, api: Api, kind: String, id: String, route: Value) {
+    let state = &server.spotify;
+    let result = metadata(&api, &kind, &id, public::read(&kind, &id)).await;
+    let (mut list, public) = match result {
         Ok(list) => list,
         Err(reason) => {
             state.update(&key, |job| job.result = Some(error(reason).0));

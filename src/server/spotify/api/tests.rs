@@ -56,6 +56,56 @@ fn connected(dir: &tempfile::TempDir, root: &str) -> Api {
 }
 
 #[tokio::test]
+async fn restricted_catalog_uses_one_public_card_and_preserves_the_login() {
+    use crate::server::spotify::metadata;
+    let (dir, root) = fixture(
+        Router::new()
+            .route("/api/token", post(|| async { tokens(Value::Null) }))
+            .route("/v1/playlists/{id}", get(|| async {
+                Json(json!({"name":"Radio","items":{"total":3}}))
+            }))
+            .route("/v1/playlists/{id}/items", get(|| async { StatusCode::FORBIDDEN }))
+            .route("/v1/tracks/{id}", get(|| async { StatusCode::NOT_FOUND }))
+            .route("/v1/albums/{id}", get(|| async { StatusCode::TOO_MANY_REQUESTS }))
+            .route("/v1/search", get(|| async {
+                (StatusCode::FORBIDDEN, "Active Premium subscription required for the owner of the app. private-diagnostic")
+            })),
+    ).await;
+    let api = connected(&dir, &root);
+    for kind in ["playlist", "track"] {
+        let (list, public) = metadata(&api, kind, SONG, async {
+            Ok(Playlist {
+                title: "Visible".into(),
+                songs: vec![song(&track()).unwrap()],
+                skipped: 0,
+            })
+        })
+        .await
+        .unwrap();
+        assert!(public);
+        assert_eq!(list.title, "Visible");
+        assert_eq!(list.songs[0].id, SONG);
+    }
+    let error = metadata(&api, "playlist", SONG, async {
+        Err("no public card".into())
+    })
+    .await
+    .unwrap_err();
+    assert!(!error.contains("no public card"));
+    let error = metadata(&api, "album", SONG, async {
+        panic!("do not retry a rate limit")
+    })
+    .await
+    .unwrap_err();
+    assert!(error.to_lowercase().contains("spotify"));
+    let denial = api.search("example").await.unwrap_err();
+    assert!(denial.restricted);
+    assert!(denial.reason.contains("Premium"));
+    assert!(!denial.reason.contains("private-diagnostic"));
+    assert_eq!(saved(&dir)["refresh_token"], "fake-refresh");
+}
+
+#[tokio::test]
 async fn pkce_nonce_challenge_consent_restart_and_logout() {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ring::digest::{SHA256, digest};
@@ -186,6 +236,7 @@ async fn only_invalid_grant_removes_a_saved_session() {
         !api.search("test")
             .await
             .unwrap_err()
+            .reason
             .contains("do not display")
     );
     assert_eq!(saved(&dir)["refresh_token"], "fake-refresh");

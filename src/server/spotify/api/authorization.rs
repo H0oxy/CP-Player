@@ -1,6 +1,6 @@
 //! A single account per installation. The vault contains only Client ID and
 //! refresh token. Access tokens and in-progress PKCE attempts stay in memory.
-use super::{failed, malformed, text, unavailable};
+use super::{CatalogError, failed, malformed, text, unavailable};
 use crate::vault;
 use parking_lot::Mutex;
 use reqwest::{Client, StatusCode};
@@ -283,7 +283,7 @@ impl Api {
         generation: u64,
         path: &str,
         query: &[(&str, &str)],
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CatalogError> {
         let mut access = self.token(generation, None).await?;
         for retry in [false, true] {
             let response = self
@@ -297,21 +297,21 @@ impl Api {
             if response.status() == StatusCode::UNAUTHORIZED {
                 if retry {
                     self.expire(generation, Some(&access));
-                    return Err(sign_in());
+                    return Err(sign_in().into());
                 }
                 access = self.token(generation, Some(access)).await?;
                 continue;
             }
             if !response.status().is_success() {
-                return Err(failed(&response));
+                return Err(CatalogError::from_response(response).await);
             }
             let data = response.json::<Value>().await.map_err(|_| malformed())?;
             return if self.session() == generation {
                 Ok(data)
             } else {
-                Err(sign_in())
+                Err(sign_in().into())
             };
         }
-        Err(sign_in())
+        Err(sign_in().into())
     }
 }

@@ -42,6 +42,57 @@ fn malformed() -> String {
     .into()
 }
 
+// Only a catalog access denial can select the public view. OAuth errors,
+// rate limits and connection failures must retain their normal handling.
+#[derive(Debug)]
+pub(super) struct CatalogError {
+    pub reason: String,
+    pub restricted: bool,
+}
+
+impl From<String> for CatalogError {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            restricted: false,
+        }
+    }
+}
+
+impl CatalogError {
+    async fn from_response(mut response: reqwest::Response) -> Self {
+        let status = response.status();
+        let mut reason = failed(&response);
+        if status == StatusCode::FORBIDDEN {
+            // Spotify returns plain text for account restrictions. Never forward
+            // an API body to the panel, even when it contains a known message.
+            let mut prefix = Vec::new();
+            while prefix.len() < 2048 {
+                let Ok(Some(chunk)) = response.chunk().await else {
+                    break;
+                };
+                prefix.extend_from_slice(&chunk[..chunk.len().min(2048 - prefix.len())]);
+            }
+            let message = String::from_utf8_lossy(&prefix).to_ascii_lowercase();
+            if message.contains("premium") && message.contains("owner") {
+                reason = text(
+                    "Для доступа к API Spotify владельцу приложения нужна активная подписка Premium.",
+                    "Spotify API access requires an active Premium subscription for the app owner.",
+                ).into();
+            } else if message.contains("user may not be registered") {
+                reason = text(
+                    "Добавьте аккаунт Spotify в User Management приложения и проверьте адрес почты.",
+                    "Add this Spotify account in the app’s User Management and check its email address.",
+                ).into();
+            }
+        }
+        Self {
+            reason,
+            restricted: matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        }
+    }
+}
+
 fn failed(response: &reqwest::Response) -> String {
     match response.status() {
         StatusCode::TOO_MANY_REQUESTS => {
@@ -58,8 +109,8 @@ fn failed(response: &reqwest::Response) -> String {
             "Spotify denied access. Check user permissions, app settings and the app owner's Premium subscription."
         ).into(),
         StatusCode::NOT_FOUND => text(
-            "Ссылка недоступна для этого аккаунта. Редакционные плейлисты Spotify не поддерживаются.",
-            "This link is unavailable to this account. Spotify editorial playlists are unsupported."
+            "Spotify не нашёл запись или подборку. Проверьте ссылку и доступ к ней.",
+            "Spotify could not find this track or collection. Check the link and its visibility."
         ).into(),
         StatusCode::BAD_REQUEST => text("Spotify отклонил запрос. Проверьте ссылку или текст поиска.", "Spotify rejected the request. Check the link or search text.").into(),
         _ => unavailable(),
@@ -107,13 +158,14 @@ impl Api {
     pub(in crate::server::spotify) async fn search(
         &self,
         query: &str,
-    ) -> Result<Vec<Song>, String> {
+    ) -> Result<Vec<Song>, CatalogError> {
         let query = query.trim();
         if query.is_empty() || query.chars().count() > 250 {
             return Err(text(
                 "Введите от 1 до 250 символов для поиска в Spotify.",
                 "Enter 1 to 250 characters to search Spotify.",
             )
+            .to_owned()
             .into());
         }
         let response = self
@@ -132,29 +184,37 @@ impl Api {
             .collect())
     }
 
-    pub(in crate::server::spotify) async fn track(&self, id: &str) -> Result<Song, String> {
+    pub(in crate::server::spotify) async fn track(&self, id: &str) -> Result<Song, CatalogError> {
         check_id(id)?;
         let item = self
             .get(self.session(), &format!("tracks/{id}"), &[])
             .await?;
         song(&item).ok_or_else(|| {
-            text(
-                "У этого трека нет доступных метаданных Spotify.",
-                "No Spotify metadata available for this track.",
+            CatalogError::from(
+                text(
+                    "У этого трека нет доступных метаданных Spotify.",
+                    "No Spotify metadata available for this track.",
+                )
+                .to_owned(),
             )
-            .into()
         })
     }
 
-    pub(in crate::server::spotify) async fn playlist(&self, id: &str) -> Result<Playlist, String> {
+    pub(in crate::server::spotify) async fn playlist(
+        &self,
+        id: &str,
+    ) -> Result<Playlist, CatalogError> {
         self.collection(id, false).await
     }
 
-    pub(in crate::server::spotify) async fn album(&self, id: &str) -> Result<Playlist, String> {
+    pub(in crate::server::spotify) async fn album(
+        &self,
+        id: &str,
+    ) -> Result<Playlist, CatalogError> {
         self.collection(id, true).await
     }
 
-    async fn collection(&self, id: &str, album: bool) -> Result<Playlist, String> {
+    async fn collection(&self, id: &str, album: bool) -> Result<Playlist, CatalogError> {
         check_id(id)?;
         let generation = self.session();
         let kind = if album { "albums" } else { "playlists" };
@@ -178,12 +238,12 @@ impl Api {
                     .await?;
             }
             if page["offset"].as_u64() != Some(offset as u64) {
-                return Err(malformed());
+                return Err(malformed().into());
             }
             let items = page["items"].as_array().ok_or_else(malformed)?;
             let total = page["total"].as_u64().ok_or_else(malformed)? as usize;
             if items.is_empty() && offset < total {
-                return Err(malformed());
+                return Err(malformed().into());
             }
             for item in items.iter().take(MAX_ITEMS - offset) {
                 if item["is_local"] == true {

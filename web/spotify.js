@@ -165,14 +165,15 @@ const Spotify = (() => {
     if (area.input.value.trim() !== input) return message(status,() => "");
     if (!r.ok) {
       message(status,() => r.error || tr("Не получилось"),"err");
-      if (r.login_required) {
-        retryHint = () => {
+      if (r.login_required || r.open_search) {
+        if (r.login_required) retryHint = () => {
           if (instance === S?.instance && area.active && (queue || pid === viewPl) && area.input.value.trim() === input)
             message(status,() => tr("Spotify подключён. Нажмите «+» ещё раз."),"ok");
         };
         if (url) await account();
         else {
-          message(status,() => tr("Скопируйте ссылку в Spotify и вставьте её сюда."));
+          message(status,() => (r.open_search ? r.error+" " : "") +
+            tr("Скопируйте ссылку в Spotify и вставьте её сюда."),r.open_search ? "err" : "");
           visible(found,true);
           found.replaceChildren(h("li",{class:"next"},
             h("button",{class:"gbtn",onclick:async () => {
@@ -180,7 +181,7 @@ const Spotify = (() => {
               const result = await request(instance,"open_search",{q:input});
               if (!result.ok) message(status,() => result.error,"err");
             }},tr("Найти в Spotify"),icon("open")),
-            h("button",{class:"gbtn",onclick:() => account()},tr("Искать внутри Luma"))));
+            ...(r.login_required ? [h("button",{class:"gbtn",onclick:() => account()},tr("Искать внутри Luma"))] : [])));
         }
       }
       return;

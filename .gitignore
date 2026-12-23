@@ -9,6 +9,7 @@ loudness.json
 player.log
 *.json-*.bak
 .env
+/spotify.txt
 .env.*
 __pycache__/
 build/

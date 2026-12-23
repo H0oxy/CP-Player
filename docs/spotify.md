@@ -15,7 +15,8 @@ Inspect the redirect header without following it. Rebuild catalogue URLs
 on fixed hosts from the resource type and 22-character ID.
 
 Without a connected account, read one public embed for the supplied
-link. Validate the entity identity and read only displayed song credits,
+link. Connected imports also try this view once if the catalog returns
+403 or 404. Validate the entity identity and read only displayed song credits,
 IDs and durations. No audio previews, cookies or authenticated sessions
 are used. This is a best-effort public view. Its format can change and
 a long playlist can expose only a subset. The panel flags this case.
@@ -29,7 +30,8 @@ with the exact redirect URI `http://127.0.0.1:48937/callback`. In the
 music settings, open Spotify and enter the app Client ID. The browser
 asks for permission to read private playlists. See the [access tiers](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
 for account requirements and [playlist items](https://developer.spotify.com/personal/documentation/web-api/reference/get-playlists-items)
-for availability. The Web API does not expose Spotify editorial playlists.
+for availability. Some Spotify playlists are visible in the public player
+even when the API does not return their contents.
 
 Authorization code with PKCE uses a temporary IPv4 loopback listener.
 Check the callback host and a single-use random state. Keep the access
@@ -41,6 +43,22 @@ Disconnect cancels an active import and invalidates the session.
 Built-in search returns up to ten track results. Collections use paginated
 Web API requests. A missing, local or non-track item counts as skipped.
 Both modes use the ordinary 500-item import limit.
+
+### Public links failed after connecting an account
+
+The importer previously chose the Web API exclusively when signed in.
+An app owner without Premium can get a catalog 403 after a successful
+token exchange. A radio playlist can also return 404 without identifying
+the playlist type. Both used to break links that worked while signed out.
+
+When either status occurs during a link import, discard any partial API
+pages and use the public card alone. If the card is unavailable, keep the
+API error. The public request carries no credentials. Keep the saved login
+and offer browser search when API search is restricted. Do not retry
+rate limits, network errors or token exchange failures through this path.
+Loopback tests cover the two statuses, a denied items page, an unavailable
+card, rate limiting, redaction and session retention. Panel tests verify
+that opening a browser search requires an explicit click.
 
 ## Matching and limitations
 

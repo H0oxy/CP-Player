@@ -65,6 +65,18 @@ test("Without a Client ID a text search offers Spotify in the browser or account
   assert.equal(p.get("spotify-login").open,true);
 });
 
+test("A restricted Spotify account can still open a browser search without signing out", async () => {
+  const p = panel(r=>r.cmd==="spotify_search" ? {ok:false,open_search:true,error:"Premium required"} : {ok:true});
+  await p.get("q-sources").children[0].children[1].onclick();
+  await p.submit("Radio",true,null);
+  assert.match(p.get("q-status").textContent,/Premium required/);
+  const actions = p.get("q-found").children[0].children;
+  assert.equal(actions.length,1);
+  await actions[0].onclick();
+  assert.deepEqual(p.calls.at(-1),{cmd:"spotify_open_search",instance:39,q:"Radio"});
+  assert.ok(!p.get("spotify-login").open);
+});
+
 test("Spotify track, album, playlist and URI work from the default input and leave ordinary links alone", async () => {
   for (const url of [track, "https://open.spotify.com/intl-ru/playlist/"+id+"?si=123",
     "https://open.spotify.com/album/"+id, "spotify:playlist:"+id]) {
