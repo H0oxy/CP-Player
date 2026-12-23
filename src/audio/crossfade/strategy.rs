@@ -12,7 +12,7 @@ mod repeat;
 mod tests;
 mod volume;
 pub(super) use preflight::{
-    audition, prefer_entry, prefer_exit, prefer_pickup, prefer_reference, refine,
+    audition, best_pickup, prefer_entry, prefer_exit, prefer_reference, refine,
 };
 
 #[derive(Clone, Default)]

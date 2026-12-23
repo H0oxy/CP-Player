@@ -11,9 +11,11 @@ pub(super) mod pickup;
 pub(crate) mod preview;
 mod pulse;
 pub(super) mod release;
+mod structure;
 
 const HOP: usize = RATE / 100; // 10 ms
 
+#[derive(Clone)]
 struct Rhythm {
     beat: f64,
     hits: Vec<usize>,

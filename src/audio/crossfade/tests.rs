@@ -70,7 +70,7 @@ async fn plain_transition_keeps_an_unmeasurable_window_without_measuring_tempo()
     p.buffers.lock().pcm.extend(vec![0; 5 * RATE * FRAME]);
     let head = vec![0; 5 * RATE * FRAME];
     let plan = p
-        .plan_fade(&head, 5., false, None, CueHints::default())
+        .plan_fade(&head, 5., false, None, CueHints::default(), None)
         .await
         .unwrap();
     assert_eq!(plan.frames, 5 * RATE);

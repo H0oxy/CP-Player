@@ -16,7 +16,7 @@ Removing a track adjusts its neighbors' original slots. Additions go to
 the end of both orders. Switch off before shuffling or dragging tracks.
 Earlier versions' separate mixes remain independent playlists.
 
-The private playlist file records `mix_version` (currently 3) alongside `original_order`.
+The private playlist file records `mix_version` (currently 5) alongside `original_order`.
 On startup Luma refreshes enabled mixes with an older or missing version,
 one playlist at a time. The background task uses saved profiles first and
 row annotations second. It never opens a decoder or requests a recording.
@@ -26,7 +26,10 @@ The new permutation is composed with the saved one so switching off still
 restores the user's sequence. A successful save prevents repeat work on
 the next launch. Normal playback can enrich older measurements without
 reordering a running list. Toggle the mix off and on to use those later
-measurements in a new ordering.
+measurements in a new ordering. An upgrade preserves the exact order
+of an imported mix containing verified adjacent references. Previously
+the switch protected these pairs, but startup could still reorder them.
+A restart test covers saved local profiles and restoration after upgrade.
 
 Each analyzed row can include `mix_bpm` (beats per minute), `mix_key`
 (Camelot code), `mix_intro` and `mix_outro` (seconds). Unknown measurements
@@ -84,38 +87,41 @@ unchanged. The dock displays these fields only while the mix is on.
   beats. Account for both upper bands and the shorter available window
   even if a longer window scores better. With an uncertain local pulse,
   use the whole-track tempo as a secondary check. Existing profiles need
-  no rescan. The new measurement rules apply when obtaining fresh data.
+  no rescan. Normal playback can enrich earlier profiles.
   Measurements run once per edge. Comparing two profiles needs no audio
   or heap allocations.
-- A nearest neighbor search alone could strand a poor match at the end.
-  Keep the first track and protect a strong opening pair while refining
-  the greedy route. Try earlier insertions for the last 24 songs. Find
-  the cheapest directed path in overlapping windows of up to seven tracks,
-  counting both outside neighbors. Revisit up to 24 costly joins across
-  the list. Also refine the existing sequence and keep the cheaper route,
-  favoring the existing sequence on ties. The window cost table is bounded
-  at 128 by seven entries regardless of playlist size.
-  Version 2 also exchanges adjacent runs of arbitrary length without
-  reversing any internal transition. Try triples of boundaries from the
-  64 costliest joins and the free end, using a 65 by 65 cost table. Apply
-  up to 24 improvements and refine the new neighborhoods.
-  Across 12 deterministic 424-track playlists with older profiles (5,076
-  joins), level changes of at least 6 dB fell from 290 to 151, tempo
-  changes over 8% from 42 to 21 and distant Camelot pairs from 211 to 201.
-  Version 3 checks the 24 most expensive slots for a direct swap with
-  any nonadjacent song. It evaluates all four affected joins together
-  before exchanging runs. This adds at most 24 linear scans.
-  For up to 64 tracks, also try going up and down in tempo from the
-  fixed opening, treating double time as equivalent. Refine both
-  routes as above. Accept only a lower total cost for the actual edges.
+- Version 5 estimates the power through each candidate transition. Old
+  shapes use the two sustained level ratios at the midpoint. For steady,
+  directly compatible local pulses, fresh profiles compare 8, 16 and
+  32 beats within the 12-second playback budget. Each end stores four
+  relative RMS values, the bass power share on either side, brightness
+  and two 16-bit masks of low and high attacks on eighth-note slots.
+  Combine the two power curves with an early, central or late bass
+  exchange. Penalize holes, sudden steps, unlike timbres and conflicting
+  accents. Retain a quarter of the shortest option's cost in case a
+  longer blend is unavailable. These estimates guide ordering only.
+  Timing and gain at playback still use the decoded stereo recordings.
+- Keep the first track and protect a strong opening pair. Refine both
+  greedy and existing routes, preferring the existing one on ties.
+  Try earlier insertions for the last 24 songs, solve overlapping
+  seven-track paths with both outside neighbors (128 by seven entries),
+  then revisit up to 24 costly joins. Version 2 trades adjacent runs
+  without reversing them, up to 24 times using a 65 by 65 cost table
+  for the 64 costliest joins and free end. Across 5,076 synthetic joins
+  on older profiles, 6 dB jumps fell from 290 to 151, tempo jumps over
+  8% from 42 to 21 and distant Camelot pairs from 211 to 201.
+  Version 3 checks the 24 worst slots for a direct nonadjacent swap.
+  Each linear scan evaluates all four affected joins. Up to 64 tracks,
+  also try ascending and descending tempos from the fixed opening,
+  equating double time. Accept only a lower total cost for actual edges.
   Version 4 also trades two separated runs across four boundaries. It
   checks both ends of each run, keeps all interiors forward and preserves
   the opening. The best two compatible boundary exchanges are found with
   prefix and suffix maxima over the same cost table. Reject an exchange
   if its worst cost rises or it adds a measured level jump of at least
   6 dB. Accept only strictly lower total cost, for up to eight passes.
-  Existing mixes are ranked from saved measurements once. The audio
-  measurement version stays unchanged.
+  Existing mixes are ranked from saved measurements once. At version 4, audio
+  measurements remained unchanged. Version 5 enriches them on playback.
 
   Against the previous build on 5,076 synthetic joins, the new pass
   changed tempo jumps above 8% from 24 to 23, distant keys from 187 to
@@ -126,10 +132,10 @@ unchanged. The dock displays these fields only while the mix is on.
 
 ## Resources and verification
 
-The old 512-candidate window started at the lowest tempo. Adding a 514th
-song could push an exact 160 BPM match to the end of the playlist. Tests
-place the best match last at sizes 512, 513, 514 and 1000 and check both
-equal and double tempo while preserving the order of tied tracks.
+A 512-candidate cap could exclude an exact tempo match. Tests place
+it last at sizes 512, 513, 514 and 1000, checking equal and double
+tempo and stable ties. A 120 BPM fixture now prefers a matching hi-hat
+pattern to one shifted by half a beat at equal overall timbre.
 
 One media scan runs per player. Two to four slots cover sampling,
 including HTTP bodies, native decoding and measurement after FFmpeg.
@@ -216,25 +222,19 @@ ends concurrently within the shared decoder budget.
 
 ## Progress and cancellation
 
-The dock used to round 1 of 424 to zero percent and replace the cancel
-button every second. It now updates the counts and native progress value
-in place, with a decimal percentage and a local finish time. A playlist
-without measurements links back to the active job. Late polls cannot
-undo cancellation.
+The dock reports fractional progress and updates the finish estimate
+in place. A second annotated playlist can toggle during another scan.
+Sort its saved profiles off the engine lock and check the URL sequence
+again before publishing. The scanner keeps its progress and job ID.
+The regression holds all decoder permits and edits the second list
+between sorting and publication, avoiding a race in the test itself.
+Late polling cannot undo cancellation. The switch accepts a measured
+zero-second edge.
 
-An active scan used to hide the switch on every other playlist and the
-server rejected all attempts to enable a second mix. An annotated list
-now keeps its switch. Sort its saved profiles off the engine lock, check
-the URL sequence again before publishing, and leave the first job's
-progress and cancellation ID alone. The Rust test holds all decoder
-permits, toggles a second playlist twice and rejects a concurrent edit.
-The dock test also covers a measured zero-second edge.
-
-The server returns `eta_seconds` based on elapsed monotonic time and the
-number of newly scanned tracks. The first batch accounts for overlapping
-work. The dock counts down between completions and shows an estimating
-message until a sample arrives or if the estimate expires. The final
-ordering and save phases have separate labels.
+The server returns `eta_seconds` from elapsed monotonic time and the
+number of new samples, including parallel work. The dock counts down
+between completions. It shows an estimate pending the first sample
+or after expiry and labels the ordering and saving phases separately.
 
 Cancellation and shutdown abort outstanding requests and discard late results. Once
 the new order has entered the library, the regular asynchronous
@@ -274,37 +274,25 @@ The ignored FFmpeg tests use loopback WAV files and a cached recording
 with separate intro and outro windows. Run them with
 `cargo test --locked engine::harmonic -- --include-ignored`.
 
-The delayed loopback fixture with `CP_PLAYER_MIX_SAMPLES=424` took 67.87
-seconds with two slots and separate probes. With four slots and one
-request per file it took 17.56 seconds in BPM mode and 17.35 seconds in
-Smart mode. Reordering the same snapshot took about 15 ms. A new player
-sorted the original playlist in Smart mode in 38–39 ms with the HTTP
-server stopped. The native debug build took 15.86 seconds on the same
-fixture, 15 ms for another ordering and 18 ms after restarting with both
-annotated playlists deleted. The native release build measured 12.87 s,
-16 ms and 15 ms respectively. These short synthetic WAV files and simulated
-network delays do not predict provider latency.
+Historical loopback measurements with `CP_PLAYER_MIX_SAMPLES=424`
+fell from 67.87 s with separate probes and two slots to 17.56/17.35 s
+(BPM/Smart) with one request per file and four slots. Reordering the
+snapshot took 15 ms, 38–39 ms on restart offline. Native debug and
+release took 15.86/12.87 s, 15/16 ms to reorder and 18/15 ms on restart
+after deleting the annotated playlists. Network delays were simulated.
+Range tests cover concurrent reads, changed entity tags, gaps and
+FFmpeg fallback. To time a public YouTube recording longer than 48 s,
+set `CP_PLAYER_MIX_PROBE` to its URL and run the ignored
+`time_public_recording` test with `--nocapture`. One 213 s recording
+took 9.86 s to resolve, 175 ms to analyze natively and 390 ms through
+sequential FFmpeg reads in release mode. Both returned 114 BPM, 4A and
+a 0.6 s opening. Ending estimates were 10.4 and 10.9 s. Other requests
+timed out. These measurements do not predict provider latency.
 
-Range tests use a barrier to prove both reads overlap, reject a changed
-entity tag and check that the missing middle is inaccessible. A separate
-fixture rejects finite ranges and requires the FFmpeg fallback. To time
-one public YouTube recording longer than 48 seconds, set
-`CP_PLAYER_MIX_PROBE` to its URL and run the ignored `time_public_recording`
-test with `--nocapture`. The timing separates lookup, native reads and
-sequential FFmpeg reads of the same stream.
-
-One public 213-second YouTube recording took 9.86 seconds to resolve.
-The release build then read and analyzed its edges in 175 ms. Sequential
-FFmpeg reads plus measurement took 390 ms. Both measured 114 BPM, 4A
-and 0.6 s of quiet opening. The ending estimates were 10.4 and 10.9 s.
-Other runs timed out on individual media requests. This comparison
-measures one successful request pair, not typical end-to-end throughput.
-
-The codec comparison generates a 149-second stereo recording in AAC
-(ordinary and fragmented MP4), WebM Opus and MP3. It tests a local file
-and separated byte ranges. Both paths must agree with the FFmpeg tempo
-and key and place quiet boundaries within a tenth of a second on this
-fixture. Real material and rounded catalogue durations can differ.
+A 149 s stereo AAC (ordinary and fragmented MP4), WebM Opus and MP3
+fixture checks local and ranged reads against FFmpeg. Both paths must
+agree on tempo and key and place quiet boundaries within 0.1 s. Real
+recordings and rounded catalogue durations can differ.
 
 The cancellation test blocks one file until another is analyzed, then
 restarts without publishing an incomplete playlist. The browser check

@@ -562,7 +562,7 @@ pub fn track_keys(tracks: &[Value]) -> Vec<String> {
 
 impl Playlist {
     // Bump when cached measurements should be ranked again.
-    const MIX_VERSION: u32 = 4;
+    const MIX_VERSION: u32 = 5;
 
     pub(crate) fn needs_mix_refresh(&self) -> bool {
         self.smart_mix() && self.mix_version < Self::MIX_VERSION

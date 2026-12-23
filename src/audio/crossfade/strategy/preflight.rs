@@ -8,7 +8,7 @@ use crate::audio::{
 use std::collections::VecDeque;
 
 mod audition;
-pub(in crate::audio::crossfade) use audition::{audition, prefer_pickup};
+pub(in crate::audio::crossfade) use audition::{audition, best_pickup};
 mod rise;
 #[cfg(test)]
 mod tests;
@@ -396,6 +396,15 @@ fn select(
                 return (shorter, false);
             }
         }
+    }
+    if !dips
+        && let Some(shorter) = audition::unaligned(&plan, tail, head, levels, |cap| {
+            candidate(cap, Mode::Unmatched)
+        })
+    {
+        return (shorter, false);
+    }
+    if best < 3.0 {
         return (plan, dips);
     }
     let initial = plan.frames;

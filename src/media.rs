@@ -952,6 +952,18 @@ impl Cache {
         }
     }
 
+    // Normalization finishes after file publication. A queued transition
+    // must not occupy a decoder slot while waiting for the gain pass.
+    pub(crate) async fn wait_for_gain(&self, key: &str) {
+        loop {
+            let changed = self.downloaded.notified();
+            if self.gain(key).is_some() {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     pub fn invalidate(&self, key: &str) {
         let mut d = self.data.lock();
         d.ready.retain(|item| item.key != key);
@@ -1145,6 +1157,7 @@ impl Cache {
                 d.prime();
                 d.gains.clone()
             };
+            cache.downloaded.notify_waiters();
             // Serialize snapshots on disk without making playback wait on file I/O.
             let gains = cache.gains.clone();
             tokio::task::spawn_blocking(move || {

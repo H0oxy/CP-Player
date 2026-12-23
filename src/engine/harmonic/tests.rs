@@ -297,14 +297,18 @@ async fn saved_mix_can_toggle_while_another_playlist_owns_the_scanner() {
         assert_eq!(e.harmonic.pid, other);
         assert_eq!(e.harmonic.id, job);
     }
-    // Editing the list during the cached sort invalidates only this result.
-    let (stale, _) = tokio::join!(
-        biased;
-        Engine::harmonic_enable(inner, &pid),
-        async { inner.lock().lib.move_track(&pid, 0, 1, "") },
-    );
-    assert!(stale["error"].is_string());
+    // A worker can finish a three-row sort before another future is
+    // polled. Edit the snapshot after sorting and before publishing so
+    // this exercises the stale-result check on every scheduler.
+    let (source, db) = {
+        let e = inner.lock();
+        (e.lib.get(&pid).unwrap().tracks.clone(), e.profiles.clone())
+    };
+    let mix = saved_mix(db, &source, None).await.unwrap();
     let mut e = inner.lock();
+    e.lib.move_track(&pid, 0, 1, "");
+    let stale = e.publish_saved_mix(&pid, &source, mix).unwrap_err();
+    assert!(stale["error"].is_string());
     assert!(!e.lib.get(&pid).unwrap().smart_mix());
     assert_eq!(e.harmonic_cancel(job)["state"], "cancelled");
 }

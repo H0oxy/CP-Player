@@ -302,3 +302,57 @@ fn track_tempo_only_breaks_ties_when_a_local_pulse_is_uncertain() {
         .steady = false;
     assert!(tentative.penalty(a) < tentative.penalty(b));
 }
+
+#[test]
+fn matching_subdivision_wins_over_the_same_tempo_and_average_spectrum() {
+    // All tracks have an identical 120 BPM kick. The candidate hats
+    // are either on that beat or half a beat later.
+    let band = |offset, base, peak| -> Vec<f32> {
+        (0..1200)
+            .map(|i| if i % 50 == offset { peak } else { base })
+            .collect()
+    };
+    let levels = band(10, 1100., 8000.);
+    let bass = band(10, 500., 5500.);
+    let edge = |offset, tail| {
+        let high = band(offset, 90., 1200.);
+        let (bpm, shape) = preview::measure(&levels, &bass, &high, tail, 8000.);
+        assert_eq!(bpm, Some(120));
+        assert!(shape.steady);
+        EdgeProfile {
+            bpm,
+            shape: Some(shape),
+            ..signature(4, 0.3)
+        }
+    };
+    let tracks = [json!({}), json!({}), json!({})];
+    let row = |offset| Profile {
+        head: Some(edge(offset, false)),
+        tail: Some(edge(10, true)),
+        bpm: Some(120),
+        intro: Some(0),
+        outro: Some(0),
+        ..Default::default()
+    };
+    let profiles = [row(10), row(35), row(10)];
+    assert!(profiles[0].penalty(profiles[2]) < profiles[0].penalty(profiles[1]));
+    // The full order should also improve. Give both successors their own
+    // outgoing pattern so the mismatched incoming part can go last.
+    let mut profiles = profiles;
+    profiles[1].tail = Some(edge(35, true));
+    assert_eq!(arrange(&tracks, &profiles).unwrap().1, [0, 2, 1]);
+    let mut previous = json!(profiles);
+    for row in previous.as_array_mut().unwrap() {
+        row["measurement_version"] = json!(2);
+        for side in ["head", "tail"] {
+            row[side]["shape"]
+                .as_object_mut()
+                .unwrap()
+                .remove("windows");
+        }
+    }
+    let old: [Profile; 3] = serde_json::from_value(previous).unwrap();
+    assert!(old.iter().all(|p| p.valid_values() && !p.detailed()));
+    assert_eq!(old[0].penalty(old[1]), old[0].penalty(old[2]));
+    assert_eq!(arrange(&tracks, &old).unwrap().1, [0, 1, 2]);
+}

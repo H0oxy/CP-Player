@@ -1,5 +1,5 @@
-//! Cheap estimates for ordering a playlist. Measure the two candidate
-//! exchange lengths once per edge. Only playback chooses exact samples.
+//! Cheap estimates for ordering a playlist. Measure each candidate
+//! exchange length once per edge. Only playback chooses exact samples.
 use super::{MAX_DRIFT, can_retime, phrase, pulse, tempo_distance};
 pub(crate) use pulse::Attacks;
 
@@ -8,6 +8,91 @@ pub(crate) struct Shape {
     pub(crate) steady: bool,
     // At 8 and 16 beats, respectively. Missing windows are never padded.
     changes: [Option<Change>; 2],
+    // Optional on disk. A legacy shape still contributes both changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) windows: Option<[Option<Window>; 3]>,
+}
+
+// Four quarter-window RMS values and two bass power fractions. Compare
+// the colour of the body that will remain after the exchange. Keep only
+// strong attacks relative to the measured centre, in eighth-note slots.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Window {
+    #[serde(rename = "r")]
+    pub(crate) rms: [u8; 4],
+    #[serde(rename = "b")]
+    pub(crate) bass: [u8; 2],
+    #[serde(rename = "t")]
+    pub(crate) brightness: i8,
+    #[serde(rename = "a")]
+    pub(crate) accents: [u16; 2],
+}
+
+impl Window {
+    fn capture(
+        [levels, bass, treble]: [&[f32]; 3],
+        grid: &super::Rhythm,
+        beats: usize,
+        tail: bool,
+        reference: f32,
+    ) -> Option<Self> {
+        let n = levels.len();
+        let half = (grid.beat * (beats / 2) as f64).round() as usize;
+        if half * 2 > n.min(100 * crate::audio::crossfade::MAX_SECONDS as usize) {
+            return None;
+        }
+        let center = if tail { n - half } else { half };
+        let at = grid
+            .hits
+            .iter()
+            .copied()
+            .min_by_key(|i| i.abs_diff(center))
+            .filter(|i| i.abs_diff(center) as f64 <= grid.beat)?;
+        // Keep the measurements on actual music. Up to one beat can
+        // fall outside the capture when snapping to the nearest hit.
+        let start = at.saturating_sub(half);
+        let end = (at + half).min(n);
+        let body = if tail { start..at } else { at..end };
+        let level = super::rms(&levels[body.clone()]);
+        if level < 80. {
+            return None;
+        }
+        let brightness = (20. * (super::rms(&treble[body]) / level).log10())
+            .round()
+            .clamp(-48., 6.) as i8;
+        let rms = std::array::from_fn(|i| {
+            let at_quarter = |q| start + (end - start) * q / 4;
+            (128. * super::rms(&levels[at_quarter(i)..at_quarter(i + 1)]) / reference.max(1.))
+                .round() as u8
+        });
+        let shares = [start..at, at..end].map(|r| {
+            let f = super::rms(&bass[r.clone()]) / super::rms(&levels[r]).max(1.);
+            (100. * f.min(1.).powi(2)).round() as u8
+        });
+        let accents = [bass, treble].map(|band| {
+            let mut rises = [0f32; 16];
+            let slot = grid.beat * 0.5;
+            for (bin, peak) in rises.iter_mut().enumerate() {
+                let t = at as f64 + (bin as f64 - 8.) * slot;
+                let lo = ((t - 0.35 * slot).round() as usize).max(2);
+                let hi = ((t + 0.35 * slot).round() as usize).min(n - 1);
+                for i in lo..hi {
+                    let rise = band[i] + band[i + 1] - 1.25 * (band[i - 1] + band[i - 2]);
+                    *peak = peak.max(rise);
+                }
+            }
+            let threshold = (0.30 * rises.iter().copied().fold(0., f32::max)).max(32.);
+            rises.into_iter().enumerate().fold(0, |mask, (i, value)| {
+                mask | (u16::from(value >= threshold) << i)
+            })
+        });
+        Some(Self {
+            rms,
+            bass: shares,
+            brightness,
+            accents,
+        })
+    }
 }
 
 // Sustained and upper-band ratios (percent of the body) and attenuation
@@ -75,7 +160,18 @@ pub(crate) fn inspect(
                 .clamp(0., 40.) as u8,
         ))
     });
-    (grid.map(|g| g.bpm()), Shape { steady, changes }, attacks)
+    let windows = grid.as_ref().filter(|_| steady).map(|g| {
+        [8, 16, 32].map(|beats| Window::capture([levels, bass, treble], g, beats, tail, reference))
+    });
+    (
+        grid.map(|g| g.bpm()),
+        Shape {
+            steady,
+            changes,
+            windows,
+        },
+        attacks,
+    )
 }
 
 pub(crate) fn drift(a: u32, b: u32) -> f32 {
@@ -127,7 +223,11 @@ impl Change {
         let gap = left.abs_diff(right);
         let jump = f32::from(gap.min(12)) * 0.06 + f32::from(gap.saturating_sub(5).min(10)) * 0.10;
         let handoff = if aligned && style.is_some() { 0. } else { 0.35 };
-        collision + space + handoff + jump
+        // Old profiles lack the quarter-window trace. Estimate how deep a
+        // simultaneous dip would sound at the equal-power midpoint.
+        let middle = (f32::from(drop).powi(2) + f32::from(rise).powi(2)) * 0.00005;
+        let hole = (0.5 - middle).max(0.) * 1.6;
+        collision + space + handoff + jump + hole
     }
 }
 
@@ -218,6 +318,7 @@ mod tests {
 
     fn shape(steady: bool, ratio: u8) -> Shape {
         Shape {
+            windows: None,
             steady,
             changes: [Some(Change(ratio, ratio, 8)), None],
         }
@@ -226,6 +327,7 @@ mod tests {
     #[test]
     fn four_bar_fit_needs_direct_local_tempos_and_two_complete_windows() {
         let long = |ratio, level| Shape {
+            windows: None,
             steady: true,
             changes: [None, Some(Change(ratio, ratio, level))],
         };
@@ -249,6 +351,7 @@ mod tests {
     fn half_time_uses_equal_seconds_in_both_directions() {
         let slow = shape(true, 20);
         let fast = |short, long| Shape {
+            windows: None,
             steady: true,
             changes: [Some(Change(short, short, 8)), Some(Change(long, long, 8))],
         };
@@ -262,11 +365,13 @@ mod tests {
     #[test]
     fn account_for_the_incoming_upper_band_and_a_shorter_overlap() {
         let old = Shape {
+            windows: None,
             steady: true,
             changes: [Some(Change(100, 100, 8)); 2],
         };
         let score = |upper, level| {
             let new = Shape {
+                windows: None,
                 steady: true,
                 changes: [Some(Change(100, upper, level)), Some(Change(100, 100, 8))],
             };

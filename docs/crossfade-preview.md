@@ -50,6 +50,33 @@ Check the outgoing playlist and URL and the incoming occurrence ID.
 Follow the actual overlap until the incoming clock reaches the intro
 plus the mixed seconds, then show the next pair.
 
+## Queue lookahead
+
+For smart crossfades, use the same predicted queue as the temporary
+ending scans. Consider adjacent pairs from the current song through the
+next three to five positions. Ignore requests, alternate recordings,
+repeats and resumed successors. Keep unchanged neighbors when editing
+the queue. Discard missing pairs on the next prediction and clear the
+whole set when paused or disabled.
+
+Wait for both completed local copies without starting network work or
+pinning a file while its neighbor downloads. Let initial playback and
+loudness measurement go first. A normalized pair waits for both gain
+notifications before acquiring the worker or a decoder slot. Read one
+window at a time through the
+existing background decoder budget. Only one pair can decode or render
+at a time. A cancelled blocking render keeps its worker permit until it
+returns and cannot publish to a replacement job.
+
+Each result keeps the plan, waveform and two PCM fingerprints. It
+retains no open decoder or source file. A retimed plan can keep up to
+12 seconds of processed stereo audio. The graph can use this result
+directly. A click reopens both sources and verifies the samples before
+using the plan. Normal playback checks the actual decoder windows after
+EOF and keeps its normal transport and queue checks. Changed files, cues,
+gains, insufficient remaining audio or live normalization require the
+usual on-demand calculation. Playback never waits for a pending job.
+
 ## Duration
 
 The playlist header estimates one pass, excluding the wraparound pair,
@@ -70,6 +97,12 @@ buffer and reaches C. Another fixture compares a warm click with its
 cached graph and checks that viewing alone leaves the cursor unchanged.
 Node tests exercise the shared clock, cancellation, wraparound, duration,
 and the absence of a browser audio player.
+
+The queue tests cover reordering, invalidating changed marks, requests,
+pause, length limits, altered samples and partial buffers. The optional
+`cached_pair_is_ready_offline_and_expires_with_a_file` fixture uses
+FFmpeg, two local WAV recordings and a stopped loopback server to check
+both graph preparation and invalidation on file eviction.
 
 ## What the recording illustrates
 

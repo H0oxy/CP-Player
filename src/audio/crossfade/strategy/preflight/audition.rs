@@ -6,6 +6,8 @@ use super::{FRAME, HOP, Levels, Plan, RATE, Render, smooth};
 use crate::audio::crossfade::blend::{Filter, Sweep};
 
 mod center;
+mod sections;
+pub(in crate::audio::crossfade) use sections::best_pickup;
 #[cfg(test)]
 mod tests;
 mod tone;
@@ -196,51 +198,6 @@ fn redistribute(a: f32, b: f32, offsets: [f32; 2]) -> [f32; 2] {
     ]
 }
 
-// Only move a repeated pickup when the new downbeat also works in
-// the rendered mix. Include gain recovery, foreground overlap and peaks.
-pub(in crate::audio::crossfade) fn prefer_pickup(
-    local: &Plan,
-    later: &mut Plan,
-    tail: &[u8],
-    head: &[u8],
-    levels: &Levels,
-) -> bool {
-    Render::new(later, tail, head, levels).contour(later);
-    let old = Trial::measure(local, tail, head, levels);
-    let mut new = Trial::measure(later, tail, head, levels);
-    // When the pickup gives way to a louder section, test keeping
-    // the bass out until the incoming backing can support it.
-    if (new.jump > old.jump + 0.12 || new.cost > old.cost + 0.35)
-        && later.processing.treble.is_none()
-        && later.processing.effect.is_none()
-    {
-        let mut trial = later.clone();
-        let k = trial.curve.len() - 1;
-        trial.sweep = Some(Sweep::new(Filter::HighBoth, 0.5, k + 1));
-        trial.info["filter_mode"] = Filter::HighBoth.name().into();
-        new.balance(&mut trial, false);
-        Render::new(&trial, tail, head, levels).contour_above(&mut trial, 1.4);
-        let check = Trial::measure(&trial, tail, head, levels);
-        if check.score < new.score {
-            new = check;
-            *later = trial;
-        }
-    }
-    let margin = if local.info["matched"] == true {
-        0.35
-    } else {
-        0.65
-    };
-    // A musical change can have a sharper drum transient even when
-    // the sustained step is lower. Only trade it for less masking.
-    let saved = (masking(&old.stems) - masking(&new.stems)).clamp(0., 2.);
-    new.stems.peak <= old.stems.peak.max(31000.)
-        && new.collision <= old.collision + 0.02
-        && new.steps[0] <= old.steps[0] + 0.65 + 0.45 * saved
-        && new.steps[1] <= old.steps[1] + 0.65
-        && new.score <= old.score + margin + 0.75 * saved
-}
-
 pub(in crate::audio::crossfade) fn audition(
     plan: &mut Plan,
     tail: &[u8],
@@ -395,6 +352,84 @@ fn separate(plan: &mut Plan, base: &Trial, tail: &[u8], head: &[u8], levels: &Le
         other.info["separation_db"] = peak.into();
         *plan = other;
     }
+}
+
+// For incompatible clocks the reference sample clusters around 2.5 and
+// 5 seconds. Compare both locally instead of stretching either recording.
+pub(super) fn unaligned(
+    local: &Plan,
+    tail: &[u8],
+    head: &[u8],
+    levels: &Levels,
+    mut candidate: impl FnMut(usize) -> Option<Plan>,
+) -> Option<Plan> {
+    if local.frames < 4 * RATE
+        || local.info["matched"] == true
+        || local.info.get("loop_beats").is_some()
+        || local.info["volume_mode"] == "carry"
+        || local.target() + RATE * 2 > tail.len() / FRAME
+    {
+        return None;
+    }
+    let x = local.info["bpm_out"].as_f64()?;
+    let y = local.info["bpm_in"].as_f64()?;
+    let ratio = x.max(y) / x.min(y);
+    if ratio <= 1.08 || (ratio - 2.).abs() < 0.12 {
+        return None;
+    }
+    let trial = Trial::measure(local, tail, head, levels);
+    let crowd = |trial: &Trial| {
+        let mut clash = 0.;
+        for i in 0..trial.stems.blocks.len() {
+            let [a, b] = trial.stems.local(i);
+            let low = a.power().min(b.power());
+            if low > 250. * 250. {
+                clash += low / a.power().max(b.power());
+            }
+        }
+        masking(&trial.stems) + 0.6 * clash * HOP as f32 / RATE as f32
+    };
+    let old = crowd(&trial);
+    if old < 0.45 {
+        return None;
+    }
+    let best = trial.score + old;
+    for limit in [5 * RATE, 5 * RATE / 2] {
+        // Preserve the longer exchange when it already clears the
+        // clash. A two-and-a-half-second exit needs strong competition.
+        if limit + RATE / 3 > local.frames
+            || (limit < 3 * RATE && (old < 1.2 || trial.collision < 0.02))
+        {
+            continue;
+        }
+        let Some(mut other) = candidate(limit) else {
+            continue;
+        };
+        if other.frames != limit
+            || other.leading != local.leading
+            || other.trailing != local.trailing
+            || other.info.get("loop_beats").is_some()
+        {
+            continue;
+        }
+        Render::new(&other, tail, head, levels).contour_above(&mut other, 1.5);
+        let test = Trial::measure(&other, tail, head, levels);
+        let overlap = crowd(&test);
+        let score = test.score + overlap;
+        if score + 0.12 < best
+            && overlap + 0.18 < old
+            && test.jump <= trial.jump + 0.14
+            && test.stems.peak <= trial.stems.peak.max(31000.)
+            && test
+                .steps
+                .iter()
+                .zip(trial.steps)
+                .all(|(&x, y)| x <= y + 0.45)
+        {
+            return Some(other);
+        }
+    }
+    None
 }
 
 pub(super) fn crowded(plan: &Plan, tail: &[u8], head: &[u8], levels: &Levels) -> Option<Trial> {

@@ -18,6 +18,52 @@ pub(in crate::engine) struct AutoMix {
 }
 
 impl AutoSource {
+    // Background analysis and an explicit click must decode the same window.
+    pub(crate) async fn window(
+        mut source: Source,
+        outgoing: bool,
+        live_gain: Option<LiveGain>,
+    ) -> Option<Self> {
+        use crate::{audio::pcm_time, media::check_duration};
+        let expected = source.expected;
+        // Two seconds of margin for rounded catalogue durations. Never
+        // present a truncated download or an arbitrary middle as the end.
+        let (seek, limit) = if outgoing {
+            ((expected - 46.).max(0.), 48)
+        } else {
+            (0., 41)
+        };
+        let mut pcm = source.prepare(seek).await.ok()?;
+        let bytes = pcm.mix_window(limit).await?;
+        let (span, aligned) = pcm_time(bytes.len());
+        if !aligned || span <= 0. {
+            return None;
+        }
+        let duration = if outgoing {
+            if span >= f64::from(limit) {
+                return None;
+            }
+            check_duration(seek + span, expected).ok()?;
+            seek + span
+        } else {
+            if expected > 0. {
+                check_duration(span, expected.min(f64::from(limit))).ok()?;
+            }
+            if span < f64::from(limit) {
+                span
+            } else {
+                expected
+            }
+        };
+        source.expected = duration;
+        Some(AutoSource {
+            source,
+            pcm,
+            seek,
+            live_gain,
+        })
+    }
+
     fn start(self, item: &mut Entry, settings: &Value) -> Option<Start> {
         let Source {
             track,

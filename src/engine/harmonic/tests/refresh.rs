@@ -258,3 +258,34 @@ async fn upgrade_follows_the_playing_track_and_preserves_viewer_requests() {
     assert_eq!(titles(&e.lib, "1"), "CBAX");
     assert_eq!(e.lib.get("1").unwrap().pos, 1);
 }
+
+#[tokio::test]
+async fn ranking_upgrade_preserves_imported_pairs_even_with_usable_local_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tracks: Vec<_> = [120, 175, 120]
+        .into_iter()
+        .enumerate()
+        .map(|(i, bpm)| {
+            json!({
+                "title":(["A","B","C"][i]), "url":format!("https://example.test/{i}"),
+                "mix_bpm":bpm,"mix_intro":0.1,
+                "spotify_mix":{"id":i.to_string(),"slot":i,"ms":180000}
+            })
+        })
+        .collect();
+    tracks[0]["spotify_mix"]["next"] = json!({"to":"1","a":170000,"b":4000,
+        "overlap":5000,"speed_a":1.0,"speed_b":1.0,"sync":true,"custom":false});
+    let lib = json!({"active":"1","lists":[{"id":"1","name":"Imported",
+        "tracks":tracks,"original_order":[2,0,1],"mix_version":4}]});
+    std::fs::write(dir.path().join("playlists.json"), lib.to_string()).unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let inner = &app.inner;
+    assert!(inner.lock().lib.get("1").unwrap().needs_mix_refresh());
+    Engine::refresh_smart_mixes(inner.clone()).await;
+    Library::flush_pending(inner).await;
+    let mut lib = Library::load(dir.path());
+    assert_eq!(titles(&lib, "1"), "ABC");
+    assert!(!lib.get("1").unwrap().needs_mix_refresh());
+    lib.restore_order("1", "");
+    assert_eq!(titles(&lib, "1"), "BCA");
+}

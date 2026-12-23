@@ -12,6 +12,8 @@ pub(crate) use ending::{CueHints, estimate_ending};
 mod generalization;
 #[cfg(test)]
 mod musical;
+mod prepared;
+pub(crate) use prepared::PreparedPair;
 mod preview_pair;
 mod reference;
 pub(crate) use preview_pair::render_preview;
@@ -89,6 +91,7 @@ impl Playback {
         smart: bool,
         incoming: Option<&LiveGain>,
         hints: CueHints,
+        prepared: Option<Arc<PreparedPair>>,
     ) -> Option<Plan> {
         let max = (seconds.min(f64::from(MAX_SECONDS)) * RATE as f64) as usize;
         let (tail, length, outgoing) = {
@@ -106,6 +109,16 @@ impl Playback {
         let head = head.to_vec();
         let incoming = incoming.map(|g| g.0.lock().clone());
         let plan = tokio::task::spawn_blocking(move || {
+            // The live normalizer depends on all audio heard so far.
+            // Only reuse a fixed-gain pair on the matching stereo samples.
+            if smart
+                && outgoing.is_none()
+                && incoming.is_none()
+                && let Some(prepared) = prepared
+                && let Some(plan) = prepared.reuse(&tail, &head, max, length)
+            {
+                return Some(plan);
+            }
             Plan::prepare(
                 &tail,
                 &head,
@@ -202,14 +215,19 @@ impl Plan {
                     plan = other;
                 }
             }
-            if let Some(mut pickup) =
+            if let Some(candidates) =
                 analysis::pickup::propose(&plan, tail, head, max, hints.incoming_seconds)
-                && pickup.source_frames() <= length.saturating_sub(pickup.trailing) / 3
             {
-                strategy::arrange(&mut pickup, tail, head);
-                dynamics::adapt(&mut pickup, tail, head, levels.0.clone(), levels.1.clone());
-                if strategy::prefer_pickup(&plan, &mut pickup, tail, head, &levels) {
-                    plan = pickup;
+                let arranged = candidates.into_iter().filter_map(|mut p| {
+                    if p.source_frames() > length.saturating_sub(p.trailing) / 3 {
+                        return None;
+                    }
+                    strategy::arrange(&mut p, tail, head);
+                    dynamics::adapt(&mut p, tail, head, levels.0.clone(), levels.1.clone());
+                    Some(p)
+                });
+                if let Some(other) = strategy::best_pickup(&plan, arranged, tail, head, &levels) {
+                    plan = other;
                 }
             }
             if let Some(reference) = hints.reference {
@@ -427,6 +445,8 @@ impl Plan {
                 "separation_db",
                 "rhythmic_exit",
                 "musical_entry",
+                "entry_section",
+                "section_db",
                 "pivot",
                 "bass_width",
             ] {

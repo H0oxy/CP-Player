@@ -3,7 +3,7 @@
 //! This supplies a track tempo only. It never sets an edge's beat grid.
 use super::{FRAME, Profile, TAU};
 
-const WITH_BODY: u8 = 2;
+const WITH_BODY: u8 = super::MEASUREMENT_VERSION + 1;
 
 impl Profile {
     pub(in crate::engine::harmonic) fn needs_body(self, seconds: f64) -> bool {

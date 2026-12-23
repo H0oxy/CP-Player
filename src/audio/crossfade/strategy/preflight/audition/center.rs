@@ -2,7 +2,7 @@
 //! Leave breaks, vocals and irregular grids to the original planner.
 use super::{Filter, Levels, Plan, RATE, Render, Sweep, Trial, smooth};
 
-fn shape(plan: &mut Plan, hit: f32, period: f32, quick: bool) {
+pub(super) fn shape(plan: &mut Plan, hit: f32, period: f32, quick: bool) {
     let n = plan.curve.len() - 1;
     let correction = plan.curve[n][1].max(0.01);
     let attack = if quick {

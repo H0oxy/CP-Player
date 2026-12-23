@@ -161,13 +161,16 @@ impl Engine {
             .collect();
         for pid in pending {
             let (source, db, slots) = {
-                let e = inner.lock();
+                let mut e = inner.lock();
                 if e.lib.save_error().is_some() {
                     return;
                 }
-                let Some(list) = e.lib.get(&pid).filter(|p| p.needs_mix_refresh()) else {
+                if !e.lib.get(&pid).is_some_and(|p| p.needs_mix_refresh())
+                    || e.enable_reference_mix(&pid) > 0
+                {
                     continue;
-                };
+                }
+                let list = e.lib.get(&pid).unwrap();
                 (
                     list.tracks.clone(),
                     e.profiles.clone(),
@@ -279,7 +282,10 @@ impl Engine {
             .windows(2)
             .filter(|rows| crate::audio::crossfade::Reference::pair(&rows[0], &rows[1]).is_some())
             .count();
-        if count > 0 && !list.smart_mix() {
+        // An ordering upgrade must preserve the exported pairs too.
+        // Applying the identity order updates only the version and
+        // composes with the saved permutation used to turn the mix off.
+        if count > 0 && (!list.smart_mix() || list.needs_mix_refresh()) {
             let playing = self.playing_in(pid).to_owned();
             let tracks = (*list.tracks).clone();
             let order = (0..tracks.len()).collect();
@@ -297,6 +303,29 @@ impl Engine {
         self.lib.restore_order(pid, &playing);
         self.wake();
         json!({})
+    }
+
+    fn publish_saved_mix(
+        &mut self,
+        pid: &str,
+        source: &Arc<Vec<Value>>,
+        mix: SavedMix,
+    ) -> Result<(), Value> {
+        if let Some(reason) = self.lib.save_error() {
+            return Err(json!({"error":reason}));
+        }
+        if self.harmonic.task.is_some() && self.harmonic.pid == pid
+            || self
+                .lib
+                .get(pid)
+                .is_none_or(|p| p.smart_mix() || !same_order(&p.tracks, source))
+        {
+            return Err(
+                json!({"error":crate::i18n::text("Плейлист изменился", "The playlist changed")}),
+            );
+        }
+        self.publish_mix(pid, source, mix.ordered, &mix.profiles);
+        Ok(())
     }
 
     // While another playlist owns the scanner, an already measured list
@@ -326,19 +355,8 @@ impl Engine {
                 "Not enough measurements. Wait for the other playlist to finish."
             )});
         };
-        {
-            let mut e = inner.lock();
-            if let Some(reason) = e.lib.save_error() {
-                return json!({"error":reason});
-            }
-            if e.harmonic.task.is_some() && e.harmonic.pid == pid
-                || e.lib
-                    .get(pid)
-                    .is_none_or(|p| p.smart_mix() || !same_order(&p.tracks, &source))
-            {
-                return json!({"error":crate::i18n::text("Плейлист изменился", "The playlist changed")});
-            }
-            e.publish_mix(pid, &source, mix.ordered, &mix.profiles);
+        if let Err(error) = inner.lock().publish_saved_mix(pid, &source, mix) {
+            return error;
         }
         Library::flush_pending(inner).await;
         if let Some(reason) = inner.lock().lib.save_error() {

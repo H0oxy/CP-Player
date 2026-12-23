@@ -150,7 +150,7 @@ pub(in crate::audio::crossfade) fn propose(
     head: &[u8],
     max: usize,
     incoming: f64,
-) -> Option<Plan> {
+) -> Option<Vec<Plan>> {
     if max < 4 * RATE
         || base.leading > RATE / 2
         || base.target() + 2 * RATE > tail.len() / FRAME
@@ -162,10 +162,10 @@ pub(in crate::audio::crossfade) fn propose(
     {
         return None;
     }
-    // A previous analysis already ruled out an incoming grid on most
-    // unmetered songs. Avoid scanning those buffers again.
-    let bpm = base.info["bpm_in"].as_u64()?;
-    if let Some(old) = base.info["bpm_out"].as_u64()
+    // If the opening has no global pulse, look for a local restart
+    // using the outgoing beat as the clock.
+    if let Some(bpm) = base.info["bpm_in"].as_u64()
+        && let Some(old) = base.info["bpm_out"].as_u64()
         && old.max(bpm) as f64 > 1.08 * old.min(bpm) as f64 + 1.
     {
         return None;
@@ -177,24 +177,48 @@ pub(in crate::audio::crossfade) fn propose(
         0,
     )?;
     let new = Edge::new(head, true, 0)?;
-    let (a, b) = (old.rhythm()?, new.rhythm()?);
-    if !b.steady() || !can_retime(a.beat, b.beat) {
-        return None;
+    let (a, b) = (old.rhythm()?, new.rhythm());
+    let remaining = (incoming * RATE as f64) as usize;
+    let mut choices = vec![];
+    if let Some(b) = &b
+        && b.steady()
+        && can_retime(a.beat, b.beat)
+        && let Some(join) = choose(&old, &new, &a, b, max, remaining)
+    {
+        choices.push((join, "rise"));
     }
-    let join = choose(&old, &new, &a, &b, max, (incoming * RATE as f64) as usize)?;
-    let mut plan = Plan::compose(
-        &old,
-        &new,
-        (Some(a), Some(b)),
-        (join.frames, true),
-        Some(join),
-        None,
-        None,
-    )?;
-    plan.trailing += base.trailing;
-    plan.info["outro"] = (plan.trailing as f64 / RATE as f64).into();
-    plan.info["musical_entry"] = true.into();
-    Some(plan)
+    if choices.is_empty() {
+        choices = super::structure::select(
+            &old,
+            &new,
+            &a,
+            b.as_ref(),
+            max,
+            remaining,
+            base.info["matched"] == true,
+        );
+    }
+    let mut plans = vec![];
+    for (join, kind) in choices {
+        let mut plan = Plan::compose(
+            &old,
+            &new,
+            (Some(a.clone()), b.clone()),
+            (join.frames, b.is_some()),
+            Some(join),
+            None,
+            None,
+        )?;
+        plan.trailing += base.trailing;
+        if plan.target() + RATE * 2 > tail.len() / crate::audio::FRAME {
+            continue;
+        }
+        plan.info["outro"] = (plan.trailing as f64 / RATE as f64).into();
+        plan.info["musical_entry"] = true.into();
+        plan.info["entry_section"] = kind.into();
+        plans.push(plan);
+    }
+    (!plans.is_empty()).then_some(plans)
 }
 
 // Keep the imported span, but correct small phase differences between
@@ -308,7 +332,7 @@ mod tests {
         let b = music(50, 1200);
         let mut plan = Plan::plain(8 * RATE).unwrap();
         plan.info = serde_json::json!({"matched":true,"bpm_in":120,"bpm_out":120});
-        let next = propose(&plan, &a, &b, 12 * RATE, 100.).unwrap();
+        let next = propose(&plan, &a, &b, 12 * RATE, 100.).unwrap().remove(0);
         assert_eq!(next.info["matched"], true);
         assert!(next.leading >= 2 * RATE);
         assert_eq!(next.trailing, 0);

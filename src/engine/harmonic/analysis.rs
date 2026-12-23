@@ -6,6 +6,7 @@ use std::f64::consts::TAU;
 mod body;
 pub(super) use body::Body;
 mod ordering;
+mod overlap;
 mod tempo;
 #[cfg(test)]
 mod tests;
@@ -14,7 +15,7 @@ const RATE: usize = 8000;
 const FRAME: usize = RATE / 100;
 // This only schedules enrichment from normal playback. Old measurements
 // remain usable for sorting immediately, even when offline.
-const MEASUREMENT_VERSION: u8 = 1;
+const MEASUREMENT_VERSION: u8 = 3;
 // A four-bar phrase at 84 BPM needs more than the ten-second key window.
 const EDGE_FRAMES: usize = MAX_SECONDS as usize * (RATE / FRAME);
 
@@ -248,6 +249,7 @@ impl Profile {
         };
         let mut cost = transition + harmony + texture;
         if let Some(((a, b), (outgoing, incoming))) = pair.zip(shape) {
+            cost += overlap::penalty(&outgoing, &incoming, a.bpm.zip(b.bpm));
             let local_clash = distant && a.key.is_some() && b.key.is_some();
             if local_clash {
                 cost += 0.5;

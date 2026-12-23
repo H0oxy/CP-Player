@@ -91,6 +91,14 @@ impl Previews {
     }
 }
 
+fn known_duration(row: &Value, meta: &Value) -> f64 {
+    meta["duration"]
+        .as_f64()
+        .filter(|v| *v > 0.)
+        .or_else(|| row["duration"].as_f64())
+        .unwrap_or_default()
+}
+
 async fn decode(
     row: &Value,
     settings: &Value,
@@ -116,11 +124,7 @@ async fn decode(
     if store::banned(settings, &track.meta).is_some() {
         return None;
     }
-    let known = track.meta["duration"]
-        .as_f64()
-        .filter(|v| *v > 0.)
-        .or_else(|| row["duration"].as_f64())
-        .unwrap_or_default();
+    let known = known_duration(row, &track.meta);
     if let Some(seconds) = measured
         && known > 0.
     {
@@ -132,48 +136,13 @@ async fn decode(
     } else {
         Some(0.)
     };
-    let mut source = Source {
+    let source = Source {
         track,
         local,
         gain: gain.unwrap_or_default(),
         expected,
     };
-    // Two seconds of margin for rounded catalogue durations. Never
-    // present a truncated download or an arbitrary middle as the end.
-    let (seek, limit) = if outgoing {
-        ((expected - 46.).max(0.), 48)
-    } else {
-        (0., 41)
-    };
-    let mut pcm = source.prepare(seek).await.ok()?;
-    let bytes = pcm.mix_window(limit).await?;
-    let (span, aligned) = pcm_time(bytes.len());
-    if !aligned || span <= 0. {
-        return None;
-    }
-    let duration = if outgoing {
-        if span >= f64::from(limit) {
-            return None;
-        }
-        check_duration(seek + span, expected).ok()?;
-        seek + span
-    } else {
-        if expected > 0. {
-            check_duration(span, expected.min(f64::from(limit))).ok()?;
-        }
-        if span < f64::from(limit) {
-            span
-        } else {
-            expected
-        }
-    };
-    source.expected = duration;
-    Some(AutoSource {
-        source,
-        pcm,
-        seek,
-        live_gain: gain.is_none().then(LiveGain::default),
-    })
+    AutoSource::window(source, outgoing, gain.is_none().then(LiveGain::default)).await
 }
 
 fn stale() -> Json<Value> {
@@ -207,16 +176,28 @@ pub(super) async fn show(server: &Server, d: &Value) -> Json<Value> {
     }
     let play = d["cmd"] == "play_transition";
     let previews = &server.previews;
-    let (generation, mut newer) = {
+    let (generation, mut newer, prepared) = {
         let mut e = server.app.inner.lock();
         if Pair::select(&e, d).as_ref() != Some(&pair) {
             return stale();
         }
+        // A click pauses playback, which clears the queue lookahead.
+        // Capture the immutable plan before that cancellation.
+        let prepared = e.prepared_mix(
+            a,
+            b,
+            CueHints {
+                reference: Reference::pair(a, b),
+                intro: b["mix_intro"].as_f64().unwrap_or_default(),
+                outro: a["mix_outro"].as_f64().unwrap_or_default(),
+                ..Default::default()
+            },
+        );
         let generation = play.then(|| {
             previews.clicks.send_replace(());
             e.pause_for_auto()
         });
-        (generation, previews.clicks.subscribe())
+        (generation, previews.clicks.subscribe(), prepared)
     };
     let commit = |ready: Ready| {
         let mut e = server.app.inner.lock();
@@ -254,6 +235,19 @@ pub(super) async fn show(server: &Server, d: &Value) -> Json<Value> {
         return commit(ready);
     }
     let [left, right] = [a, b].map(|row| cache.file(&store::url_key(text(&row["url"]))));
+    // Keep decode's resolved-track checks when returning a graph without opening FFmpeg.
+    if !play
+        && let Some(warm) = &prepared
+        && [(a, &left), (b, &right)].iter().all(|(row, copy)| {
+            copy.as_ref().is_some_and(|file| {
+                let known = known_duration(row, &file.track.meta);
+                store::banned(&pair.settings, &file.track.meta).is_none()
+                    && (known <= 0. || check_duration(file.seconds, known).is_ok())
+            })
+        })
+    {
+        return response(json!({"preview":warm.plan.info}));
+    }
     if !play && d["auto"] == true && (left.is_none() || right.is_none()) {
         return Json(json!({"ok":false, "pending":true}));
     }
@@ -292,13 +286,25 @@ pub(super) async fn show(server: &Server, d: &Value) -> Json<Value> {
         };
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
-            let plan = render_preview(
-                left.pcm.buffered_head(),
-                right.pcm.buffered_head(),
-                left.source.expected,
-                hints,
-                [left.live_gain.as_ref(), right.live_gain.as_ref()],
-            )?;
+            let tail = left.pcm.buffered_head();
+            let head = right.pcm.buffered_head();
+            let warm = prepared.filter(|_| {
+                left.live_gain.is_none()
+                    && right.live_gain.is_none()
+                    && left.source.local.is_some()
+                    && right.source.local.is_some()
+            });
+            let plan = warm
+                .and_then(|p| p.for_click(tail, head, left.source.expected, hints.incoming_seconds))
+                .or_else(|| {
+                    render_preview(
+                        tail,
+                        head,
+                        left.source.expected,
+                        hints,
+                        [left.live_gain.as_ref(), right.live_gain.as_ref()],
+                    )
+                })?;
             let cut = plan.info["join"].as_f64()? - plan.info["before"].as_f64()?;
             let skip = pcm_bytes((cut - left.seek).max(0.));
             if skip >= left.pcm.buffered_head().len() {

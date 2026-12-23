@@ -40,6 +40,13 @@ Leave protected vocals, short transitions, loops, dedicated three-band
 processing, effects and late standby alone. The result carries
 `tone_match` only when the alternative wins.
 
+When endpoints are similar, also compare each side separately in 50 ms
+blocks. Require at least 650 ms in total with a high-to-mid contrast
+above 3.5 dB and at least 7% of the middle band on each side. Check a
+gentler sweep when the regular one is too deep. Require at least a 10%
+reduction in weighted contrast and check the rendered peaks, level
+steps and bias again. Keep the existing effect, lead and late-start guards.
+
 On the 190 to 192 BPM example in the 30-track demo, both versions overlapped
 for 7.335 s. The largest adjacent K-weighted one-second step fell from
 1.75 to 0.99 dB and the 400 ms step from 1.68 to 1.16 dB. Of 29 marked
@@ -57,7 +64,9 @@ support from the other and similar levels on both sides of the dip are
 stronger evidence than two simultaneous drops. A half-time match or
 track-wide tempo alone cannot earn that reduction. Uncertain local tempo,
 distant keys and large differences in speed or level still carry costs.
-The profile schema and saved-order version are unchanged.
+Saved order version 5 also tests up to nine power and bass envelopes
+on compact edge measurements. See [playlist analysis](harmonic.md) for
+the compatibility path and the one-time refresh of active mixes.
 
 In 160 resampled lists from the same 30 recordings, 2,961 joins were
 looked up in the 870 rendered ordered pairs without hints. The fraction
@@ -117,6 +126,38 @@ Render the alternative with its own bass swap and filters. Compare peak
 level, foreground competition, and K-weighted steps at 400 ms and 1 s.
 A shorter shared foreground can justify a stronger drum transient within
 the short-window limit. Record the chosen alternative as `musical_entry`.
+
+## Section changes and timing candidates
+
+The reference export had 840 rows and 837 usable adjacent transitions.
+Two rows lacked transition data. Of 200 synchronized pairs, 166 skipped
+at least two seconds at the start. Of 637 unsynchronized pairs, 594
+started at zero. The latter group used one preset ID, with 279 overlaps
+at 5 s and 177 at 2.51 s. The IDs do not specify the actual filter curves.
+This sample motivates separate candidate searches, with no external
+service, private training set or song IDs needed by the player.
+
+For incompatible tempos, preserve measured cuts and compare a 5 s
+exchange and, only for substantial simultaneous foreground, a 2.5 s
+one. Prefer the longer exchange when it already resolves the clash.
+Keep the existing spoken-foreground check ahead of these alternatives.
+
+For a compatible or locally recoverable pulse, check three cases.
+An irregular opening can give way to a sustained return of the bass
+after a break. Without a verified shared grid, use the outgoing beat
+for the duration and leave the pair unmarked. A sparse instrumental
+bridge requires a later return of measured accents. A repeating hook
+requires multiple correlated bands before skipping a bar. A unique
+detected lead blocks this search. These are signal heuristics. They
+can miss a voice or treat a vocal sample as part of a repeating hook.
+
+Compare 8, 16 and 32 beats within the 12 s budget. Compare attacks
+on and between beats across three bands, then render up to three
+candidates. Outgoing time stretching stays within the 8% tempo budget.
+A section with an abrupt level step can receive a shared ramp of at
+most 3 dB, tapering to zero at both ends. Test the actual filtered
+mix again. Report the chosen section and ramp as `entry_section` and
+`section_db`. Late fallback drops both along with the processing.
 
 ## Listening to each side of the mix
 
@@ -187,7 +228,16 @@ curves. A song's own dynamics remain audible inside them.
 
 ## Verification
 
-A local check used normalized excerpts from 18 supplied recordings.
+On the 18 supplied recordings, the new planner changed seven of
+27 renders including two filter changes. For the ten exported pairs
+with local editions, mean absolute incoming timing error fell from
+3.251 to 0.203 s and duration error from 1.864 to 1.723 s without
+feeding the export to playback. These examples guided development
+and measure timing on that sample. Reordering the same 18
+recordings changed three neighbors and increased the count of verified
+beat matches from eight to nine across the 17 joins.
+
+The previous check used normalized excerpts from the same recordings.
 Across ten adjacent pairs with exported timing, the mean absolute
 difference in incoming cue fell from 4.49 to 3.25 s without using
 the export as input. For overlap length it fell from 2.48 to 1.86 s.

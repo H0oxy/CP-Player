@@ -71,7 +71,7 @@ impl Engine {
         Reference::pair(&old.meta, &next.meta)
     }
 
-    fn current_outro(&self) -> f64 {
+    pub(super) fn current_outro(&self) -> f64 {
         let Some(item) = &self.current else { return 0. };
         // A playlist can be measured or restored during this very song.
         // Read the same row as the dock without scanning a large list.
@@ -447,7 +447,13 @@ pub(super) async fn drain(
                     tap.feed(bytes);
                 }
                 let window = if smart { budget } else { duration };
-                let Some(plan) = playback.plan_fade(bytes, window, smart, start.live_gain.as_ref(), hints).await else {
+                let prepared = if smart && start.live_gain.is_none() {
+                    let e = inner.lock();
+                    e.current.as_ref().and_then(|a| e.prepared_mix(&a.meta, &item.meta, hints))
+                } else {
+                    None
+                };
+                let Some(plan) = playback.plan_fade(bytes, window, smart, start.live_gain.as_ref(), hints, prepared).await else {
                     soften();
                     return None;
                 };

@@ -3,6 +3,8 @@
 use super::*;
 use std::sync::OnceLock;
 
+mod pairs;
+
 struct Scan {
     seconds: Arc<OnceLock<f64>>,
     task: tokio::task::JoinHandle<()>,
@@ -15,11 +17,12 @@ impl Drop for Scan {
 }
 
 #[derive(Default)]
-pub(in crate::engine) struct Endings(HashMap<String, Scan>);
+pub(in crate::engine) struct Endings(HashMap<String, Scan>, pairs::Pairs);
 
 impl Endings {
     pub(in crate::engine) fn clear(&mut self) {
         self.0.clear();
+        self.1.clear();
     }
 
     pub(in crate::engine) fn seconds(&self, key: &str) -> f64 {
@@ -76,6 +79,7 @@ impl Engine {
             self.endings.0.insert(key, scan);
         }
         self.reserve_mix();
+        self.prepare_pairs(next);
     }
 }
 
