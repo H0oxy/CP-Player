@@ -132,9 +132,11 @@ This is a local signal heuristic, with no stems or trained voice model.
 - Reach the incoming source's own gain at the attack. Keep a filtered
   remnant of the first song under the lead, then taper it smoothly to
   zero. Choose the residual from measured levels and the duration from
-  tempo and level, normally 350–950 ms. A short available buffer can
-  shorten this tail. Protect the entrance from other gain adjustments,
-  effects, loops and alternative timing passes.
+  tempo and level, normally 350–950 ms. For an interior cue with
+  repeated accompaniment, allow one extra beat (up to 600 ms) within
+  the phrase. A short available buffer can shorten this tail. Protect
+  the entrance from other gain adjustments, effects, loops and
+  alternative timing passes.
 - On the first play the running normalizer can amplify a quiet backing
   before a stronger word. With a confirmed lead, defer positive gain
   until two seconds after the overlap. Continue to measure loudness,
@@ -147,14 +149,14 @@ This is a local signal heuristic, with no stems or trained voice model.
 uneven vocal-like energy, false positives, a late transfer, monotone
 release and an exact dry suffix. On the supplied Every Time → Магдалина
 files, Luma found the incoming cue at 8.97 s, the likely lead at 12.77 s
-and a 4.56 s overlap. The quiet release lasts 0.76 s. These numbers
+and a 5.11 s overlap. The quiet release lasts 1.31 s. These numbers
 describe this edition only and do not enter playback decisions.
 
-The same files with both measurements missing produced a maximum
-adjacent 1 s K-weighted difference of 8.51 dB before guarding the
-live normalizer and 3.16 dB after. The other 14 supplied pairs were
-unchanged in this first-play check. Depending on which track already
-has a loudness measurement, this release spans 0.73–0.87 s.
+In an earlier first-play check without either loudness measurement,
+guarding the live normalizer reduced the maximum adjacent 1 s K-weighted
+difference from 8.51 to 3.16 dB. The other 14 pairs were unchanged.
+With different combinations of known levels, the previous release
+spanned 0.73–0.87 s.
 
 ## Processing decisions
 
@@ -240,13 +242,12 @@ preview is a record of what played. It makes no new selection.
 
 ## Local verification
 
-For local recordings authorized for testing, create a fresh directory
-with two normalized stereo signed 16-bit little-endian PCM files at
-44.1 kHz named `outgoing.s16` and `incoming.s16`. Point `LUMA_PAIR_DIR`
-at that directory and run the following command. To reproduce a playlist
-transition, optionally add `cues.json` in the same folder. For example,
-`{"outro":8.6,"intro":5.5}` supplies the outgoing and incoming estimates
-in seconds. The planner still verifies them against the stereo audio.
+Set `LUMA_PAIR_DIR` to a fresh folder with two authorized, normalized
+44.1 kHz stereo s16le files, `outgoing.s16` and `incoming.s16`. Optional
+`cues.json` supplies playlist estimates such as `{"outro":8.6,"intro":5.5}`.
+For excerpts, set `dur_a` and `dur_b` to full durations in seconds to
+reproduce the playback lookahead and length limits. Optional `from` and
+`to` playlist rows carry imported timing. Luma checks cues against PCM.
 
 ```text
 cargo test --locked --jobs 1 --bin luma render_local_pair -- --ignored --nocapture --test-threads=1

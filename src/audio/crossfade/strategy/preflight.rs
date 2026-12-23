@@ -8,7 +8,7 @@ use crate::audio::{
 use std::collections::VecDeque;
 
 mod audition;
-pub(in crate::audio::crossfade) use audition::audition;
+pub(in crate::audio::crossfade) use audition::{audition, prefer_pickup};
 mod rise;
 #[cfg(test)]
 mod tests;
@@ -247,7 +247,7 @@ impl Render {
 // A personal edit gets a little more latitude than an automatic suggestion.
 pub(in crate::audio::crossfade) fn prefer_reference(
     local: &Plan,
-    other: &Plan,
+    other: &mut Plan,
     tail: &[u8],
     head: &[u8],
     levels: &Levels,
@@ -265,8 +265,11 @@ pub(in crate::audio::crossfade) fn prefer_reference(
         return false;
     }
     let old = Render::new(local, tail, head, levels).changes();
+    if other.info.get("vocal_after").is_none() {
+        Render::new(other, tail, head, levels).contour_above(other, 1.5);
+    }
     let new = Render::new(other, tail, head, levels).changes();
-    let margin = if custom { 0.6 } else { 0.25 };
+    let margin = if custom { 0.6 } else { 0.35 };
     new.0 <= old.0 + margin && new.1.iter().zip(old.1).all(|(&x, y)| x <= y + 0.75)
 }
 
@@ -372,6 +375,27 @@ fn select(
         return (plan, false);
     }
     if best < 3.0 {
+        // A smooth sum can hide two competing parts. Leave a locked
+        // grid alone, otherwise compare a shorter exchange at the same cues.
+        if plan.frames > 5 * RATE
+            && plan.info["matched"] != true
+            && !dips
+            && plan.info.get("loop_beats").is_none()
+            && plan.target() + 2 * RATE <= tail.len() / FRAME
+            && plan.info["volume_mode"] != "carry"
+        {
+            let limit = (plan.frames * 3 / 5).clamp(7 * RATE / 2, 5 * RATE);
+            if let Some(trial) = audition::crowded(&plan, tail, head, levels)
+                && let Some(mut shorter) = candidate(limit, Mode::Unmatched)
+                && shorter.frames >= 7 * RATE / 2
+                && shorter.leading == plan.leading
+                && shorter.trailing == plan.trailing
+                && shorter.info.get("loop_beats").is_none()
+                && trial.prefers_shorter(&mut shorter, tail, head, levels)
+            {
+                return (shorter, false);
+            }
+        }
         return (plan, dips);
     }
     let initial = plan.frames;

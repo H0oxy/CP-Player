@@ -229,6 +229,9 @@ fn interior_cue_requires_repetition_in_both_recordings() {
     assert_eq!(cue.skip, 800);
     assert_eq!(cue.cut + cue.frames / HOP, 800);
     assert_eq!(cue.onset, 320);
+    // Keep an extra quiet beat after the protected entrance.
+    assert!(cue.frames / HOP >= cue.onset + 120);
+    assert!(cue.residual <= 0.21);
     let flat = blocks(Pattern::Wide, 800, 4000);
     let flat = Edge::new(&flat, false, 10 * RATE).unwrap();
     assert!(choose(&flat, &new, Some(&grid), 5 * RATE, 10 * RATE, None).is_none());

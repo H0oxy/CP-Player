@@ -40,7 +40,7 @@ impl Stems {
     }
 }
 
-struct Trial {
+pub(super) struct Trial {
     stems: Stems,
     cost: f32,
     steps: [f32; 2],
@@ -130,6 +130,13 @@ impl Trial {
                 *v = weight * (7. * ratio.log10()).clamp(-5., boost);
             }
         }
+        let peak = self.apply_balance(plan, db, conserve);
+        plan.info["balance_db"] = peak.into();
+        peak >= 0.6
+    }
+
+    fn apply_balance(&self, plan: &mut Plan, mut db: Vec<[f32; 2]>, conserve: bool) -> f32 {
+        let n = self.stems.blocks.len();
         // Limit both slopes to 4 dB/s, then smooth the corners.
         let limit = |last: [f32; 2], pair: &mut [f32; 2]| {
             for (v, p) in pair.iter_mut().zip(last) {
@@ -168,8 +175,7 @@ impl Trial {
                 row[s + 2] *= gain;
             }
         }
-        plan.info["balance_db"] = peak.into();
-        peak >= 0.6
+        peak
     }
 }
 
@@ -188,6 +194,51 @@ fn redistribute(a: f32, b: f32, offsets: [f32; 2]) -> [f32; 2] {
         10. * (1. + shift / a).log10(),
         10. * (1. - shift / b).log10(),
     ]
+}
+
+// Only move a repeated pickup when the new downbeat also works in
+// the rendered mix. Include gain recovery, foreground overlap and peaks.
+pub(in crate::audio::crossfade) fn prefer_pickup(
+    local: &Plan,
+    later: &mut Plan,
+    tail: &[u8],
+    head: &[u8],
+    levels: &Levels,
+) -> bool {
+    Render::new(later, tail, head, levels).contour(later);
+    let old = Trial::measure(local, tail, head, levels);
+    let mut new = Trial::measure(later, tail, head, levels);
+    // When the pickup gives way to a louder section, test keeping
+    // the bass out until the incoming backing can support it.
+    if (new.jump > old.jump + 0.12 || new.cost > old.cost + 0.35)
+        && later.processing.treble.is_none()
+        && later.processing.effect.is_none()
+    {
+        let mut trial = later.clone();
+        let k = trial.curve.len() - 1;
+        trial.sweep = Some(Sweep::new(Filter::HighBoth, 0.5, k + 1));
+        trial.info["filter_mode"] = Filter::HighBoth.name().into();
+        new.balance(&mut trial, false);
+        Render::new(&trial, tail, head, levels).contour_above(&mut trial, 1.4);
+        let check = Trial::measure(&trial, tail, head, levels);
+        if check.score < new.score {
+            new = check;
+            *later = trial;
+        }
+    }
+    let margin = if local.info["matched"] == true {
+        0.35
+    } else {
+        0.65
+    };
+    // A musical change can have a sharper drum transient even when
+    // the sustained step is lower. Only trade it for less masking.
+    let saved = (masking(&old.stems) - masking(&new.stems)).clamp(0., 2.);
+    new.stems.peak <= old.stems.peak.max(31000.)
+        && new.collision <= old.collision + 0.02
+        && new.steps[0] <= old.steps[0] + 0.65 + 0.45 * saved
+        && new.steps[1] <= old.steps[1] + 0.65
+        && new.score <= old.score + margin + 0.75 * saved
 }
 
 pub(in crate::audio::crossfade) fn audition(
@@ -280,5 +331,96 @@ pub(in crate::audio::crossfade) fn audition(
     };
     if !center::select(plan, &current, tail, head, levels) {
         tone::match_edges(plan, &current, tail, head, levels);
+    }
+    if plan.frames >= 4 * RATE && current.jump < 0.43 && masking(&current.stems) > 0.6 {
+        let final_mix = measure(plan);
+        separate(plan, &final_mix, tail, head, levels);
+    }
+}
+
+// A wide pad or doubled voice can occupy the same band as the lead
+// without sitting in the stereo centre. Count seconds of competing
+// midrange at comparable levels, separately from the joint loudness.
+fn masking(stems: &Stems) -> f32 {
+    let mut total = 0.;
+    for i in 0..stems.blocks.len() {
+        let [a, b] = stems.local(i);
+        if a.mid.min(b.mid) < 250. * 250.
+            || a.mid < 0.18 * a.power()
+            || b.mid < 0.18 * b.power()
+            || !(a.foreground()
+                || b.foreground()
+                || (a.mid > 0.42 * a.power() && b.mid > 0.42 * b.power()))
+        {
+            continue;
+        }
+        total += a.mid.min(b.mid) / a.mid.max(b.mid);
+    }
+    total * HOP as f32 / RATE as f32
+}
+
+fn separate(plan: &mut Plan, base: &Trial, tail: &[u8], head: &[u8], levels: &Levels) {
+    let risk = masking(&base.stems);
+    // A brief shared note is harmless. Avoid undoing a gain ramp
+    // which already rescued an abrupt handoff.
+    if risk < 0.8 || plan.frames < 4 * RATE || plan.processing.effect.is_some() {
+        return;
+    }
+    let mut other = plan.clone();
+    let blocks = base.stems.blocks.len();
+    let hit = plan.center_beat.map_or(0.5, |p| p.0);
+    // Keep both rhythms, but bring only one part to the foreground
+    // on either side of the swap. Preserve the observed power sum.
+    let db = (0..=blocks)
+        .map(|i| {
+            let t = i as f32 / blocks as f32;
+            let delta =
+                4. * (2. * smooth(0.5 + (t - hit) / 0.38) - 1.) * smooth(t.min(1. - t) / 0.24);
+            [-delta, delta]
+        })
+        .collect();
+    let peak = base.apply_balance(&mut other, db, true);
+    let trial = Trial::measure(&other, tail, head, levels);
+    let next = masking(&trial.stems);
+    if next < risk * 0.8
+        && trial.cost <= base.cost + 0.22
+        && trial
+            .steps
+            .iter()
+            .zip(base.steps)
+            .all(|(&x, y)| x <= y + 0.45)
+        && trial.jump <= (base.jump + 0.18).min(0.43)
+        && trial.stems.peak <= base.stems.peak.max(31000.)
+    {
+        other.info["separation_db"] = peak.into();
+        *plan = other;
+    }
+}
+
+pub(super) fn crowded(plan: &Plan, tail: &[u8], head: &[u8], levels: &Levels) -> Option<Trial> {
+    let trial = Trial::measure(plan, tail, head, levels);
+    (masking(&trial.stems) > 0.8).then_some(trial)
+}
+
+impl Trial {
+    pub(super) fn prefers_shorter(
+        &self,
+        other: &mut Plan,
+        tail: &[u8],
+        head: &[u8],
+        levels: &Levels,
+    ) -> bool {
+        Render::new(other, tail, head, levels).contour_above(other, 1.5);
+        let next = Trial::measure(other, tail, head, levels);
+        let saved = masking(&self.stems) - masking(&next.stems);
+        saved > 0.38
+            && next.score < self.score + saved.min(1.) * 0.65
+            && next.stems.peak <= self.stems.peak.max(31000.)
+            && next
+                .steps
+                .iter()
+                .zip(self.steps)
+                .all(|(&x, y)| x <= y + 0.45)
+            && next.jump <= self.jump + 0.15
     }
 }

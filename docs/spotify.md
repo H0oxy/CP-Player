@@ -116,7 +116,12 @@ A reference is an optional candidate. Compare it to the local render at
 Reject changed speeds, a duration mismatch over two seconds, or cuts over
 24 seconds. Use the exit relative to the end of the actual recording.
 Halve an excessive overlap to fit the device budget of at most 12 seconds.
-The preset ID is metadata. Luma selects the gain, bass and filters based
+For automatic synchronized pairs, look for shared accents in the full
+buffers when a short cut alone lacks enough beats. Allow a phase change
+of up to 0.5 s on the outgoing cue and one third of a second on the
+incoming cue. Keep manual timing out of that search. Avoid trimming a
+second musical fade on an already cropped excerpt, but keep the silence
+gate. The preset ID is metadata. Luma selects the gain, bass and filters based
 on the local PCM. A fallback recording or a different neighbor invalidates
 the live reference. No service is contacted to plan a YouTube-only mix.
 

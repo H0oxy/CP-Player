@@ -202,9 +202,20 @@ impl Plan {
                     plan = other;
                 }
             }
+            if let Some(mut pickup) =
+                analysis::pickup::propose(&plan, tail, head, max, hints.incoming_seconds)
+                && pickup.source_frames() <= length.saturating_sub(pickup.trailing) / 3
+            {
+                strategy::arrange(&mut pickup, tail, head);
+                dynamics::adapt(&mut pickup, tail, head, levels.0.clone(), levels.1.clone());
+                if strategy::prefer_pickup(&plan, &mut pickup, tail, head, &levels) {
+                    plan = pickup;
+                }
+            }
             if let Some(reference) = hints.reference {
-                let candidate =
-                    reference.candidate(tail, head, max, hints.incoming_seconds, &levels);
+                let candidate = reference
+                    .candidate(tail, head, max, hints.incoming_seconds, &levels)
+                    .filter(|p| p.source_frames() <= length.saturating_sub(p.trailing) / 3);
                 reference.select(&mut plan, candidate, tail, head, &levels);
             }
             strategy::audition(&mut plan, tail, head, &levels);
@@ -413,7 +424,9 @@ impl Plan {
                 "loop_beats",
                 "contour_db",
                 "balance_db",
+                "separation_db",
                 "rhythmic_exit",
+                "musical_entry",
                 "pivot",
                 "bass_width",
             ] {

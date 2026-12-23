@@ -7,6 +7,7 @@ pub(super) mod entrance;
 mod lead;
 mod levels;
 mod phrase;
+pub(super) mod pickup;
 pub(crate) mod preview;
 mod pulse;
 pub(super) mod release;
@@ -640,9 +641,17 @@ impl Plan {
         max: usize,
         mode: super::ending::Mode,
     ) -> Option<Self> {
-        let use_grid = !matches!(mode, super::ending::Mode::Unmatched);
-        let old = Edge::new(tail, false, max)?;
-        let new = Edge::new(head, true, max)?;
+        let use_grid = !matches!(
+            mode,
+            super::ending::Mode::Unmatched | super::ending::Mode::Fixed
+        );
+        let trim = if matches!(mode, super::ending::Mode::Fixed) {
+            0
+        } else {
+            max
+        };
+        let old = Edge::new(tail, false, trim)?;
+        let new = Edge::new(head, true, trim)?;
         // Keep a small reserve for device callbacks during preparation and
         // the next decoder read. Never fade away the only available audio.
         let available = (tail.len() / FRAME - old.quiet).min(head.len() / FRAME - new.quiet);
@@ -746,6 +755,18 @@ impl Plan {
         } else {
             (natural, matched)
         };
+        Self::compose(&old, &new, beats, (frames, matched), join, cue, overlap)
+    }
+
+    fn compose(
+        old: &Edge<'_>,
+        new: &Edge<'_>,
+        beats: (Option<Rhythm>, Option<Rhythm>),
+        (frames, matched): (usize, bool),
+        join: Option<phrase::Join>,
+        cue: Option<lead::Cue>,
+        overlap: Option<(usize, Option<u32>)>,
+    ) -> Option<Self> {
         let join = join.filter(|_| cue.is_none());
         if frames < RATE / 3 {
             return None;

@@ -98,20 +98,41 @@ impl Reference {
                 && p.target().abs_diff(span) <= RATE / 2
                 && p.frames.abs_diff(span) <= RATE / 2
         };
-        if !close(&plan) {
-            // Keep a detected vocal entrance and verified drum lock safe.
-            if plan.info.get("vocal_after").is_some() || plan.info["matched"] == true {
-                return None;
-            }
-            plan = Plan::analyze(old, new, span, Mode::Unmatched)?;
+        // Match against the uncut context when a short excerpt on
+        // its own has too few hits to establish either grid.
+        let aligned = if self.sync && !self.custom && plan.info.get("vocal_after").is_none() {
+            super::analysis::pickup::aligned_reference(tail, head, span, trim, skip, max)
+        } else {
+            None
+        };
+        if let Some(other) = aligned {
+            plan = other;
+        } else {
             if !close(&plan) {
-                return None;
+                // Keep a detected vocal entrance and verified drum lock safe.
+                if plan.info.get("vocal_after").is_some() || plan.info["matched"] == true {
+                    return None;
+                }
+                // A second pass over an already trimmed window can treat
+                // audible backing as another fade. Keep only the silence gate.
+                plan = Plan::analyze(old, new, span, Mode::Fixed)?;
+                if plan.leading > RATE
+                    || plan.trailing > 2 * RATE
+                    || plan.frames.abs_diff(span) > RATE / 5
+                {
+                    return None;
+                }
             }
+            plan.trailing += trim;
+            plan.leading += skip;
+            plan.info["intro"] = plan.offset().into();
+            plan.info["outro"] = (plan.trailing as f64 / RATE as f64).into();
         }
-        plan.trailing += trim;
-        plan.leading += skip;
-        plan.info["intro"] = plan.offset().into();
-        plan.info["outro"] = (plan.trailing as f64 / RATE as f64).into();
+        if plan.leading + 3 * plan.frames > frames(incoming)
+            || plan.target() + RATE / 2 > tail.len() / FRAME
+        {
+            return None;
+        }
         strategy::arrange(&mut plan, tail, head);
         dynamics::adapt(&mut plan, tail, head, levels.0.clone(), levels.1.clone());
         Some(plan)
@@ -126,8 +147,16 @@ impl Reference {
         levels: &(Option<Level>, Option<Level>),
     ) {
         let mut source = "fallback";
-        if let Some(other) = candidate
-            && strategy::prefer_reference(base, &other, tail, head, levels, self.custom, self.sync)
+        if let Some(mut other) = candidate
+            && strategy::prefer_reference(
+                base,
+                &mut other,
+                tail,
+                head,
+                levels,
+                self.custom,
+                self.sync,
+            )
         {
             *base = other;
             source = if self.custom { "custom" } else { "auto" };

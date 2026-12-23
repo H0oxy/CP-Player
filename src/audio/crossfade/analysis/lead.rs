@@ -90,7 +90,7 @@ fn voiced(edge: &Edge<'_>, at: usize) -> bool {
     support[0] >= 3 && support[1] >= 3 && changing >= 4
 }
 
-fn entrance(edge: &Edge<'_>, limit: usize) -> Option<usize> {
+pub(super) fn entrance(edge: &Edge<'_>, limit: usize) -> Option<usize> {
     // Demand support throughout the following second, allowing short
     // gaps between words. A bass hit or isolated snare is insufficient.
     let band = bands(edge, limit + 100);
@@ -234,7 +234,13 @@ pub(super) fn choose(
     let start = head.iter().position(|&x| x > threshold)?;
     let skip = start + phrase;
     let before = at.checked_sub(skip)?;
-    let length = before + carry;
+    // On a verified repeating instrumental, spend up to one more beat
+    // on the filtered tail, keeping the level at the syllable unchanged.
+    let length = before
+        + carry
+        + (b.beat.round() as usize)
+            .min(60)
+            .min(phrase.saturating_sub(before + carry));
     if !(phrase / 4..=phrase * 3 / 4).contains(&before)
         || length > phrase
         || phrase - length > 600

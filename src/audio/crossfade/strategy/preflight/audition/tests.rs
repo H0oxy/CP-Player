@@ -125,3 +125,28 @@ fn a_bright_entrance_can_open_gradually_on_a_locked_grid() {
     audition(&mut flat, &a, &a, &levels);
     assert!(flat.info.get("tone_match").is_none());
 }
+
+#[test]
+fn foreground_transfer_keeps_the_endpoint_gains_and_reduces_shared_midrange() {
+    let tone = |hz: f64| {
+        (0..10 * RATE)
+            .flat_map(|i| {
+                let v =
+                    (5700. * (std::f64::consts::TAU * hz * i as f64 / RATE as f64).sin()) as i16;
+                [v.to_le_bytes(), v.to_le_bytes()].concat()
+            })
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (tone(460.), tone(620.));
+    let mut plan = Plan::plain(8 * RATE).unwrap();
+    let levels = (None, None);
+    let base = Trial::measure(&plan, &a, &b, &levels);
+    let before = plan.curve.clone();
+    separate(&mut plan, &base, &a, &b, &levels);
+    let after = Trial::measure(&plan, &a, &b, &levels);
+    assert!(masking(&after.stems) < masking(&base.stems) * 0.8);
+    assert_eq!(before.first(), plan.curve.first());
+    assert_eq!(before.last(), plan.curve.last());
+    assert_eq!(plan.frames, 8 * RATE);
+    assert_eq!(plan.leading + plan.trailing, 0);
+}

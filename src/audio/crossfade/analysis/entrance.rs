@@ -10,7 +10,17 @@ fn repeats(levels: &[f32], at: usize, period: usize) -> bool {
     if n < period || at + period + 2 > levels.len() {
         return false;
     }
-    let part = &levels[at - n..];
+    similar(&levels[at - n..], n, period, 0.12, 0.60)
+}
+
+pub(super) fn similar(
+    part: &[f32],
+    n: usize,
+    period: usize,
+    minimum: f32,
+    correlation: f32,
+) -> bool {
+    debug_assert!(period >= 2 && n + period + 2 <= part.len());
     let mean = |s: &[f32]| s.iter().sum::<f32>() / n as f32;
     let x = mean(&part[..n]);
     (period - 2..=period + 2).any(|lag| {
@@ -23,9 +33,9 @@ fn repeats(levels: &[f32], at: usize, period: usize) -> bool {
             ab += a * b;
             bb += b * b;
         }
-        aa > n as f32 * (0.12 * x).powi(2)
-            && bb > n as f32 * (0.12 * y).powi(2)
-            && ab > 0.6 * (aa * bb).sqrt()
+        aa > n as f32 * (minimum * x).powi(2)
+            && bb > n as f32 * (minimum * y).powi(2)
+            && ab > correlation * (aa * bb).sqrt()
     })
 }
 

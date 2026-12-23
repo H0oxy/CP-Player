@@ -13,6 +13,8 @@ fn render_local_pair() {
     let length = first.len() / FRAME;
     let budget = length.min(second.len() / FRAME) / 3;
     let mut hints = CueHints::default();
+    let mut track_frames = length;
+    let mut lookahead = budget as f64 / RATE as f64;
     let path = dir.join("cues.json");
     if path.try_exists().unwrap() {
         let marks: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -24,24 +26,38 @@ fn render_local_pair() {
         };
         hints.intro = seconds("intro");
         hints.outro = seconds("outro");
-        hints.incoming_seconds = (second.len() / FRAME) as f64 / RATE as f64;
+        let duration = |key: &str, pcm: &[u8]| {
+            marks[key]
+                .as_f64()
+                .unwrap_or_default()
+                .max((pcm.len() / FRAME) as f64 / RATE as f64)
+        };
+        hints.incoming_seconds = duration("dur_b", &second);
+        let outgoing = duration("dur_a", &first);
+        track_frames = (outgoing * RATE as f64).round() as usize;
+        lookahead = outgoing.min(hints.incoming_seconds) / 3.;
+        hints.reference =
+            Reference::pair(&marks["from"], &marks["to"]).filter(|r| r.compatible(outgoing));
     }
     // Mirror the player's extra reserve for measured quiet sections.
     let max = budget.min(MAX_SECONDS as usize * RATE);
     let window = max as f64 / RATE as f64;
-    let reserve = TAIL_SECONDS.max(hints.outro + window + 6.);
+    let reserve = TAIL_SECONDS
+        .max(hints.outro + window + 6.)
+        .max(hints.reference.map_or(0., |r| r.reserve()));
     let tail_bytes = ((reserve + 1.) * RATE as f64) as usize * FRAME;
     let tail = &first[first.len().saturating_sub(tail_bytes)..];
     let head_seconds = HEAD_SECONDS
-        .min(budget as f64 / RATE as f64)
+        .min(lookahead)
+        .max(hints.reference.map_or(0., |r| r.head()))
         .max((hints.intro + window).min(hints.incoming_seconds - 1.25));
     let head = &second[..head_bytes(head_seconds).min(second.len())];
-    let mut plan = Plan::prepare(tail, head, max, length, true, hints, (None, None))
+    let mut plan = Plan::prepare(tail, head, max, track_frames, true, hints, (None, None))
         .expect("no automatic transition");
     let join = length - plan.target();
     let mut old = Buffers {
         pcm: first[join * FRAME..].to_vec().into(),
-        frames: join as u64,
+        frames: (track_frames - plan.target()) as u64,
         ..Default::default()
     };
     let mut next = Buffers {

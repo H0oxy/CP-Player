@@ -10,10 +10,11 @@ rules, new cache or external service are involved.
 [Boxsmix](https://github.com/mrboxs/boxsmix-ext/blob/master/src/spotify/transitions.ts)
 and [Mix Tools](https://github.com/jeroentvb/spicetify-mix-tools/blob/main/src/services/automix.ts)
 rank candidates supplied by the Spotify client. Luma computes candidates
-and measures their rendered output locally. It uses no Spotify transition
-data. When an aligned transition still has a large level error, try half
-the phrase on the outgoing beat grid after tempo correction. Require an
-even number of bars, at least four, within one eighth of a beat. The
+and measures their rendered output locally. An [imported pair](spotify.md#optional-desktop-mix-export)
+can also supply a timing candidate. When an aligned transition still
+has a large level error, try half the phrase on the outgoing beat grid
+after tempo correction. Require an even number of bars, at least four,
+within one eighth of a beat. The
 alternative must retain the alignment and both cuts, have at least three
 seconds available and reduce the measured cost including a shortening
 penalty. Keep protected vocal attacks and verified drum handoffs intact.
@@ -101,6 +102,22 @@ an improvement of more than 0.9 in the level score and no increase in
 either measured K-weighted step. Keep an existing match or lead cue.
 The correlation checks are estimates and cannot identify lyrics.
 
+## Moving an already aligned opening
+
+When the first alignment starts near zero, check whether a repeating
+pickup leads to a stronger section. Require repetition at 4, 8 or 16
+beats in at least two of level, bass and treble. Compare an 8- or 16-beat
+overlap centred on a measured attack with matching accents on both sides.
+Limit the additional skip to 2–16 s and the outgoing cut to 8 s. Reject
+a detected early lead, a stronger earlier section or a late standby.
+This can skip a sampled intro. The detector cannot distinguish all
+voices from instruments.
+
+Render the alternative with its own bass swap and filters. Compare peak
+level, foreground competition, and K-weighted steps at 400 ms and 1 s.
+A shorter shared foreground can justify a stronger drum transient within
+the short-window limit. Record the chosen alternative as `musical_entry`.
+
 ## Listening to each side of the mix
 
 A change of the dominant song can be abrupt even when the sum has nearly
@@ -127,6 +144,18 @@ peak guard. The live audio path uses the same code with an empty observer.
 - Skip this pass for a late standby, short overlap, protected vocal,
   verified drum or phrase blend, loop or sustained quiet intro handoff.
   Drop the individual correction if playback falls back to a plain curve.
+
+## Competing midrange
+
+Estimate the time for which both parts have prominent midrange at
+comparable strength. For a sustained clash on an unaligned overlap over
+five seconds, compare a 3.5–5 s version with the same cuts. For a longer
+blend, also try passing the foreground through the bass swap by adjusting
+the two gains in opposite directions and preserving measured combined
+power. Keep this adjustment only if it reduces the weighted conflict by
+at least 20% without exceeding the loudness, peak and handoff limits.
+The extra gain is reported as `separation_db`. A short shared note does
+not justify undoing a smooth gain change.
 
 ## Centered bass exchange
 
@@ -157,6 +186,16 @@ beat grid at the selected attack for centered swaps. These are control
 curves. A song's own dynamics remain audible inside them.
 
 ## Verification
+
+A local check used normalized excerpts from 18 supplied recordings.
+Across ten adjacent pairs with exported timing, the mean absolute
+difference in incoming cue fell from 4.49 to 3.25 s without using
+the export as input. For overlap length it fell from 2.48 to 1.86 s.
+The late pickup accounted for most of the cue improvement. Two of
+the ten pairs also accepted an imported timing candidate when provided.
+These differences measure timing alone on a single sample.
+A second set used 17 neighbors chosen by Luma. Across both sets,
+12 of 27 rendered transitions changed. No recordings are distributed.
 
 Run the audio and panel tests in [development](development.md).
 Synthetic fixtures exercise a flat-power but sudden exchange between

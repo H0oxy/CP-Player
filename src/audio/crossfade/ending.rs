@@ -60,6 +60,8 @@ pub(super) enum Mode {
     Smart,
     BeforeFade,
     Unmatched,
+    // Source clocks were already trimmed by a verified pair reference.
+    Fixed,
 }
 
 pub(super) fn plan(
