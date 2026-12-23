@@ -558,6 +558,37 @@ fn clear_orders_validates_the_entire_snapshot_and_keeps_other_selections() {
 }
 
 #[test]
+fn history_play_preserves_the_live_order_and_never_reissues_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let url = "https://youtu.be/0123456789a";
+    e.log
+        .push_back(json!({"id":81,"url":url,"title":"Earlier","user":"viewer",
+        "status":"pending","oid":"old","decision":"played","requester_id":"private"}));
+    let original = e.log.clone();
+    let live = enqueue(&mut e, 1);
+    e.take_next();
+    e.playback.airtime_block(false);
+    let play = json!({"cmd":"hist_play","instance":e.instance,"hid":81,"url":"https://youtu.be/abcdefghijk"});
+    assert_eq!(e.command(&play), Some(json!({})));
+    assert_eq!(e.current.as_ref().unwrap().id, live);
+    assert_eq!(e.snapshot()["pending"]["title"], "Earlier");
+    assert!(e.orders.is_empty());
+    let choice = e.selection.take().unwrap();
+    assert!(e.valid_choice(&choice));
+    e.activate(choice, false);
+    let song = e.current.as_ref().unwrap();
+    assert!(matches!(song.origin, Origin::Manual));
+    assert_eq!(song.url(), url);
+    assert!(song.user.is_empty() && song.meta.get("oid").is_none());
+    assert_eq!(e.orders[0].id, live);
+    e.finish(true);
+    assert_eq!(e.log, original);
+    assert!(replies.try_recv().is_err());
+}
+
+#[test]
 fn history_marks_repeated_aliases_without_exposing_private_fields() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = App::new(dir.path());

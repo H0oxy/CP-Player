@@ -3,7 +3,7 @@
 use super::*;
 use anyhow::ensure;
 use serde_json::ser::CompactFormatter;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempPath};
 
 const VERSION: u8 = 2;
 
@@ -14,6 +14,14 @@ mod tests;
 pub(super) struct Saved {
     name: String,
     file: String,
+    stamp: Stamp,
+}
+
+// Cleanup only. A path may have been replaced or edited since load.
+type Stamp = Option<(u64, std::time::SystemTime)>;
+
+fn stamp(meta: fs::Metadata) -> Stamp {
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -66,7 +74,7 @@ fn folder(index: &Path) -> PathBuf {
     index.with_file_name("Playlists")
 }
 
-fn check_path(path: &Path, directory: bool) -> Result<()> {
+fn check_path(path: &Path, directory: bool) -> Result<fs::Metadata> {
     let m = fs::symlink_metadata(path).with_context(|| path.display().to_string())?;
     #[cfg(windows)]
     {
@@ -77,7 +85,7 @@ fn check_path(path: &Path, directory: bool) -> Result<()> {
         if directory { m.is_dir() } else { m.is_file() },
         "Invalid playlist path"
     );
-    Ok(())
+    Ok(m)
 }
 
 fn stem(title: &str) -> String {
@@ -174,7 +182,7 @@ pub(super) fn load(path: &Path) -> Result<Library> {
             "Invalid playlist filename"
         );
         let file = dir.join(&row.file);
-        check_path(&file, false)?;
+        let stamp = stamp(check_path(&file, false)?);
         let mut list: Playlist =
             serde_json::from_slice(&fs::read(&file)?).with_context(|| row.file.clone())?;
         check_order(&list).with_context(|| row.file.clone())?;
@@ -189,6 +197,7 @@ pub(super) fn load(path: &Path) -> Result<Library> {
             Saved {
                 name: list.name.clone(),
                 file: row.file,
+                stamp,
             },
         );
         lib.lists.push(list);
@@ -198,7 +207,7 @@ pub(super) fn load(path: &Path) -> Result<Library> {
 
 pub(super) struct Pending {
     index: NamedTempFile,
-    writes: Vec<(NamedTempFile, String, bool)>,
+    writes: Vec<(TempPath, String, Stamp)>,
     files: HashMap<String, Saved>,
 }
 
@@ -221,9 +230,14 @@ pub(super) fn prepare(lib: &Library, path: &Path) -> Result<Pending> {
     let mut files = HashMap::new();
     let mut writes = Vec::new();
     for p in &lib.lists {
-        let previous = lib.files.get(&p.id).filter(|s| s.name == p.name);
-        let file = if let Some(old) = previous {
-            old.file.clone()
+        // While the old index is live its cursor must still refer to the
+        // old sequence. Only unchanged lists may reuse a published name.
+        let unchanged = lib
+            .files
+            .get(&p.id)
+            .filter(|s| s.name == p.name && !lib.changed.contains(&p.id));
+        let (file, stamp) = if let Some(old) = unchanged {
+            (old.file.clone(), old.stamp)
         } else {
             let base = stem(&p.name);
             let mut file = format!("{base}.json");
@@ -233,9 +247,6 @@ pub(super) fn prepare(lib: &Library, path: &Path) -> Result<Pending> {
                 suffix += 1;
             }
             used.insert(file.to_lowercase());
-            file
-        };
-        if previous.is_none() || lib.changed.contains(&p.id) {
             let data = Contents {
                 id: &p.id,
                 name: &p.name,
@@ -250,8 +261,12 @@ pub(super) fn prepare(lib: &Library, path: &Path) -> Result<Pending> {
             if lib.files.is_empty() {
                 temp.as_file().sync_all()?;
             }
-            writes.push((temp, file.clone(), previous.is_some()));
-        }
+            // Windows finalizes the write timestamp when the writer closes.
+            let temp = temp.into_temp_path();
+            let stamp = stamp(check_path(&temp, false)?);
+            writes.push((temp, file.clone(), stamp));
+            (file, stamp)
+        };
         index.files.push(Row {
             id: p.id.clone(),
             file: file.clone(),
@@ -262,6 +277,7 @@ pub(super) fn prepare(lib: &Library, path: &Path) -> Result<Pending> {
             Saved {
                 name: p.name.clone(),
                 file,
+                stamp,
             },
         );
     }
@@ -272,31 +288,41 @@ pub(super) fn prepare(lib: &Library, path: &Path) -> Result<Pending> {
     })
 }
 
+fn retire(file: &Path, expected: Stamp) {
+    if expected.is_some()
+        && check_path(file, false).is_ok_and(|meta| stamp(meta) == expected)
+        && let Err(err) = fs::remove_file(file)
+    {
+        crate::log(format!("Playlist cleanup: {err}"));
+    }
+}
+
 impl Pending {
     pub(super) fn commit(self, lib: &mut Library) -> Result<()> {
         let path = lib.path.as_ref().unwrap();
         let dir = folder(path);
         check_path(&dir, true)?;
-        // Publish only after the engine has rechecked the snapshot revision.
-        // New names cannot replace unrelated files, even in a creation race.
-        for (temp, file, replace) in self.writes {
-            let target = dir.join(file);
-            if replace {
-                check_path(&target, false)?;
-                temp.persist(target)?;
-            } else {
-                temp.persist_noclobber(target)?;
+        // Track only files this batch actually created. A competing writer
+        // can occupy a proposed name between preparation and publication.
+        let mut created = Vec::with_capacity(self.writes.len());
+        let publish = || -> Result<()> {
+            for (temp, file, stamp) in self.writes {
+                let target = dir.join(file);
+                temp.persist_noclobber(&target)?;
+                created.push((target, stamp));
             }
+            self.index.persist(path)?;
+            Ok(())
+        };
+        if let Err(err) = publish() {
+            for (file, stamp) in created {
+                retire(&file, stamp);
+            }
+            return Err(err);
         }
-        self.index.persist(path)?;
         for (id, old) in &lib.files {
             if self.files.get(id).is_none_or(|s| s.file != old.file) {
-                let file = dir.join(&old.file);
-                if check_path(&file, false).is_ok()
-                    && let Err(err) = fs::remove_file(file)
-                {
-                    crate::log(format!("Playlist cleanup: {err}"));
-                }
+                retire(&dir.join(&old.file), old.stamp);
             }
         }
         lib.files = self.files;

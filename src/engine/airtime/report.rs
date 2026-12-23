@@ -14,6 +14,13 @@ fn leader<'a>(names: impl Iterator<Item = &'a str>) -> (&'a str, usize) {
     best
 }
 
+impl Play {
+    fn metadata(&self) -> Value {
+        json!({"title":self.title,"artist":self.artist,"url":self.url,
+            "thumbnail":self.thumbnail,"duration":self.duration})
+    }
+}
+
 impl Session {
     fn playlist_id(&self) -> String {
         format!("live-{}", self.id)
@@ -67,9 +74,10 @@ impl Session {
 
     fn metadata(&self) -> Vec<Value> {
         let mut seen = HashSet::new();
-        self.tracks.iter()
+        self.tracks
+            .iter()
             .filter(|t| !t.url.is_empty() && seen.insert(url_key(&t.url)))
-            .map(|t| json!({"title":t.title,"artist":t.artist,"url":t.url,"thumbnail":t.thumbnail,"duration":t.duration}))
+            .map(|t| t.metadata())
             .collect()
     }
 }
@@ -79,6 +87,12 @@ fn missing() -> Value {
 }
 
 impl Engine {
+    // Plays are appended in order. Retention removes entire sessions, never individual rows.
+    pub(in crate::engine) fn airtime_track(&self, id: &str, index: usize) -> Option<Value> {
+        let session = self.airtime.sessions.iter().find(|s| s.id == id)?;
+        Some(session.tracks.get(index)?.metadata())
+    }
+
     pub fn has_broadcast(&self, id: &str) -> bool {
         self.airtime.sessions.iter().any(|session| session.id == id)
     }

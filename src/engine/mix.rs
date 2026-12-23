@@ -45,18 +45,11 @@ impl Engine {
         self.wake();
     }
 
-    pub fn start_mix(&mut self, page: String, tracks: Vec<Value>) -> Value {
+    pub fn start_mix(&mut self, page: String, title: String, tracks: Vec<Value>) -> Value {
         self.stop_mix();
-        self.mix.seeds.push_back(page.clone());
-        let seed = url_key(&page);
-        self.mix.title = self
-            .current
-            .iter()
-            .chain(self.previous.iter().rev())
-            .find(|e| e.key() == seed)
-            .map(|e| string(&e.meta, "title").to_owned())
-            .unwrap_or_default();
-        self.mix.seen.insert(seed);
+        self.mix.seen.insert(url_key(&page));
+        self.mix.seeds.push_back(page);
+        self.mix.title = title;
         let n = self.fill_mix(tracks);
         self.mix.wake.notify_one();
         json!({"added":n})
@@ -106,7 +99,7 @@ impl Engine {
         }
         self.mix
             .ids
-            .retain(|id| self.orders.iter().any(|e| e.id == *id));
+            .retain(|id| self.current.iter().chain(&self.orders).any(|e| e.id == *id));
         let next = self.mix.seeds.pop_back()?;
         self.mix.seeds.push_front(next.clone());
         Some((
@@ -154,6 +147,26 @@ pub(super) async fn run(inner: Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refill_keeps_the_playing_recommendation_owned_by_the_mix() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = crate::App::new(dir.path());
+        let mut e = app.inner.lock();
+        let song = |i: usize| json!({"url":format!("https://www.youtube.com/watch?v={i:011}"),"title":format!("song {i}")});
+        e.start_mix(
+            string(&song(0), "url").into(),
+            "seed".into(),
+            (1..=6).map(song).collect(),
+        );
+        e.take_next();
+        assert!(e.next_seed().is_some());
+        let manual = e.manual_entry(song(40)).unwrap();
+        e.play_selected(manual);
+        e.stop_mix();
+        assert!(e.orders.is_empty());
+        assert_eq!(e.current.as_ref().unwrap().meta, song(40));
+    }
     #[test]
     fn only_own_generated_tracks_are_replenished_and_removed() {
         let dir = tempfile::tempdir().unwrap();
@@ -162,7 +175,11 @@ mod tests {
         let song = |i: usize| json!({"url":format!("https://www.youtube.com/watch?v={i:011}"),"title":format!("song {i}")});
         e.enqueue_manual(song(1));
         e.s["blacklist"] = json!([song(2)["url"]]);
-        let started = e.start_mix(string(&song(0), "url").into(), (0..50).map(song).collect());
+        let started = e.start_mix(
+            string(&song(0), "url").into(),
+            "song 0".into(),
+            (0..50).map(song).collect(),
+        );
         assert_eq!(started["added"], 20);
         assert!(e.next_seed().is_none());
         e.orders.truncate(5);

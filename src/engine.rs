@@ -9,6 +9,7 @@ mod interact;
 mod mix;
 mod orders;
 mod playback;
+mod youtube;
 use crate::{
     Shared,
     audio::Playback,
@@ -148,7 +149,12 @@ impl Entry {
         self.key()
     }
 
-    async fn resolve(&self, settings: &Value, mode: Lookup) -> Result<Arc<Track>> {
+    async fn resolve(
+        &self,
+        settings: &Value,
+        mode: Lookup,
+        login: std::sync::Weak<music::youtube::Source>,
+    ) -> Result<Arc<Track>> {
         // Share both successful lookups and definite rights blocks with
         // playback. Network errors leave the cell empty for recovery.
         self.ready
@@ -173,17 +179,24 @@ impl Entry {
                     )))
                 } else {
                     let lookup = music::resolve(page, proxy).await;
-                    if can_switch
-                        && lookup
-                            .as_ref()
-                            .is_err_and(|e| !e.is::<music::Unavailable>())
-                    {
+                    if can_switch && lookup.as_ref().is_err_and(music::can_retry) {
                         // Retry transient extraction failures during prefetch,
                         // so the fallback can be ready before the switch.
                         music::resolve(page, proxy).await
                     } else {
                         lookup
                     }
+                };
+                let result = if result
+                    .as_ref()
+                    .is_err_and(|e| e.is::<music::YoutubeVerification>())
+                    && let Some(source) = login.upgrade()
+                {
+                    source.resolve(page, proxy).await.map_err(|message| {
+                        anyhow::Error::new(music::YoutubeVerification).context(message)
+                    })
+                } else {
+                    result
                 };
                 match result {
                     Ok(track) => Ok(Ok(Arc::new(track))),
@@ -192,6 +205,12 @@ impl Entry {
                             music::fallback::find(&self.meta, settings, self.is_request()).await;
                         match other {
                             Ok(track) => Ok(Ok(Arc::new(track))),
+                            // Keep the sign-in challenge retryable by the user
+                            // even if the secondary catalogue is also offline.
+                            Err(why) if err.is::<music::YoutubeVerification>() => {
+                                let message = format!("{err}. {why}");
+                                Err(err.context(message))
+                            }
                             // A temporary outage during prefetch can be over by
                             // the time the listener actually reaches this song.
                             Err(why) if music::connection_lost(&err) => Err(err.context(why)),
@@ -269,6 +288,8 @@ pub struct Engine {
     selection: Option<Selection>,
     reconnecting: bool,
     paused: bool,
+    youtube_prompt: Option<youtube::Challenge>,
+    youtube_source: Option<Arc<music::youtube::Source>>,
     fails: u8,
     generation: u64,
     session: u64,
@@ -326,6 +347,8 @@ impl Engine {
             selection: None,
             reconnecting: false,
             paused: false,
+            youtube_prompt: None,
+            youtube_source: None,
             fails: 0,
             generation: 0,
             session: 0,
@@ -419,6 +442,7 @@ impl Engine {
     // A previous decoder finishing after a seek or replacement must never
     // finish the new entry, even when both entries refer to the same URL.
     fn interrupt(&mut self, pos: f64) {
+        self.youtube_prompt = None;
         self.auto_attack_ms = 0;
         self.natural_intro_for = None;
         self.close_airtime_segment();
@@ -733,11 +757,17 @@ impl Engine {
 
     fn manual_full(&self) -> bool {
         // Rehearsals still share the dock's admission limit, separate from Twitch.
+        // A pending history play is the only manual selection outside the queue.
+        let pending = self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.mode == Mode::History);
         self.orders
             .iter()
             .chain(&self.current)
             .filter(|e| matches!(e.origin, Origin::Manual | Origin::Test))
             .count()
+            + usize::from(pending)
             >= MAX_MANUAL
     }
 
@@ -749,18 +779,25 @@ impl Engine {
         self.queue_manual(track.meta.clone(), Some(track))
     }
 
-    fn queue_manual(&mut self, meta: Value, track: Option<Arc<Track>>) -> Value {
+    fn manual_entry(&mut self, meta: Value) -> Result<Entry, Value> {
         if self.manual_full() {
             let message = crate::tr!(
                 "В очереди уже {MAX_MANUAL} треков, добавленных вручную",
                 "The queue already contains {MAX_MANUAL} manually added tracks"
             );
-            return json!({"error":message});
+            return Err(json!({"error":message}));
         }
         if let Some(reason) = store::banned(&self.s, &meta) {
-            return json!({"error":reason});
+            return Err(json!({"error":reason}));
         }
-        let item = self.entry(Origin::Manual, meta, String::new());
+        Ok(self.entry(Origin::Manual, meta, String::new()))
+    }
+
+    fn queue_manual(&mut self, meta: Value, track: Option<Arc<Track>>) -> Value {
+        let item = match self.manual_entry(meta) {
+            Ok(item) => item,
+            Err(error) => return error,
+        };
         if let Some(t) = track
             && t.proxy == string(&self.s, "music_proxy")
             && self.orders.len() < self.prefetch_count()
@@ -882,6 +919,8 @@ impl Engine {
             return;
         }
         self.proxy = proxy.to_owned();
+        self.youtube_source = None;
+        self.youtube_prompt = None;
         self.selection = None;
         self.cache.prime(Vec::new());
         for job in self.upcoming.drain(..) {
@@ -1000,9 +1039,9 @@ impl Engine {
             fresh
         });
         self.cache.retain_jobs(&wanted);
-        // Launching six standalone extractors at once makes the first
-        // song pay for five cold starts. Let it start first. A click always
-        // bypasses this short stagger, as do cached and direct sources.
+        // A slow first lookup may be waiting for YouTube verification.
+        // First output wakes the engine to start the rest of the lookahead.
+        // Keep existing work and manual selections independent of this gate.
         let cold_youtube = self.current.as_ref().is_some_and(|item| {
             item.track().is_none()
                 && music::fallback::youtube(item.url())
@@ -1020,6 +1059,10 @@ impl Engine {
                 }
                 job.task.abort();
             }
+            let youtube = item.track().is_none() && music::fallback::youtube(item.url());
+            if cold_youtube && youtube {
+                continue;
+            }
             let cache = self.cache.clone();
             let settings = self.s.clone();
             let changed = self.changed.clone();
@@ -1029,20 +1072,17 @@ impl Engine {
                 if cache.file(&pending.audio_key()).is_some() {
                     return;
                 }
-                if cold_youtube
-                    && pending.track().is_none()
-                    && music::fallback::youtube(pending.url())
-                {
+                if youtube && index > 0 {
                     let mut promoted = priority.clone();
                     tokio::select! {
                         _ = promoted.wait_for(|ready| *ready) => return,
-                        _ = sleep(Duration::from_millis(1500 + 300 * index as u64)) => {}
+                        _ = sleep(Duration::from_millis(300 * index as u64)) => {}
                     }
                 }
                 let resolve = || {
                     music::PRELOAD.scope(
                         priority.clone(),
-                        pending.resolve(&settings, Lookup::Preload),
+                        pending.resolve(&settings, Lookup::Preload, Default::default()),
                     )
                 };
                 let mut result = resolve().await;
@@ -1151,7 +1191,7 @@ impl Engine {
             },
         );
         if !matches!(e.origin, Origin::Replay) {
-            if self.previous.len() == 50 {
+            if self.previous.len() >= interact::MAX_AVOID {
                 self.previous.pop_front();
             }
             self.previous.push_back(e);
@@ -1285,11 +1325,14 @@ impl Engine {
         let Some(next) = self.remove_queued(id) else {
             return false;
         };
+        self.play_selected(next);
+        true
+    }
+    fn play_selected(&mut self, next: Entry) {
         self.requeue(self.elapsed());
         self.paused = false;
         let at = next.resume_at;
         self.select_entry(next, at);
-        true
     }
     fn back(&mut self) {
         if self.current.is_some() && (self.elapsed() > 3. || self.previous.is_empty()) {
@@ -1450,6 +1493,7 @@ impl Engine {
                 self.wake();
             }
             "back" => self.back(),
+            "hist_play" => result = self.play_history(d),
             "play_now" => {
                 if self.playback.live()
                     && let Some(item) = self.orders.iter().find(|o| o.id == id).cloned()
@@ -1603,11 +1647,11 @@ impl Engine {
         self.playback.clone()
     }
 
-    pub fn current_url(&self, eid: u64) -> Option<&str> {
+    pub fn current_track(&self, eid: u64) -> Option<&Value> {
         self.current
             .as_ref()
             .filter(|e| e.id == eid)
-            .map(Entry::url)
+            .map(|e| &e.meta)
     }
 
     pub fn queued_keys(&self) -> HashSet<String> {
@@ -1808,6 +1852,8 @@ impl Engine {
         // Move the existing views into the response. json! would serialize
         // these owned values into another complete tree on every clock tick.
         state["now"] = self.now(true).unwrap_or_default();
+        state["youtube_prompt"] = self.youtube_prompt_view();
+        state["youtube_connected"] = json!(self.youtube_source.is_some());
         state["queue"] = Value::Array(queue);
         state["personal_queue"] = Value::Array(personal);
         state["airtime_rev"] = json!(self.airtime.rev);
@@ -1847,8 +1893,7 @@ impl Engine {
         let interrupted = pos > 0. || e.heard > 0.;
         // An offline start must not silently consume the queue. A permanent
         // rejection is still final, and skip or pause cancels the retry.
-        if (attempt < RETRIES && !error.is::<music::Unavailable>()) || music::connection_lost(error)
-        {
+        if (attempt < RETRIES && music::can_retry(error)) || music::connection_lost(error) {
             if (interrupted || attempt >= RETRIES) && !self.reconnecting {
                 if interrupted {
                     self.notice(crate::tr!(
@@ -1867,6 +1912,32 @@ impl Engine {
             return true;
         }
         self.reconnecting = false;
+        if error.is::<music::YoutubeVerification>()
+            && !e.is_request()
+            && !self.orders.iter().any(Entry::is_request)
+        {
+            // Hold this song instead of consuming the user's queue or playlist.
+            // Play starts a fresh lookup. Skip still advances exactly once.
+            e.ready = Ready::default();
+            if e.alternative.is_none() && music::youtube::watch_url(e.url()).is_some() {
+                self.youtube_source = None;
+                self.youtube_prompt = Some(youtube::Challenge {
+                    id: self.id(),
+                    choice: None,
+                });
+            }
+            self.paused = true;
+            self.selection = None;
+            for job in self.upcoming.drain(..) {
+                job.task.abort();
+            }
+            self.notice(crate::tr!(
+                "{error}. Нажмите ▶ для повтора или выберите другой трек",
+                "{error}. Press ▶ to retry or choose another track"
+            ));
+            self.wake();
+            return false;
+        }
         if interrupted {
             if self.cache.file(&e.audio_key()).is_none() {
                 e.ready = Ready::default();

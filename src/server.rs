@@ -108,7 +108,7 @@ struct Search {
     id: String,
     created: Instant,
     settings: Value,
-    jam: Option<String>,
+    jam: Option<jam::Seed>,
     tracks: Vec<Value>,
 }
 
@@ -165,7 +165,7 @@ impl Server {
         instance: u32,
         settings: Value,
         tracks: Vec<Value>,
-        jam: Option<String>,
+        jam: Option<jam::Seed>,
     ) -> Json<Value> {
         let id = rand::random::<u64>().to_string();
         let reply = response(json!({"instance":instance, "search_id":id, "results":tracks}));
@@ -341,6 +341,7 @@ pub fn router(app: App) -> Router {
         )
         .route("/api/settings", get(get_settings).post(post_settings))
         .route("/api/cmd", post(command))
+        .route("/api/youtube", post(youtube))
         .route("/clip", get(clip))
         .layer(middleware::from_fn_with_state(port, guard))
         .with_state(Server::new(app))
@@ -369,11 +370,21 @@ async fn guard(State(port): State<u64>, req: Request, next: Next) -> Result<Resp
         let marked = ["X-Luma", "X-CP-Player"]
             .iter()
             .any(|key| h.get(*key).is_some_and(|v| v == "1"));
-        if !valid_origin || (write && !marked) {
+        if !valid_origin
+            || (write && !marked)
+            || (req.uri().path() == "/api/youtube" && !h.contains_key(header::ORIGIN))
+        {
             return Err(StatusCode::FORBIDDEN);
         }
     }
+    let panel = req.uri().path() == "/panel";
     let mut res = next.run(req).await;
+    if panel {
+        res.headers_mut().insert(
+            header::X_FRAME_OPTIONS,
+            header::HeaderValue::from_static("SAMEORIGIN"),
+        );
+    }
     res.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -976,6 +987,13 @@ async fn wrapped_png(
     })
 }
 
+async fn youtube(State(server): State<Server>, Json(d): Json<Value>) -> Json<Value> {
+    match Engine::youtube(&server.app.inner, &d).await {
+        Ok(result) => response(result),
+        Err(message) => error(message),
+    }
+}
+
 async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     let cmd = d["cmd"].as_str().ok_or(StatusCode::BAD_REQUEST)?;
     let app = &server.app;
@@ -985,8 +1003,8 @@ async fn command(State(server): State<Server>, Json(d): Json<Value>) -> Reply {
     if matches!(cmd, "mix_preview" | "play_transition") {
         return Ok(mix_preview::show(&server, &d).await);
     }
-    if matches!(cmd, "open_track" | "jam") {
-        return Ok(jam::current(&server, &d).await);
+    if matches!(cmd, "open_track" | "jam" | "hist_jam") {
+        return Ok(jam::from_track(&server, &d).await);
     }
     if matches!(cmd, "jam_add" | "mix_start") {
         return Ok(jam::add(&server, &d));
@@ -1625,6 +1643,29 @@ mod tests {
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn youtube_signin_requires_a_local_panel_and_a_live_challenge() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = App::new(dir.path());
+        let router = router(app);
+        let post = || post_request("/api/youtube", json!({"source":"fake-profile"}));
+        let mut no_origin = post();
+        no_origin.headers_mut().remove(header::ORIGIN);
+        let mut remote = post();
+        remote
+            .headers_mut()
+            .insert(header::ORIGIN, "https://example.org".parse().unwrap());
+        let mut unmarked = post();
+        unmarked.headers_mut().remove("X-Luma");
+        for req in [no_origin, remote, unmarked] {
+            assert_eq!(
+                router.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert_eq!(json_response(&router, post()).await["ok"], false);
     }
 
     #[tokio::test]

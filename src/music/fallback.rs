@@ -147,8 +147,8 @@ async fn search(original: &Value, settings: &Value, order: bool) -> Result<Track
         }
     }
     bail!(crate::i18n::text(
-        "на SoundCloud нет подходящей доступной записи",
-        "no matching recording available on SoundCloud"
+        "На SoundCloud нет подходящей записи",
+        "No matching recording is available on SoundCloud"
     ))
 }
 

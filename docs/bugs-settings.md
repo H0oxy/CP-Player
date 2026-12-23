@@ -132,6 +132,43 @@ the dock at widths from 300 to 1300 pixels with simulated OBS and Twitch data.
   pause, resume and a track change. With transitions off no arrival effect
   ran. This fixture checks browser animations, with no live OBS capture.
 
+## YouTube sign-in challenge
+
+The player used to print the full extractor instructions, retry the same
+lookup and advance through several songs before pausing. Treat an explicit
+YouTube bot check as a session issue. Skip automatic retries, retain the
+existing SoundCloud match rules and keep the result out of the permanent
+track failure cache. A cold YouTube start defers new YouTube preloads.
+If there is no replacement or pending viewer order, pause on the affected
+personal song, preserving the queue and position. Play tries it again.
+Skip advances once.
+
+The local panel offers sign-in only after a verification challenge with no
+usable alternate. When a clicked song is still being prepared, keep playing
+its predecessor and retain the selection separately. Bind the retry to the
+player instance, entry and challenge. Recheck all three after the Windows
+picker and the lookup. A late reply cannot replace a newer selection.
+
+The bundled yt-dlp can use an explicitly chosen browser or a YouTube-only
+Netscape export selected in the native Windows picker. The browser option
+can read cookies for the whole profile. For a limited export, follow the
+[yt-dlp FAQ](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp).
+The helper writes its jar on exit, so only a temporary copy is passed to it.
+No cookie, profile path or file path is accepted from the panel. Discard
+helper diagnostics and private headers. Only a public or unlisted result
+for the exact canonical video is accepted. See the [account risk warning](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies).
+
+Permission is for one lookup by default. The optional session keeps a
+browser name or export path in memory. Disconnect under Music sources,
+change proxy, or exit Luma to clear it. Even with session permission, try
+guest access first. Preloads, analysis, searches and viewer requests never
+receive this permission.
+
+The `youtube_verification` tests cover the diagnostic, retry and skip,
+lookahead, standby catalogue failures and viewer refunds. The
+`youtube_signin` and panel tests cover consent, stale choices, browser
+allowlisting, local origin checks, export isolation and header filtering.
+
 ## Twitch sign-in recovery
 
 - **Symptom** A saved login could be rejected on startup. A generic

@@ -83,6 +83,68 @@ async function page(name, data, globals = {}) {
   return {get, timers, posts, tick: context.tick, run: expr => vm.runInContext(expr, context)};
 }
 
+test("YouTube sign-in waits for consent, dismisses once and retries only the challenged entry", async () => {
+  const state = {instance:42, rev:1, notices:[], queue:[], now:{eid:3, title:"Still playing"}};
+  const data = {"/api/state":state,"/api/youtube":{ok:false,error:"Try a file"}};
+  const {get, posts, tick} = await page("panel", data);
+  const dialog = get("yt-login"), source = get("yt-source"), retry = get("yt-retry");
+  assert.ok(!dialog.open);
+  state.youtube_prompt = {id:12, eid:7, title:"Blocked <track>"};
+  await tick();
+  assert.ok(dialog.open && retry.disabled);
+  assert.equal(get("yt-song").textContent, "Blocked <track>");
+  get("yt-later").onclick();
+  await tick();
+  assert.ok(!dialog.open && !get("yt-notice").classList.contains("hidden"));
+  get("yt-show").onclick();
+  assert.ok(dialog.open);
+  assert.equal(posts.length,0);
+  source.value = "chrome"; source.onchange();
+  assert.ok(!retry.disabled && !get("yt-remember").checked);
+  const pending = retry.onclick();
+  assert.ok(retry.disabled);
+  await retry.onclick(); await pending;
+  assert.deepEqual(posts,[{instance:42, eid:7, prompt:12, source:"chrome", remember:false}]);
+  assert.equal(get("yt-status").textContent,"Try a file");
+  assert.ok(dialog.open && !retry.disabled);
+  source.value = "file"; source.onchange();
+  assert.ok(!get("yt-file-help").classList.contains("hidden"));
+  assert.ok(get("yt-browser-help").classList.contains("hidden"));
+  data["/api/youtube"] = {ok:true,cancelled:true};
+  await retry.onclick();
+  assert.ok(dialog.open);
+  data["/api/youtube"] = {ok:true};
+  get("yt-remember").checked = true;
+  await retry.onclick();
+  assert.deepEqual(posts.at(-1),{instance:42,eid:7,prompt:12,source:"file",remember:true});
+  assert.ok(!dialog.open);
+  state.youtube_prompt = null;
+  state.youtube_connected = true;
+  await tick();
+  assert.ok(!get("yt-connected").classList.contains("hidden"));
+  await get("yt-disconnect").onclick();
+  assert.deepEqual(posts.at(-1),{instance:42,action:"disconnect"});
+});
+
+test("a stale YouTube login response cannot close a new prompt", async () => {
+  const state = {instance:7,rev:1,queue:[],notices:[],paused:true,youtube_prompt:{id:1,eid:2,title:"One"}};
+  let release;
+  const data = {"/api/state":state,"/api/youtube":new Promise(resolve => { release = resolve; })};
+  const {get,tick} = await page("panel",data);
+  get("yt-source").value="firefox";
+  get("yt-source").onchange();
+  const pending=get("yt-retry").onclick();
+  state.youtube_prompt={id:2,eid:3,title:"Two"};
+  await tick();
+  release({ok:true});
+  await pending;
+  assert.ok(get("yt-login").open && get("yt-retry").disabled);
+  assert.equal(get("yt-song").textContent,"Two");
+  state.youtube_prompt=null;
+  await tick();
+  assert.ok(!get("yt-login").open && get("yt-notice").classList.contains("hidden"));
+});
+
 test("widget tolerates transient failures, closes the clip and recovers reused IDs", async () => {
   const state = {instance: 1, widget: "clip", expand: 8,
     now: {eid: 1, session: 1, playing: true, elapsed: 0, clip: true, title: "A", artist: "A"}};
@@ -1125,6 +1187,59 @@ test("settings cannot be saved before loading, on failure or from a superseded r
   get("s-youtube").checked = false;
   await change();
   assert.deepEqual(posts[2].music_sites, ["soundcloud.com"]);
+});
+
+test("history plays from the cover and puts Jam before the block and heart buttons",async()=>{
+  const song={id:12,title:"Song",artist:"Artist",url:"https://youtu.be/0123456789a",time:5};
+  const data={"/api/state":{instance:23,rev:1,hist:2,queue:[],notices:[]},
+    "/api/history":{instance:23,rev:2,library_rev:1,items:[song,{id:13,title:"Refused",time:6}]},
+    "/api/cmd":{ok:true}};
+  const {run,get,posts}=await page("panel",data);
+  await run("tab='hist'; loadHistory()");
+  const [row,refused]=get("hist-list").children;
+  assert.equal(refused.children.length,2);
+  assert.equal(refused.firstChild.onclick,undefined);
+  const [play,,jam,block,heart]=row.children;
+  assert.equal(play.lastChild.firstChild.firstChild.href,"#i-play");
+  assert.equal(play.lastChild.children.length,1);
+  assert.equal(play["aria-label"],"Включить Song");
+  assert.equal(jam.firstChild.firstChild.href,"#i-jam");
+  assert.equal(jam["aria-haspopup"],"dialog");
+  assert.equal(block.firstChild.firstChild.href,"#i-ban");
+  assert.equal(heart.firstChild.firstChild.href,"#i-heart");
+  await play.onclick();
+  assert.deepEqual(posts.shift(),{cmd:"hist_play",instance:23,hid:12});
+  data["/api/cmd"]={ok:true,instance:23,search_id:"history",results:[{title:"Similar",url:"https://soundcloud.com/a/b"}]};
+  await jam.onclick();
+  assert.deepEqual(posts.shift(),{cmd:"hist_jam",instance:23,hid:12});
+  assert.equal(get("jam-seed").textContent,"Song · Artist");
+  assert.equal(get("jam-found").children.length,1);
+  data["/api/cmd"]={ok:true};
+  await get("jam-loop").onclick();
+  assert.deepEqual(posts.shift(),{cmd:"mix_start",instance:23,search_id:"history"});
+});
+
+test("stream history plays from the cover and opens Jam beside the duration",async()=>{
+  const state={instance:42,rev:1,notices:[],queue:[],hist:2,airtime_rev:1,lang:"en",
+    now:{eid:77,title:"Other",url:"https://youtu.be/abcdefghijk"}};
+  const data={"/api/state":state,"/api/history":{instance:42,items:[],rev:2,library_rev:1},
+    "/api/cmd":{ok:true,instance:42,sessions:[{id:"one",started:100,count:2,seconds:28,top_tracks:[]}]}};
+  const {get,posts,run}=await page("panel",data);
+  await run("tab='hist';loadHistory()");
+  await get("air-tab").onclick();
+  const controls=get("airtime").children.find(r=>r?.classList?.contains("stream-actions"));
+  data["/api/cmd"]={ok:true,instance:42,id:"one",tracks:["A","B"].map(title=>({title,time:5,seconds:14,url:"https://soundcloud.com/test/"+title}))};
+  controls.lastChild.onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  const [play,,,jam]=get("airtime").lastChild.lastChild.children;
+  assert.equal(play.title,"Play now");
+  assert.match(jam["aria-label"],/Jam.*B$/);
+  data["/api/cmd"]={ok:true};
+  await play.onclick();
+  assert.deepEqual(posts.at(-1),{cmd:"hist_play",instance:42,session:"one",index:1});
+  await jam.onclick();
+  assert.deepEqual(posts.at(-1),{cmd:"hist_jam",instance:42,session:"one",index:1});
+  assert.equal(get("jam-seed").textContent,"B");
 });
 
 test("history moderation targets a real history row and keeps the heart last",async()=>{

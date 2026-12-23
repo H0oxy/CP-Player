@@ -4,25 +4,36 @@ use axum::Json;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+pub(super) struct Seed {
+    page: String,
+    title: String,
+}
+
 // OBS docks cannot reliably open a new browser tab. Only the player knows
 // which page to open. Never pass a browser-supplied URL to the desktop.
-fn current_page(e: &Engine, d: &Value) -> Option<url::Url> {
-    let page = e.current_url(d["eid"].as_u64()?)?;
-    let url = url::Url::parse(page).ok()?;
+fn track_page(e: &Engine, d: &Value) -> Option<(url::Url, String)> {
+    let history;
+    let track = if d["cmd"] == "hist_jam" {
+        history = e.history_track(d)?;
+        &history
+    } else {
+        e.current_track(d["eid"].as_u64()?)?
+    };
+    let url = url::Url::parse(text(&track["url"])).ok()?;
     (matches!(url.scheme(), "http" | "https")
         && url.has_host()
         && url.username().is_empty()
         && url.password().is_none())
-    .then_some(url)
+    .then(|| (url, text(&track["title"]).to_owned()))
 }
 
-pub(super) async fn current(server: &Server, d: &Value) -> Json<Value> {
-    let (page, settings) = {
+pub(super) async fn from_track(server: &Server, d: &Value) -> Json<Value> {
+    let (page, title, settings) = {
         let e = server.app.inner.lock();
         if d["instance"] != e.instance {
             return error(restarted());
         }
-        let Some(url) = current_page(&e, d) else {
+        let Some((url, title)) = track_page(&e, d) else {
             return error(i18n::text(
                 "Трек сменился или ссылка недоступна",
                 "The track changed or its link is unavailable.",
@@ -34,7 +45,7 @@ pub(super) async fn current(server: &Server, d: &Value) -> Json<Value> {
         }
         let settings = Server::route(&e);
         match music::jam::seed(url.as_str(), &settings) {
-            Ok(page) => (page, settings),
+            Ok(page) => (page, title, settings),
             Err(err) => return error(err),
         }
     };
@@ -45,7 +56,7 @@ pub(super) async fn current(server: &Server, d: &Value) -> Json<Value> {
         let e = server.app.inner.lock();
         let searches = server.searches.lock();
         if let Some(hit) = searches.iter().find(|s| {
-            s.jam.as_ref() == Some(&page)
+            s.jam.as_ref().is_some_and(|seed| seed.page == page)
                 && s.settings == settings
                 && s.created.elapsed() < SEARCH_TTL
         }) {
@@ -83,7 +94,7 @@ pub(super) async fn current(server: &Server, d: &Value) -> Json<Value> {
     }
     destinations(
         &e,
-        server.remember_search(e.instance, settings, tracks, Some(page)),
+        server.remember_search(e.instance, settings, tracks, Some(Seed { page, title })),
     )
 }
 
@@ -150,7 +161,8 @@ pub(super) fn add(server: &Server, d: &Value) -> Json<Value> {
         if tracks.is_empty() {
             return expired();
         }
-        return response(e.start_mix(search.jam.clone().unwrap(), tracks));
+        let seed = search.jam.as_ref().unwrap();
+        return response(e.start_mix(seed.page.clone(), seed.title.clone(), tracks));
     }
     let Some(urls) = d["urls"]
         .as_array()
@@ -266,20 +278,84 @@ mod tests {
             let mut d = play(&server, url);
             d["cmd"] = json!("open_track");
             d["url"] = json!("https://example.test/forged");
-            let page = current_page(&server.app.inner.lock(), &d);
+            let page = track_page(&server.app.inner.lock(), &d);
             if matches!(
                 url,
                 "https://youtu.be/abcdefghijk" | "http://example.test/one"
             ) {
-                assert_eq!(page.unwrap().as_str(), url);
+                assert_eq!(page.unwrap().0.as_str(), url);
                 d["eid"] = json!(999);
             } else {
                 assert!(page.is_none());
             }
-            assert_eq!(current(&server, &d).await.0["ok"], false);
+            assert_eq!(from_track(&server, &d).await.0["ok"], false);
             d["instance"] = Value::Null;
-            assert_eq!(current(&server, &d).await.0["ok"], false);
+            assert_eq!(from_track(&server, &d).await.0["ok"], false);
         }
+    }
+
+    #[tokio::test]
+    async fn history_controls_resolve_the_recorded_track_without_a_current_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = "https://www.youtube.com/watch?v=0123456789a";
+        store::write_json(
+            &dir.path().join("history.json"),
+            &json!([
+                {"id":7,"status":"played","title":"Recorded","url":page},
+                {"id":8,"status":"refused","url":""}
+            ]),
+        )
+        .unwrap();
+        let server = Server::new(App::new(dir.path()).0);
+        let instance = server.app.inner.lock().instance;
+        let send = async |data: Value| command(State(server.clone()), Json(data)).await.unwrap().0;
+        for cmd in ["hist_play", "hist_jam"] {
+            for (id, hid) in [
+                (Some(instance), 8),
+                (Some(instance), 99),
+                (None, 7),
+                (Some(instance.wrapping_add(1)), 7),
+            ] {
+                assert_eq!(
+                    send(json!({"cmd":cmd,"instance":id,"hid":hid,"url":page})).await["ok"],
+                    false
+                );
+            }
+        }
+        let mut action = json!({"cmd":"hist_jam","instance":instance,"hid":7,
+            "url":"https://youtu.be/abcdefghijk","title":"Forged"});
+        let (url, title) = track_page(&server.app.inner.lock(), &action).unwrap();
+        assert_eq!(url.as_str(), page);
+        assert_eq!(title, "Recorded");
+        let cached = server
+            .remember_search(
+                instance,
+                server.import_settings(),
+                vec![json!({"title":"Related","url":"https://soundcloud.com/test/related"})],
+                Some(Seed {
+                    page: page.into(),
+                    title,
+                }),
+            )
+            .0;
+        let jam = send(action.clone()).await;
+        assert_eq!(jam["search_id"], cached["search_id"]);
+        assert!(server.app.inner.lock().snapshot()["now"].is_null());
+        let start = json!({"cmd":"mix_start","instance":instance,"search_id":jam["search_id"]});
+        assert_eq!(send(start).await["ok"], true);
+        assert_eq!(
+            server.app.inner.lock().snapshot()["mix"]["title"],
+            "Recorded"
+        );
+        action["cmd"] = json!("hist_play");
+        server.app.inner.lock().s["blacklist"] = json!(["https://youtu.be/0123456789a"]);
+        assert_eq!(send(action.clone()).await["ok"], false);
+        server.app.inner.lock().s["blacklist"] = json!([]);
+        server.app.inner.lock().s["music_sites"] = json!(["soundcloud.com"]);
+        assert_eq!(send(action.clone()).await["ok"], false);
+        server.app.inner.lock().s["music_sites"] = json!(["youtube.com"]);
+        assert_eq!(send(action).await["ok"], true);
+        assert_eq!(server.app.inner.lock().snapshot()["now"]["url"], page);
     }
 
     #[tokio::test]
@@ -302,10 +378,13 @@ mod tests {
                 instance,
                 server.import_settings(),
                 list.clone(),
-                Some(page.into()),
+                Some(Seed {
+                    page: page.into(),
+                    title: "Seed".into(),
+                }),
             )
             .0;
-        let hit = current(&server, &request).await.0;
+        let hit = from_track(&server, &request).await.0;
         assert_eq!(hit["playlists"][1], json!({"id":pid,"name":"Chill"}));
         assert_eq!(hit["results"].as_array().unwrap().len(), 50);
         let mut data = json!({"cmd":"jam_add","instance":instance,"search_id":result["search_id"],
@@ -359,7 +438,10 @@ mod tests {
                 instance,
                 server.import_settings(),
                 list.to_vec(),
-                Some(page.into()),
+                Some(Seed {
+                    page: page.into(),
+                    title: "Seed".into(),
+                }),
             )
             .0;
         let id = &search["search_id"];

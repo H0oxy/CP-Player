@@ -88,11 +88,16 @@ builds cannot read this format.
 Loading an inline library prepares the new files, flushes their contents
 and publishes the index last. Invalid Windows filename characters are
 replaced and conflicting names get a numeric suffix. Existing unrelated
-files are never adopted or replaced. Deletion or renaming retires the old
-name only after publishing the new index. A missing, mismatched or
-unreadable indexed playlist blocks saving. Repair the file and restart.
-An interrupted migration before index replacement leaves the original
-library authoritative and may leave unreferenced files.
+files are never adopted or replaced. Each changed playlist is written
+under a free name before the index is replaced. This can change the
+numeric suffix even when the display name stays the same. Retire the old
+files only after publishing the new index. Failed writes clean up the
+new batch and leave the old order and position together. Tests block
+index replacement, reload the library, then retry and check the same
+selected song. A missing, mismatched or unreadable indexed playlist
+blocks saving. Repair the file and restart.
+A crash before index replacement leaves the original library authoritative
+and may leave unreferenced files.
 
 Only changed playlists need a new track array on disk. Position-only
 updates prepare zero playlist writes. The in-memory library still loads

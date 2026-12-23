@@ -5,6 +5,7 @@ use super::*;
 pub(super) enum Mode {
     Next,
     Queue,
+    History,
     Playlist,
     Previous,
     Restart,
@@ -25,6 +26,7 @@ impl Engine {
     }
 
     pub(super) fn arm(&mut self, mode: Mode, item: Entry) {
+        self.youtube_prompt = None;
         // The commit policy may change from automatic to manual while the
         // same request is opening. Keep polling its existing preparation.
         let token = if let Some(s) = &self.selection
@@ -45,9 +47,13 @@ impl Engine {
     // A click moves a private cursor. The playlist position, queue ownership
     // and redemption decisions change only when the chosen audio can start.
     pub(super) fn skip_live(&mut self) -> bool {
-        let cursor = self.selection.as_ref().filter(|s| {
-            matches!(s.mode, Mode::Next | Mode::Queue | Mode::Playlist) && self.valid_choice(s)
-        });
+        let cursor = self
+            .selection
+            .as_ref()
+            .or_else(|| self.youtube_prompt.as_ref()?.choice.as_ref())
+            .filter(|s| {
+                matches!(s.mode, Mode::Next | Mode::Queue | Mode::Playlist) && self.valid_choice(s)
+            });
         let priority = self.immediate().is_some();
         let previous = cursor.map(|s| &s.item);
         let mut queue = self.orders.iter().filter(|e| !priority || e.is_request());
@@ -118,6 +124,8 @@ impl Engine {
 
     pub(super) fn valid_choice(&self, choice: &Selection) -> bool {
         match &choice.item.origin {
+            // A history selection is prepared directly, without enqueuing a copy.
+            Origin::Manual if choice.mode == Mode::History => true,
             Origin::Playlist(pid) if choice.mode != Mode::Restart => {
                 self.lib.find(pid, choice.item.url()).is_some()
                     && (choice.mode != Mode::Next || *pid == self.lib.active)
@@ -169,6 +177,12 @@ impl Engine {
                     self.finish_current(true);
                 }
                 self.play_now(item.id);
+            }
+            Mode::History => {
+                if ended {
+                    self.finish_current(true);
+                }
+                self.play_selected(item);
             }
             Mode::Playlist => {
                 if ended {

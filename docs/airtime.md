@@ -40,6 +40,12 @@ labels. Matching labels from different providers share a ranking entry.
 The dock loads one detailed track list on demand. The OBS widget receives
 no report data.
 
+In All tracks, [Play and Jam](interactions.md#viewer-controls) appear on
+the cover and beside the duration, respectively. Both actions use the
+player instance, broadcast ID and zero-based play index. New plays
+append to the session. A missing session or index rejects the action.
+The player reads the song metadata from the ledger.
+
 Saving an event creates a personal playlist in play order with one copy
 per normalized song URL. Repeating the action adds only missing tracks to
 the same list. Playback, the active playlist and viewer requests stay put.

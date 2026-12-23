@@ -32,7 +32,9 @@ fn restart(e: &Edge<'_>) -> Option<usize> {
         if rise > 0.55 * after
             && rise > score
             && e.bass[i..i + 225]
-                .chunks_exact(75)
+                .as_chunks::<75>()
+                .0
+                .iter()
                 .all(|p| rms(p) > 0.6 * after)
         {
             score = rise;

@@ -7,6 +7,8 @@ use anyhow::ensure;
 #[cfg(test)]
 mod tests;
 
+pub(super) const MAX_AVOID: usize = 100;
+
 pub fn roulette_trigger(settings: &Value, message: &str, source: &str) -> bool {
     let r = &settings["interaction"]["roulette"];
     r[source] == true
@@ -269,7 +271,7 @@ impl Engine {
             .previous
             .iter()
             .rev()
-            .take(r["avoid"].as_u64().unwrap_or(5).min(100) as usize)
+            .take(r["avoid"].as_u64().unwrap_or(5).min(MAX_AVOID as u64) as usize)
             .map(Entry::key)
             .collect();
         let block = store::Blacklist::new(&self.s);

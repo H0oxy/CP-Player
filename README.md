@@ -8,11 +8,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.3/Luma_Setup_0.8.3.exe"><strong>Download for Windows</strong></a>
+  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.4/Luma_Setup_0.8.4.exe"><strong>Download for Windows</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.3/Luma_Portable_0.8.3.zip"><strong>Portable ZIP</strong></a>
+  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.4/Luma_Portable_0.8.4.zip"><strong>Portable ZIP</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.3/Luma_Guide.html">Setup guide (EN / RU)</a>
+  <a href="https://github.com/H0oxy/Luma/releases/download/v0.8.4/Luma_Guide.html">Setup guide (EN / RU)</a>
 </p>
 
 <p align="center">
@@ -99,7 +99,7 @@ Luma follows the Windows display language. Switch between English and Russian in
 </details>
 
 <p align="center">
-  <a href="https://github.com/H0oxy/Luma/releases/tag/v0.8.3">What’s new in 0.8.3</a>
+  <a href="https://github.com/H0oxy/Luma/releases/tag/v0.8.4">What’s new in 0.8.4</a>
   &nbsp; · &nbsp;
   <a href="docs/donations.md">Donation setup</a>
   &nbsp; · &nbsp;

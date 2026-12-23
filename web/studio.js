@@ -746,8 +746,9 @@ const Studio = (() => {
       api("airtime_tracks",{instance,session:s.id}).then(r=>{
         if(!r.ok)return list.append(hint(r.error));
         if(s!==chosenStream)return;
-        list.replaceChildren(...r.tracks.map(t=>h("li",{class:"item"},thumb(t.thumbnail),
-          h("div",{class:"it"},h("div",{class:"t",text:t.title}),h("div",{class:"s",text:[t.artist,t.user,when(t.time)].filter(Boolean).join(" · ")})),h("small",{text:duration(t.seconds)}))));
+        list.replaceChildren(...r.tracks.map((t,index)=>historyRow(t,{instance,session:s.id,index},[
+          h("div",{class:"it"},h("div",{class:"t",text:t.title}),h("div",{class:"s",text:[t.artist,t.user,when(t.time)].filter(Boolean).join(" · ")})),
+          h("small",{text:duration(t.seconds)})])));
       });
     }
   }

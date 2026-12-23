@@ -4,6 +4,8 @@ CP Player is a Rust music player for Windows with Twitch song requests and an OB
 
 Run `cargo run --locked` for development. Check changes with `cargo test --locked` and `node --test tests/web.test.cjs`. Build both Windows packages with `build_installer.bat`.
 
+For every GitHub release, follow the [release notes instructions](docs/development.md#github-release-notes) and compare the update with the previous stable version.
+
 - [Development](docs/development.md) covers setup, tests, packaging and releases.
 - [Bugs](docs/bugs.md) records symptoms, fixes and verification.
 - [Track transitions](docs/crossfade.md) covers buffering, timing and playback.

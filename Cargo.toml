@@ -1,6 +1,6 @@
 [package]
 name = "luma"
-version = "0.8.3"
+version = "0.8.4"
 edition = "2024"
 publish = false
 
@@ -30,7 +30,7 @@ url = "2"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader",
     "Win32_Security_Credentials", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]

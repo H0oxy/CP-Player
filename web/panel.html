@@ -215,6 +215,10 @@ details ol{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;g
 .st-played{color:var(--ok)}
 .st-refund,.st-pending,.st-unconfirmed,.st-interrupted,#feed-warning{color:var(--warn)}
 .st-refused{color:var(--danger)}
+.history-row .artbox{width:44px;height:44px}
+.history-row:hover .over{opacity:1}
+.history-row .mini{width:30px;height:30px;border-radius:8px;color:var(--lilac)}
+@media(hover:none),(pointer:coarse){.history-row .over{opacity:1}}
 .heart{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--off);flex:none}
 .heart:hover{background:var(--hover);color:var(--heart)}
 .heart.on{color:var(--heart)}
@@ -276,6 +280,38 @@ input[type=range]{--progress:var(--p,0%)}
 .warnings{position:sticky;top:0;z-index:6}
 .warnings:has(.note:not(.hidden)){padding:10px var(--gap);background:var(--base)}
 .warnings .note{margin:0}
+#yt-notice{align-items:center;justify-content:space-between;color:var(--text);background:#c4abff15;font-size:14px}
+#yt-notice button,#yt-connected button{color:var(--lilac);font-weight:600;min-height:32px}
+#yt-connected{gap:12px;flex-wrap:wrap}
+#yt-login{width:min(436px,calc(100% - 24px));padding:clamp(16px,4vw,24px)}
+#yt-login .dhead{margin-bottom:5px;gap:12px}
+#yt-login h2{line-height:1.16;letter-spacing:-.4px;margin:0}
+#yt-song{color:var(--lilac);margin:0 0 18px;font-size:14px;font-weight:550;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#yt-login .hint{color:#c0bfca;margin:8px 0 0}
+#yt-login .check{margin-top:16px;border-top:1px solid var(--line);padding-top:14px}
+#yt-login .check small{color:var(--mute);line-height:1.4;margin-top:3px}
+#yt-login .check input{flex:none}
+#yt-login .field{margin:16px 0 0;justify-content:flex-end;flex-wrap:wrap;gap:10px}
+#yt-login .field button{min-height:39px;padding-inline:16px;max-width:100%;white-space:normal}
+#yt-retry:disabled{background:var(--hi);color:var(--mute);opacity:1}
+@media(max-width:465px),(max-height:620px){
+ #yt-login{max-height:calc(100dvh - 16px);padding:16px 16px 0}
+ #yt-login #yt-song{margin-bottom:10px}
+ #yt-login .field{position:sticky;bottom:0;gap:5px;margin:6px 0 0;padding:10px 0 14px;background:#242429}
+ #yt-login .field button{font-size:13px;padding-inline:10px}
+ #yt-login .hint,#yt-login .check small{font-size:12px;line-height:1.35}
+ #yt-login .check{margin-top:11px;padding-top:10px}
+}
+@media(max-width:369px){
+ #yt-login .field{flex-wrap:nowrap}
+ #yt-login .field #yt-retry{flex:1}
+}
+#yt-login .status:empty{display:none}
+#yt-status{color:var(--lilac)}
+#yt-status.err{color:var(--bad)}
+#yt-login[aria-busy=true] #yt-status::before{content:"";display:inline-block;width:10px;height:10px;margin-right:8px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-2px}
+@media(prefers-reduced-motion:no-preference){#yt-login[aria-busy=true] #yt-status::before{animation:yt-spin .8s linear infinite}}
+@keyframes yt-spin{to{transform:rotate(1turn)}}
 .ask{margin:0 0 18px}.coverInfo span{min-width:0}
 .song .actions{display:contents}
 .song.cur .tracktxt b,.tag{color:var(--lilac)}
@@ -788,6 +824,7 @@ body:has(#mini.show) .page{padding-bottom:36px}
     <button class="pbtn" id="library-retry">Повторить</button>
   </div>
   <div id="history-warning" class="note hidden" role="alert"></div>
+  <div id="yt-notice" class="note hidden"><span>YouTube просит войти</span><button id="yt-show" aria-haspopup="dialog">Подключить cookies</button></div>
 
   </div>
 <section id="t-now">
@@ -1200,6 +1237,7 @@ body:has(#mini.show) .page{padding-bottom:36px}
         <div class="pref-box">
           <label class="check"><input type="checkbox" id="s-youtube"><span class="service"><svg viewBox="0 0 24 24" aria-hidden="true"><rect fill="#ff3445" x="1" y="4" width="22" height="16" rx="5"/><path fill="white" d="M10 8v8l7-4z"/></svg>YouTube</span></label>
           <label class="check"><input type="checkbox" id="s-soundcloud"><span class="service"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#ff853d" d="M11 18V7a6 6 0 0 1 9 4 3.5 3.5 0 1 1 0 7Z"/><path stroke="#ff853d" stroke-width="1.8" d="M2 13v3m3-6v7m3-9v9"/></svg>SoundCloud</span></label>
+          <div class="between hidden" id="yt-connected"><span>Cookies YouTube до закрытия Luma</span><button type="button" id="yt-disconnect">Отключить</button></div>
           <button type="button" id="spotify-settings" class="pref-open" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-note"/></svg>Поиск и импорт из Spotify<small id="spotify-badge"></small><svg aria-hidden="true"><use href="#i-right"/></svg></button>
           <span class="field-error" id="error-music_sites" role="alert"></span>
           <details><summary>Прокси<svg><use href="#i-right"/></svg></summary>
@@ -1257,6 +1295,33 @@ body:has(#mini.show) .page{padding-bottom:36px}
 </nav>
 <span id="floating" class="scrubhint hidden"></span>
 <div id="toasts" aria-live="polite"></div>
+<dialog id="yt-login" aria-labelledby="yt-heading" aria-describedby="yt-song">
+  <div class="dhead between"><h2 id="yt-heading">YouTube просит войти</h2>
+    <button class="icon tiny" id="yt-close" aria-label="Закрыть"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <p id="yt-song"></p>
+  <label class="lbl" for="yt-source">Откуда взять cookies</label>
+  <select id="yt-source" autofocus>
+    <option value="" selected disabled>Выберите браузер или файл</option>
+    <option value="chrome">Google Chrome</option><option value="edge">Microsoft Edge</option>
+    <option value="firefox">Firefox</option><option value="brave">Brave</option>
+    <option value="opera">Opera</option><option value="vivaldi">Vivaldi</option>
+    <option value="file">cookies.txt</option>
+  </select>
+  <div id="yt-browser-help">
+    <p class="hint">Войдите на YouTube в выбранном браузере. В Chrome и Edge может потребоваться полностью закрыть браузер.</p>
+    <p class="hint">yt-dlp прочитает доступные cookies всего профиля браузера. Для доступа только к YouTube выберите файл cookies.txt.</p>
+  </div>
+  <div id="yt-file-help" class="hidden">
+    <p class="hint">Войдите на YouTube. <a href="https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp" target="_blank" rel="noopener noreferrer">Экспортируйте cookies</a> только для youtube.com в формате Netscape. Выберите полученный файл в окне Windows.</p>
+    <p class="hint">Файл даёт доступ к аккаунту. Никому его не отправляйте. Luma удалит временную копию после запроса.</p>
+  </div>
+  <p class="hint">YouTube может ограничить или заблокировать аккаунт за использование yt-dlp.</p>
+  <label class="check"><input type="checkbox" id="yt-remember"><span>Разрешить до закрытия Luma
+    <small>Только если YouTube снова попросит войти при воспроизведении ваших треков.</small></span></label>
+  <div class="status" id="yt-status" role="status" aria-live="polite"></div>
+  <div class="field"><button class="gbtn" id="yt-later">Позже</button><button class="pbtn" id="yt-retry" disabled>Подключить и повторить</button></div>
+</dialog>
 <dialog id="spotify-login" aria-labelledby="spotify-title">
   <div class="dhead between"><h2 id="spotify-title">Spotify</h2><button id="spotify-close" class="icon" aria-label="Закрыть"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <p class="hint">Открытые ссылки можно добавлять без входа. Для поиска внутри Luma и личных плейлистов подключите Spotify. Аудио подбирается на YouTube. Версии могут отличаться.</p>
@@ -1351,7 +1416,7 @@ async function cmd(c, extra) {
   if (!result.ok || (c !== "volume" && !(liveUpdates() && playbackCommands.has(c)))) tick();
   return result;
 }
-const playbackCommands = new Set(["pause","seek","skip","ban","back","play_now","pl_play","pl_select","q_add","q_move","remove","clear_orders","pl_move"]);
+const playbackCommands = new Set(["pause","seek","skip","ban","back","play_now","hist_play","pl_play","pl_select","q_add","q_move","remove","clear_orders","pl_move"]);
 
 // Все команды привязаны к данным, которые были на экране при нажатии.
 function animate(el, frames, duration = 250, easing = "cubic-bezier(.2,.72,.26,1)") {
@@ -1397,7 +1462,7 @@ function confirmAction(title, label, action) {
 }
 $("dismiss").onclick = () => menu.close();
 const sheet = $("pref-sheet");
-for (const dialog of [menu, sheet, $("spotify-login")]) dialog.addEventListener("click", e => {
+for (const dialog of [menu, sheet, $("yt-login"), $("spotify-login")]) dialog.addEventListener("click", e => {
   if (e.target !== dialog) return;
   const r = dialog.getBoundingClientRect();
   if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
@@ -1790,6 +1855,65 @@ async function tick() {
   applyState(s);
   subscribe();
 }
+const ytLogin = $("yt-login"), ytSource = $("yt-source");
+let ytTarget = null, ytBusy = false;
+function ytControls(message = "", failed = false) {
+  const file = ytSource.value === "file";
+  $("yt-browser-help").classList.toggle("hidden", file);
+  $("yt-file-help").classList.toggle("hidden", !file);
+  $("yt-status").classList.toggle("err", failed);
+  text("yt-status", message);
+  ytLogin.setAttribute("aria-busy", String(ytBusy));
+  ytSource.disabled = $("yt-remember").disabled = ytBusy;
+  $("yt-retry").disabled = ytBusy || !ytSource.value;
+  text("yt-retry", file ? tr("Выбрать файл и повторить") : tr("Подключить и повторить"));
+  text("yt-later", ytBusy ? tr("Свернуть") : tr("Позже"));
+}
+function showYoutube() {
+  if (ytTarget && !ytLogin.open) ytLogin.showModal();
+}
+function updateYoutube(s) {
+  $("yt-connected").classList.toggle("hidden", !s.youtube_connected);
+  const prompt = s.youtube_prompt;
+  $("yt-notice").classList.toggle("hidden", !prompt);
+  if (prompt && ytTarget?.instance === s.instance && ytTarget?.prompt === prompt.id && ytTarget.eid === prompt.eid) return;
+  if (!prompt && !ytTarget) return;
+  if (ytLogin.open) ytLogin.close();
+  ytTarget = null;
+  ytBusy = false;
+  if (!prompt) return;
+  ytTarget = {instance:s.instance, eid:prompt.eid, prompt:prompt.id};
+  text("yt-song", prompt.title);
+  ytSource.value = "";
+  $("yt-remember").checked = false;
+  ytControls();
+  if (!menu.open && !sheet.open && !$("spotify-login").open) showYoutube();
+}
+$("yt-show").onclick = showYoutube;
+$("yt-later").onclick = $("yt-close").onclick = () => ytLogin.close();
+ytSource.onchange = () => ytControls();
+$("yt-retry").onclick = async () => {
+  if (!ytTarget || ytBusy || !ytSource.value) return;
+  const target = ytTarget, source = ytSource.value;
+  ytBusy = true;
+  ytControls(source === "file" ? tr("Выберите файл в окне Windows…") : tr("Проверяю доступ к треку…"));
+  const r = await post("/api/youtube", {...target, source, remember:$("yt-remember").checked});
+  if (target !== ytTarget) return;
+  ytBusy = false;
+  ytControls(r.error, !r.ok);
+  if (r.ok && !r.cancelled) {
+    ytLogin.close();
+    tick();
+  } else if (!r.ok) {
+    if (!ytLogin.open) toast(r.error);
+    tick();
+  }
+};
+$("yt-disconnect").onclick = async () => {
+  const r = await post("/api/youtube", {instance:S.instance,action:"disconnect"});
+  toast(r.ok ? tr("Cookies YouTube отключены") : r.error);
+  tick();
+};
 function applyState(s) {
   if (typeof Artwork !== "undefined") Artwork.warm(s);
   if (S && s.instance !== S.instance) {
@@ -1828,6 +1952,7 @@ function applyState(s) {
   }
   S = s;
   syncLanguage(s);
+  updateYoutube(s);
   Studio.state(s);
   MixPreview.state(s);
   if (tab==="set") updateBridge(s);
@@ -2854,21 +2979,23 @@ function clearJam() {
   statusLabels.delete($("jam-status"));
 }
 menu.addEventListener("close", () => { if (!menu.open && jamRequest) clearJam(); });
-$("mini-jam").onclick = $("b-jam").onclick = async () => {
-  if (!S?.now?.url) return;
+$("mini-jam").onclick = $("b-jam").onclick = () => {
+  if (S?.now?.url) return openJam(S.now, {cmd:"jam", ...currentTrack()});
+};
+async function openJam(track, source) {
   clearJam();
   const request = jamRequest = new AbortController();
-  const {instance, eid} = currentTrack();
+  const {instance} = source;
   const active = () => jamRequest === request && menu.open && instance === S?.instance && !$("jam").classList.contains("hidden");
   const all = $("jam-all"), status = $("jam-status"), target = $("jam-target");
   openMenu(tr("Похожие треки"), [], "jam");
   menu.scrollTop = 0;
-  $("jam-seed").title = $("jam-seed").textContent = [S.now.title, S.now.artist].filter(Boolean).join(" · ");
+  $("jam-seed").title = $("jam-seed").textContent = [track.title, track.artist].filter(Boolean).join(" · ");
   all.classList.add("hidden");
   target.classList.add("hidden");
   status.className = "status";
   statusText(status, () => tr("Ищу похожие треки…"));
-  const result = await post("/api/cmd", {cmd:"jam", instance, eid}, false, request.signal);
+  const result = await post("/api/cmd", source, false, request.signal);
   if (!active()) return;
   if (!result.results?.length || result.instance !== instance) {
     status.className = "status err";
@@ -2935,7 +3062,7 @@ $("mini-jam").onclick = $("b-jam").onclick = async () => {
   refresh();
   target.classList.remove("hidden");
   all.classList.remove("hidden");
-};
+}
 async function search(q, queue = false) {  // название — 5 вариантов с YouTube, стример выбирает
   const instance = S?.instance;
   const btn = $(queue ? "q-submit" : "pl-add"), st = $(queue ? "q-status" : "pl-status"), ul = $(queue ? "q-found" : "pl-found");
@@ -3059,6 +3186,15 @@ function when(t) {
   const d = new Date(t * 1000), now = new Date(), hm = d.toLocaleTimeString(PanelI18n.lang, {hour: "2-digit", minute: "2-digit"});
   return d.toDateString() === now.toDateString() ? hm : d.toLocaleDateString(PanelI18n.lang, {day: "2-digit", month: "2-digit"}) + " " + hm;
 }
+function historyRow(track, source, details, ...actions) {
+  const jam = tr("Джем — найти похожие треки");
+  return h("li", {class:"item history-row"},
+    track.url ? playCover(track,() => cmd("hist_play",source)) : h("span",{class:"artbox"},art(track.thumbnail)),
+    details,
+    track.url ? h("button", {class:"mini", title:jam, "aria-label":jam+" · "+track.title, "aria-haspopup":"dialog",
+      onclick:() => openJam(track,{cmd:"hist_jam",...source})}, icon("jam")) : null,
+    ...actions);
+}
 async function loadHistory() {
   const request = ++historyRequest;
   let r;
@@ -3068,8 +3204,7 @@ async function loadHistory() {
   histRev = r.rev;
   const instance = r.instance ?? S?.instance, library_rev = r.library_rev ?? S?.rev;
   histLibraryRev = library_rev;
-  $("hist-list").replaceChildren(...r.items.map(x => h("li", {class: "item"},
-    thumb(x.thumbnail),
+  $("hist-list").replaceChildren(...r.items.map(x => historyRow(x,{instance,hid:x.id},
     h("div", {class: "it"}, h("div", {class: "t", text: x.title, title: x.title}),
       h("div", {class: "s"}, x.user ? Studio.viewer(x,instance) : null, x.donation ? " · " + x.donation : null, " · " + when(x.time) + " · ",
         h("span", {class: "st-" + x.status, text: STATUS[x.status] ? tr(STATUS[x.status]) : x.status}),

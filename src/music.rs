@@ -3,6 +3,7 @@ pub mod direct;
 pub mod fallback;
 pub mod jam;
 mod sources;
+pub(crate) mod youtube;
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -171,10 +172,30 @@ impl std::fmt::Display for Unavailable {
 
 impl std::error::Error for Unavailable {}
 
+// A sign-in challenge affects the YouTube session. Never cache it as
+// a permanent failure of the recording or retry it like a socket error.
+#[derive(Debug)]
+pub(crate) struct YoutubeVerification;
+
+impl std::fmt::Display for YoutubeVerification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(crate::i18n::text(
+            "YouTube просит войти и подтвердить, что вы не робот",
+            "YouTube asks you to sign in to confirm you're not a bot",
+        ))
+    }
+}
+
+impl std::error::Error for YoutubeVerification {}
+
+pub(crate) fn can_retry(error: &anyhow::Error) -> bool {
+    !error.is::<Unavailable>() && !error.is::<YoutubeVerification>()
+}
+
 // yt-dlp and FFmpeg report socket failures as text. Rights blocks and
 // ordinary unsupported formats cannot be fixed by retrying a connection.
 pub fn connection_lost(error: &anyhow::Error) -> bool {
-    if error.is::<Unavailable>() {
+    if !can_retry(error) {
         return false;
     }
     if error.is::<tokio::time::error::Elapsed>() {
@@ -221,7 +242,17 @@ pub fn connection_lost(error: &anyhow::Error) -> bool {
     .any(|needle| message.contains(needle))
 }
 
-fn extraction_error(stderr: &str) -> anyhow::Error {
+pub(crate) fn extraction_error(stderr: &str) -> anyhow::Error {
+    // Check the error line before truncating diagnostics. yt-dlp can emit
+    // warnings first and uses both straight and curved apostrophes.
+    if stderr.lines().any(|line| {
+        let line = line.to_ascii_lowercase();
+        line.contains("[youtube]")
+            && line.contains("sign in to confirm")
+            && line.contains("not a bot")
+    }) {
+        return YoutubeVerification.into();
+    }
     let error = sanitize(stderr);
     let lower = error.to_ascii_lowercase();
     if lower.contains("[youtube]") {
@@ -585,7 +616,7 @@ pub async fn vet(text: &str, s: &Value, imminent: bool) -> Result<(Value, Option
     let mut lookup = one(&q, proxy, !imminent).await;
     // Keep at least part of the validation budget for the alternate site.
     if can_switch
-        && lookup.as_ref().is_err_and(|e| !e.is::<Unavailable>())
+        && lookup.as_ref().is_err_and(can_retry)
         && let Some(left) = Duration::from_secs(16).checked_sub(started.elapsed())
         && let Ok(retry) = timeout(left, one(&q, proxy, !imminent)).await
     {
@@ -878,6 +909,30 @@ mod tests {
         let denied = anyhow::anyhow!("HTTP error 403 Forbidden");
         assert!(!connection_lost(&denied));
         assert!(!missing_format(&denied));
+    }
+
+    #[test]
+    fn youtube_verification_hides_extractor_instructions() {
+        for wording in ["you’re", "you're", "you are"] {
+            let err = extraction_error(&format!(
+                "ERROR: [youtube] abcdef12345: Sign in to confirm {wording} not a bot. Use --cookies-from-browser or --cookies. See https://example.test/"
+            ));
+            let notice = err.to_string();
+            assert!(notice.starts_with("YouTube"), "{notice}");
+            assert!(!notice.contains("cookies") && !notice.contains("abcdef12345"));
+            assert!(!can_retry(&err) && !connection_lost(&err) && !err.is::<Unavailable>());
+        }
+        let warning = "WARNING: network error. ".repeat(24);
+        let err = extraction_error(&format!(
+            "{warning}\nERROR: [youtube] abcdef12345: Sign in to confirm you're not a bot"
+        ));
+        assert!(err.is::<YoutubeVerification>());
+        for line in [
+            "ERROR: [youtube] Sign in to confirm your age",
+            "ERROR: [example] Sign in to confirm you're not a bot",
+        ] {
+            assert!(!extraction_error(line).is::<YoutubeVerification>());
+        }
     }
 
     #[test]

@@ -60,9 +60,23 @@ async fn prepare(
     requested: f64,
     last_try: bool,
 ) -> Result<Start, Failure> {
-    let (cache, settings) = {
+    let (cache, settings, login) = {
         let e = inner.lock();
-        (e.cache.clone(), e.s.clone())
+        // Only the active personal track can use a previously approved session.
+        // Pending orders and speculative preloads always stay anonymous.
+        let login = e
+            .youtube_source
+            .as_ref()
+            .filter(|_| {
+                !item.is_request()
+                    && (e.current.as_ref().is_some_and(|cur| cur.id == item.id)
+                        || e.selection.as_ref().is_some_and(|s| s.item.id == item.id))
+                    && e.proxy == string(&e.s, "music_proxy")
+                    && music::youtube::watch_url(item.url()).is_some()
+            })
+            .map(Arc::downgrade)
+            .unwrap_or_default();
+        (e.cache.clone(), e.s.clone(), login)
     };
     let original_key = item.audio_key();
     let cached = cache.file(&original_key);
@@ -79,7 +93,7 @@ async fn prepare(
         };
         tokio::select! {
             biased;
-            result = music::URGENT.scope(item.trace(), item.resolve(&settings, mode)) =>
+            result = music::URGENT.scope(item.trace(), item.resolve(&settings, mode, login)) =>
                 result.map_err(Failure::Stream)?,
             copy = cache.wait_for_file(&original_key) => {
                 let _ = item.ready.set(Ok(copy.track.clone()));
@@ -261,8 +275,11 @@ pub(super) async fn prepare_head(
                 return None;
             }
             Err(Failure::Stream(err)) => {
+                if err.is::<music::YoutubeVerification>() && e.challenge_selection() {
+                    return None;
+                }
                 transient = music::connection_lost(&err);
-                if transient || (number < RETRIES && !err.is::<music::Unavailable>()) {
+                if transient || (number < RETRIES && music::can_retry(&err)) {
                     if number == RETRIES {
                         e.notice(crate::i18n::text(
                             "Нет связи с площадкой. Следующий трек остаётся в очереди",

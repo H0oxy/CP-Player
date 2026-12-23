@@ -143,6 +143,105 @@ fn edit_one_file_and_retire_only_the_owned_name() -> Result<()> {
 }
 
 #[test]
+#[cfg(windows)]
+fn locked_index_keeps_previous_mix_and_cursor_until_retry() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = tempdir()?;
+    let path = temp.path().join("playlists.json");
+    let dir = folder(&path);
+    let mut lib = Library::load(temp.path());
+    let pid = lib.active.clone();
+    lib.rename(&pid, "Вечер");
+    let song = |id: &str| json!({"url": format!("https://example.test/{id}"),"title": id});
+    let original = vec![song("A"), song("B"), song("C")];
+    let mixed = vec![song("A"), song("C"), song("B")];
+    lib.add(&pid, original.clone());
+    lib.set_pos(&pid, 1);
+    lib.flush_on_exit();
+    let previous = dir.join(&lib.files[&pid].file);
+    let before = fs::read(&path)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)?;
+    lib.apply_mix(&pid, mixed.clone(), vec![0, 2, 1], "", false);
+    lib.flush_on_exit();
+    for _ in 0..2 {
+        assert!(lib.can_retry());
+        assert_eq!(fs::read(&path)?, before);
+        let saved = Library::load(temp.path());
+        let p = saved.get(&pid).unwrap();
+        assert_eq!(&*p.tracks, &original);
+        assert_eq!(p.tracks[p.pos]["title"], "B");
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        lib.retry_save();
+    }
+    drop(lock);
+    lib.retry_save();
+    assert!(lib.save_error().is_none());
+    let saved = Library::load(temp.path());
+    let p = saved.get(&pid).unwrap();
+    assert_eq!(&*p.tracks, &mixed);
+    assert_eq!(p.tracks[p.pos]["title"], "B");
+    assert_eq!(p.name, "Вечер");
+    assert!(!previous.exists());
+    assert_eq!(fs::read_dir(&dir)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn cleanup_leaves_a_file_replaced_after_loading() -> Result<()> {
+    let temp = tempdir()?;
+    let mut lib = Library::load(temp.path());
+    let pid = lib.active.clone();
+    let file = temp.path().join("Playlists").join(&lib.files[&pid].file);
+    fs::write(&file, b"external replacement")?;
+    lib.add(&pid, vec![json!({"url":"a"})]);
+    assert!(lib.save_error().is_none());
+    assert_eq!(fs::read(file)?, b"external replacement");
+    let saved = Library::load(temp.path());
+    assert_eq!(saved.get(&pid).unwrap().tracks[0]["url"], "a");
+    Ok(())
+}
+
+#[test]
+fn failed_batch_retires_only_files_it_created() -> Result<()> {
+    let temp = tempdir()?;
+    let path = temp.path().join("playlists.json");
+    let dir = folder(&path);
+    let mut lib = Library::load(temp.path());
+    let a = lib.active.clone();
+    let b = lib.create("Other", false, "");
+    for id in [&a, &b] {
+        lib.add(id, vec![json!({"url":"a"})]);
+    }
+    for id in [&a, &b] {
+        lib.update_tracks(id, vec![(0, "a".into(), json!({"duration":120}))]);
+    }
+    let batch = prepare(&lib, &path)?;
+    let first = dir.join(&batch.writes[0].1);
+    let collision = dir.join(&batch.writes[1].1);
+    fs::write(&collision, b"other")?;
+    lib.publish(Ok(batch));
+    assert!(lib.can_retry());
+    assert!(!first.exists());
+    assert_eq!(fs::read(&collision)?, b"other");
+    let saved = Library::load(temp.path());
+    for id in [&a, &b] {
+        assert!(saved.get(id).unwrap().tracks[0].get("duration").is_none());
+    }
+    lib.retry_save();
+    assert!(lib.save_error().is_none());
+    assert_eq!(fs::read(&collision)?, b"other");
+    assert_eq!(fs::read_dir(&dir)?.count(), 3);
+    let saved = Library::load(temp.path());
+    for id in [&a, &b] {
+        assert_eq!(saved.get(id).unwrap().tracks[0]["duration"], 120);
+    }
+    Ok(())
+}
+
+#[test]
 fn failed_migration_preserves_the_original_and_missing_tracks_block_writes() -> Result<()> {
     let temp = tempdir()?;
     let index = temp.path().join("playlists.json");

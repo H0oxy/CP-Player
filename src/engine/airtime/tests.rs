@@ -11,6 +11,31 @@ fn entry(e: &mut Engine, origin: Origin, title: &str, user: &str) -> Entry {
 }
 
 #[test]
+fn stream_history_plays_only_the_recorded_song_in_the_selected_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    e.s["music_sites"] = json!(["example.org"]);
+    e.observe_broadcast(Some(11));
+    for title in ["First", "Second"] {
+        e.current = Some(entry(&mut e, Origin::Test, title, "Anna"));
+        e.playback.airtime_block(false);
+        e.finish_current(true);
+    }
+    let session = e.airtime_history()["sessions"][0]["id"].clone();
+    e.observe_broadcast(Some(12));
+    let mut play = json!({"cmd":"hist_play","instance":e.instance,"session":session,"index":2});
+    assert!(e.command(&play).unwrap()["error"].is_string());
+    assert!(e.current.is_none());
+    play["index"] = json!(1);
+    assert_eq!(e.command(&play), Some(json!({})));
+    let song = e.current.as_ref().unwrap();
+    assert_eq!(song.url(), "https://example.org/Second");
+    assert!(song.user.is_empty() && !song.is_request());
+    assert_eq!(e.history_track(&play).unwrap()["title"], "Second");
+}
+
+#[test]
 fn live_music_counts_output_once_across_pause_seek_transition_and_signal_loss() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = App::new(dir.path());

@@ -396,6 +396,129 @@ fn interrupted_playlist_resumes_and_controls_invalidate_decoder() {
 }
 
 #[test]
+fn youtube_verification_keeps_the_current_song_for_retry_or_skip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    let first = json!({"title":"Song 1","url":"https://youtu.be/abcdef12345"});
+    e.lib.add(&pid, vec![first, track(2)]);
+    e.take_next();
+    let id = e.current.as_ref().unwrap().id;
+    let blocked = music::extraction_error(
+        "ERROR: [youtube] abcdef12345: Sign in to confirm you’re not a bot. Use --cookies",
+    );
+    let blocked = blocked.context("YouTube verification. SoundCloud timed out");
+    assert!(!e.retry(0, &blocked));
+    assert!(e.paused && !e.reconnecting);
+    assert_eq!(e.notices.len(), 1);
+    assert!(!e.notices[0]["text"].as_str().unwrap().contains("cookies"));
+    let prompt = e.snapshot()["youtube_prompt"].clone();
+    assert_eq!(prompt["eid"], id);
+    assert!(prompt["id"].is_u64());
+    assert!(e.widget_snapshot().get("youtube_prompt").is_none());
+    e.command(&json!({"cmd":"pause","eid":id}));
+    assert!(!e.paused);
+    assert!(e.snapshot()["youtube_prompt"].is_null());
+    assert_eq!(e.current.as_ref().unwrap().id, id);
+    assert!(!e.retry(0, &blocked));
+    assert_ne!(e.snapshot()["youtube_prompt"]["id"], prompt["id"]);
+    e.command(&json!({"cmd":"skip","eid":id}));
+    e.take_next();
+    assert!(e.snapshot()["youtube_prompt"].is_null());
+    assert_eq!(e.snapshot()["now"]["title"], "Song 2");
+}
+
+#[tokio::test]
+async fn youtube_signin_keeps_the_resume_position_and_personal_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    e.enqueue_manual(json!({"title":"Current","url":"https://youtu.be/abcdef12345"}));
+    e.enqueue_manual(track(2));
+    e.take_next();
+    e.position = 23.5;
+    let id = e.current.as_ref().unwrap().id;
+    assert!(!e.retry(0, &music::YoutubeVerification.into()));
+    assert!(e.paused);
+    assert_eq!(e.snapshot()["youtube_prompt"]["eid"], id);
+    assert_eq!(e.position, 23.5);
+    assert_eq!(e.orders.front().unwrap().meta["title"], "Song 2");
+    e.command(&json!({"cmd":"pause","eid":id}));
+    assert_eq!(e.position, 23.5);
+    assert!(e.snapshot()["youtube_prompt"].is_null());
+}
+
+#[tokio::test]
+async fn youtube_signin_preserves_live_selection_and_rejects_stale_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = App::new(dir.path());
+    let request = {
+        let mut e = app.inner.lock();
+        let pid = e.lib.active.clone();
+        e.lib.add(
+            &pid,
+            vec![
+                track(1),
+                json!({"title":"Chosen","url":"https://youtu.be/abcdef12345"}),
+                track(3),
+            ],
+        );
+        e.take_next();
+        let selected = e.predict_song(&pid, 1).unwrap();
+        let eid = selected.id;
+        e.arm(Mode::Playlist, selected);
+        assert!(e.challenge_selection());
+        let view = e.snapshot();
+        assert_eq!(view["now"]["title"], "Song 1");
+        assert_eq!(view["youtube_prompt"]["eid"], eid);
+        assert_eq!(view["youtube_prompt"]["title"], "Chosen");
+        assert!(e.selection.is_none() && !e.paused);
+        json!({"instance": e.instance, "eid":eid,"prompt":view["youtube_prompt"]["id"],"source":"bad:profile"})
+    };
+    assert!(Engine::youtube(&app.inner, &request).await.is_err());
+    {
+        let mut e = app.inner.lock();
+        assert!(e.skip_live());
+        assert_eq!(e.selection.as_ref().unwrap().item.meta["title"], "Song 3");
+        assert!(e.snapshot()["youtube_prompt"].is_null());
+    }
+    let mut stale = request;
+    stale["source"] = json!("chrome");
+    assert!(Engine::youtube(&app.inner, &stale).await.is_err());
+}
+
+#[tokio::test]
+async fn youtube_verification_does_not_fan_out_or_hold_viewer_orders() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, mut replies) = App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.active.clone();
+    let songs = (0..6)
+        .map(|n| json!({"title":format!("Song {n}"),"url":format!("https://youtu.be/{n:011}")}))
+        .collect();
+    e.lib.add(&pid, songs);
+    e.take_next();
+    e.prefetch_next();
+    assert!(e.upcoming.is_empty());
+    let first = enqueue(&mut e, 1);
+    let second = enqueue(&mut e, 2);
+    let blocked = music::extraction_error(
+        "ERROR: [youtube] abcdef12345: Sign in to confirm you're not a bot",
+    );
+    assert!(!e.retry(0, &blocked));
+    assert!(!e.paused);
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().id, first);
+    assert!(!e.retry(0, &blocked));
+    assert_eq!(replies.try_recv().unwrap(), ("1".into(), false));
+    assert!(replies.try_recv().is_err());
+    assert!(e.snapshot()["youtube_prompt"].is_null());
+    e.take_next();
+    assert_eq!(e.current.as_ref().unwrap().id, second);
+}
+
+#[test]
 fn playlist_stops_after_three_unavailable_tracks() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _) = App::new(dir.path());

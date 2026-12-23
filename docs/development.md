@@ -21,6 +21,12 @@ The icon source is `assets/cp-player.png`. The Windows SDK resource compiler emb
 
 The build script verifies the pinned standalone Windows yt-dlp executable against its SHA-256 digest. It downloads the release from GitHub if missing. For offline packaging, place the verified executable under `build/rust-tools/yt-dlp.exe` and populate the Cargo cache first. Put standalone `ffmpeg.exe` and `deno.exe` there or install them on PATH. Only the four executables are included in the installer.
 
+## GitHub release notes
+
+For every update, compare the release tag with the previous stable release tag. Review the actual diff and tests, then write a short Russian section before the download links. Name the previous version in the heading and describe what users will notice, including any settings they need to change. Only include changes introduced since that release.
+
+Link to the GitHub comparison using `https://github.com/H0oxy/Luma/compare/<previous-tag>...<new-tag>`. Keep the Portable ZIP, installer and Russian guide links in the download section. Omit checksum blocks from the description. Verify the published comparison and download links.
+
 ## Verification
 
 Run the following checks from the project root.

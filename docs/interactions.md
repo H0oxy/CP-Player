@@ -11,6 +11,15 @@ A history action resolves the recorded row by its ID and player instance.
 The heart toggles a library like. The block icon adds or removes the
 canonical song URL. A separate keyword block can still reject the song.
 
+Hover over a row or focus its cover to reveal Play. Touch screens show
+Play directly. Jam sits immediately before the block button. Rows without
+a track URL have neither action.
+Play starts a fresh manual entry subject to the source and blocklist rules.
+The current song can keep playing while the selection loads. Switching
+preserves an interrupted request and never repeats a redemption decision.
+Jam opens recommendations for the recorded song even when playback is idle.
+The same controls work in [stream history](airtime.md#counting-music).
+
 Selecting a viewer in the queue or history offers a time limit in minutes
 or an indefinite restriction. The blocklist lets the owner reverse either
 choice. Restrictions affect new requests. Removing existing requests
@@ -39,8 +48,8 @@ the trigger, ignoring case. The service, currency and amount must qualify
 under the [donation rules](donations.md).
 
 Each spin excludes disallowed sources, blocked tracks and queued songs.
-It prefers tracks outside the selected recent history, using recent songs
-only if no other eligible option remains. The winning link goes through
+It prefers tracks outside the selected history of up to 100 songs, using
+recent songs only if no other eligible option remains. The winning link goes through
 the standard request pipeline. A missing playlist or an empty eligible
 pool rejects the request.
 
@@ -96,11 +105,13 @@ three votes with nine viewers, offline status and switching songs.
 
 ## Endless Jam
 
-Start from the current song's recommendations. Luma fills up to 20
-personal slots per batch and looks again when five or fewer personal
-tracks remain. One lookup runs at a time. Pausing suspends new lookups.
+Start from recommendations for the current song or a song in history.
+Luma adds up to 20 tracks per batch and looks again when five or fewer
+personal tracks remain. One lookup runs at a time. Pausing suspends new lookups.
 The session retains a rotating seed list and a bounded repeat filter.
 Stopping cancels work and clears only this Jam's pending entries.
+Refilling during a song keeps its Jam ID so an interruption followed
+by a stop also removes that song from the pending queue.
 Viewer requests and manually added tracks remain in the queue.
 The session ends on exit. Availability depends on the catalogue.
 

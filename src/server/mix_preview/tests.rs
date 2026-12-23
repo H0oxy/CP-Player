@@ -147,7 +147,7 @@ async fn graphs_are_read_only_and_an_explicit_click_consumes_the_warmed_pair() {
     assert_eq!(played["preview"], auto["preview"]);
     let e = server.app.inner.lock();
     assert_eq!(
-        e.current_url(played["eid"].as_u64().unwrap()).unwrap(),
+        e.current_track(played["eid"].as_u64().unwrap()).unwrap()["url"],
         req["from"]
     );
     assert_eq!(e.lib.get(text(&req["pid"])).unwrap().pos, 1);

@@ -1,5 +1,22 @@
 use super::*;
 
+#[test]
+fn roulette_can_exclude_a_hundred_previous_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = crate::App::new(dir.path());
+    let mut e = app.inner.lock();
+    let pid = e.lib.create("Pool", false, "");
+    e.lib.add(&pid, vec![track(1), track(101)]);
+    e.s["interaction"] = json!({"roulette":{"playlist":pid,"avoid":100}});
+    for i in 1..=100 {
+        let item = e.entry(Origin::Manual, track(i), String::new());
+        e.select_entry(item, 0.);
+        e.finish_current(true);
+    }
+    assert_eq!(e.previous.len(), 100);
+    assert_eq!(e.spin().unwrap(), string(&track(101), "url"));
+}
+
 fn track(i: u32) -> Value {
     json!({"url":format!("https://www.youtube.com/watch?v={i:011}"),"title":format!("Song {i}"),"duration":120})
 }

@@ -39,6 +39,46 @@ fn read_rows(path: &Path) -> Result<Option<VecDeque<Value>>> {
 }
 
 impl Engine {
+    // Never replay the viewer's identity, payment or redemption decision.
+    pub fn history_track(&self, d: &Value) -> Option<Value> {
+        if d["instance"] != self.instance {
+            return None;
+        }
+        match (d.get("hid"), d.get("session")) {
+            (Some(hid), None) => {
+                let row = self.log.iter().find(|row| row["id"] == *hid)?;
+                let url = row["url"].as_str().filter(|s| !s.is_empty())?;
+                Some(
+                    json!({"url":url,"title":row["title"],"artist":row["artist"],
+                    "thumbnail":row["thumbnail"],"duration":row["duration"]}),
+                )
+            }
+            (None, Some(id)) => {
+                self.airtime_track(id.as_str()?, d["index"].as_u64()?.try_into().ok()?)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn play_history(&mut self, d: &Value) -> Value {
+        let Some(meta) = self.history_track(d) else {
+            return json!({"error":crate::i18n::text("Нет в истории", "Not in history")});
+        };
+        if let Err(err) = music::allow(string(&meta, "url"), &self.s) {
+            return json!({"error":err.to_string()});
+        }
+        let item = match self.manual_entry(meta) {
+            Ok(item) => item,
+            Err(error) => return error,
+        };
+        if self.playback.live() {
+            self.arm(Mode::History, item);
+        } else {
+            self.play_selected(item);
+        }
+        json!({})
+    }
+
     pub(super) fn load_history(&mut self) {
         let saved = read_rows(&self.dir.join("history.pending.json")).and_then(|rescue| {
             if let Some(rows) = rescue {
