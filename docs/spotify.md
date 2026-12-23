@@ -80,3 +80,58 @@ Run `cargo test --locked --jobs 1 --bin luma server::spotify` and
 `node --test tests/spotify.test.cjs`. The separately ignored
 `three_public_link_types` check makes three unauthenticated live metadata
 requests. The OAuth tests use an isolated loopback fixture.
+
+## Optional desktop Mix export
+
+Timing export is independent of the Web API connection. The Smart mix
+planner runs directly on YouTube and other decoded stereo recordings
+even when this extension is absent. See [beat transitions](crossfade-selection.md#centered-bass-exchange).
+
+Install [luma-mix.js](../spicetify/luma-mix.js) in the Extensions directory
+of a compatible Spicetify profile and enable it for that profile. The
+extension uses the desktop client's undocumented PlaylistMixingAPI, also
+used by [Mix Tools](https://github.com/jeroentvb/spicetify-mix-tools/blob/main/src/services/mix.ts).
+Client updates can break it. Test unsupported versions in a separate
+profile with an isolated interface directory.
+
+1. Open a readable mixed playlist in the desktop app. Its menu can copy
+   a Luma Mix or request a JSON download. Some clients disable downloads.
+   Copying replaces the clipboard. Neither action modifies the playlist.
+2. Paste the copied JSON into the playlist add field in Luma, or select
+   Spotify and import the file. The panel accepts up to 1 MiB and 2,000
+   tracks per Mix. Ordinary catalogue links retain the 500-item limit.
+3. Review the matched pairs in Smart mix. A transition can use a manual
+   or automatic cue, or fall back to local measurements.
+
+The export contains track credits, IDs, durations, overlap times, row
+speeds, beat matching and an optional preset identifier. Try saved timing
+first and automatic timing when unavailable. Never export credentials,
+audio, stream links or the raw client response. An unsupported row breaks
+the pair. Preserve order and match IDs and adjacent original slots after
+deduplication and missing recordings. Toggling Smart mix restores this
+order without a second scan.
+
+A reference is an optional candidate. Compare it to the local render at
+400 ms and one second. Protect vocal cues and verified beat alignment.
+Reject changed speeds, a duration mismatch over two seconds, or cuts over
+24 seconds. Use the exit relative to the end of the actual recording.
+Halve an excessive overlap to fit the device budget of at most 12 seconds.
+The preset ID is metadata. Luma selects the gain, bass and filters based
+on the local PCM. A fallback recording or a different neighbor invalidates
+the live reference. No service is contacted to plan a YouTube-only mix.
+
+An earlier exporter unnecessarily checked edit ownership and capped Mix
+at 500 tracks. This prevented reading an open 840-track mix. A simulated
+read-only playlist now exercises pagination, 839 transition lookups,
+clipboard transfer and the panel. Rust fixtures cover timing validation,
+large playlists, storage, reordering and the device and preview clocks.
+
+For a local check, set `LUMA_MIX_FILE` to an exported file and run
+`cargo test --locked --bin luma inspect_desktop_export -- --ignored --nocapture`.
+It runs the parser and the playlist engine with temporary, synthetic
+locations. An isolated Windows desktop test with Spotify 1.3.13 and
+Spicetify 2.46.7 returned 840 tracks with 837 transitions. Two adjacent
+pairs were missing and 200 were marked beatmatched. The local check
+kept 830 distinct IDs and 818 original neighbors with timing. Actual
+YouTube availability, versions and measured alignment can reduce this
+count further. This test does not write to the user's library.

@@ -7,6 +7,7 @@ pub(crate) struct CueHints {
     pub intro: f64,
     pub outro: f64,
     pub incoming_seconds: f64,
+    pub reference: Option<super::super::Reference>,
 }
 
 impl CueHints {
@@ -99,6 +100,7 @@ mod tests {
             intro: 5.5,
             outro: 8.6,
             incoming_seconds: 30.,
+            ..Default::default()
         };
         let body = block(8000, 1000);
         let tail = [body.clone(), block(300, 860)].concat();
@@ -139,6 +141,7 @@ mod tests {
             intro: 5.5,
             outro: 5.5,
             incoming_seconds: 30.,
+            ..Default::default()
         };
         let mut edge = vec![300.; 550];
         edge.extend([8000.; 200]);

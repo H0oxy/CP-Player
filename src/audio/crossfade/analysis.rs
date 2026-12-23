@@ -584,6 +584,8 @@ pub(crate) struct Plan {
     pub(super) sweep: Option<super::blend::Sweep>,
     pub(super) processing: super::strategy::Processing,
     pub(super) beat_frames: Option<usize>,
+    // Position and period on the incoming grid, relative to the trimmed overlap.
+    pub(super) center_beat: Option<(f32, f32)>,
     pub(super) retimed: Option<(usize, std::collections::VecDeque<u8>)>,
     pub(crate) info: Value,
 }
@@ -619,6 +621,7 @@ impl Plan {
             sweep: None,
             processing: Default::default(),
             beat_frames: None,
+            center_beat: None,
             retimed: None,
             trailing: 0,
             leading: 0,
@@ -869,6 +872,16 @@ impl Plan {
             recovery: 0,
             sweep,
             processing: Default::default(),
+            center_beat: beats.1.as_ref().filter(|_| matched).and_then(|b| {
+                let unit = HOP as f32 / frames as f32;
+                b.hits
+                    .iter()
+                    .filter_map(|&hit| hit.checked_sub(skip))
+                    .map(|hit| hit as f32 * unit)
+                    .filter(|t| (0.42..=0.58).contains(t))
+                    .min_by(|x, y| (x - 0.5).abs().total_cmp(&(y - 0.5).abs()))
+                    .map(|t| (t, b.beat as f32 * unit))
+            }),
             beat_frames: beats
                 .0
                 .as_ref()

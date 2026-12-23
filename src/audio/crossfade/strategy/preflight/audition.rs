@@ -5,6 +5,7 @@ use super::super::{Energy, measure::Bands, volume::power};
 use super::{FRAME, HOP, Levels, Plan, RATE, Render, smooth};
 use crate::audio::crossfade::blend::{Filter, Sweep};
 
+mod center;
 #[cfg(test)]
 mod tests;
 mod tone;
@@ -205,13 +206,15 @@ pub(in crate::audio::crossfade) fn audition(
         return;
     }
     let locked = matches!(plan.info["volume_mode"].as_str(), Some("drums" | "phrase"));
-    if locked && plan.frames < 4 * RATE {
+    if locked && plan.frames < 4 * RATE && plan.center_beat.is_none() {
         return;
     }
     let measure = |p: &Plan| Trial::measure(p, tail, head, levels);
     let base = measure(plan);
     if locked || (base.jump < 0.3 && base.collision < 0.04 && base.cost < 2.5) {
-        tone::match_edges(plan, &base, tail, head, levels);
+        if !center::select(plan, &base, tail, head, levels) {
+            tone::match_edges(plan, &base, tail, head, levels);
+        }
         return;
     }
     let mut best = base.score;
@@ -275,5 +278,7 @@ pub(in crate::audio::crossfade) fn audition(
     } else {
         base
     };
-    tone::match_edges(plan, &current, tail, head, levels);
+    if !center::select(plan, &current, tail, head, levels) {
+        tone::match_edges(plan, &current, tail, head, levels);
+    }
 }

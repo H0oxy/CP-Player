@@ -5,6 +5,8 @@ const Spotify = (() => {
   const request = (instance, action, data) =>
     post("/api/cmd", {cmd:"spotify_"+action, instance, ...data});
   const lanes = [];
+  const L = (ru,en) => PanelI18n.lang==="en" ? en : ru;
+  const mixLimit = 1024*1024;
   let authRevision = 0, authTimer, retryHint, task;
   const visible = (el, yes) => el.classList.toggle("hidden", !yes);
   function message(el, format, tone = "") {
@@ -56,6 +58,28 @@ const Spotify = (() => {
     const youtube = h("button",{text:"YouTube"}), spotify = h("button",{text:"Spotify"});
     const hint = h("div",{class:"hint hidden"},h("span",{text:tr("Ссылки без входа · Звук с YouTube")}),
       h("button",{class:"gbtn","aria-haspopup":"dialog",text:tr("Аккаунт Spotify"),onclick:() => account()}));
+    if (!queue) {
+      const file=h("input",{type:"file",accept:".json,application/json",class:"hidden"});
+      const open=h("button",{type:"button",class:"gbtn",
+        title:L("Выберите файл .json или вставьте скопированный микс в поле добавления","Choose a JSON file or paste a copied mix in the playlist field"),
+        text:L("Импорт Mix","Import Mix"),onclick:()=>{
+          const pid=viewPl, instance=S?.instance;
+          if (area.submit.disabled || task || !pid) return;
+          file.value="";
+          file.onchange=async()=>{
+            const source=file.files?.[0];
+            if (!source) return;
+            let data;
+            try {
+              if (source.size<=mixLimit) data=await source.text();
+            } catch {}
+            if (pid===viewPl && instance===S?.instance && area.active)
+              await importMix(area,data,null);
+          };
+          file.click();
+        }});
+      hint.append(open,file);
+    }
     $(prefix+"-sources").append(h("div",{class:"segment",role:"group","aria-label":tr("Где искать")},
       youtube,spotify),hint);
     area.select = active => {
@@ -138,6 +162,10 @@ const Spotify = (() => {
   // the exact domain, resource type and ID, and strips share parameters.
   function submit(input,url,queue) {
     const area = lanes[+queue];
+    if (input.startsWith("{") && input.includes('"luma-mix-v1"')) {
+      area.select(true);
+      return importMix(area,input,input);
+    }
     if (/^spotify:/i.test(input)) url = input;
     if (url) {
       const spotify = /^(?:spotify:|https?:\/\/(?:open\.spotify\.com|spotify\.link|spoti\.fi)(?:[/?#]|$))/i.test(url);
@@ -147,22 +175,34 @@ const Spotify = (() => {
     return start(area,input,url);
   }
 
-  async function start(area,input,url,button) {
+  async function importMix(area,data,input) {
+    if (area.queue) return message(area.status,() => L("Откройте плейлист для импорта микса.","Open a playlist to import a mix."),"err");
+    let mix;
+    try {
+      if (data?.length<=mixLimit) mix=JSON.parse(data);
+    } catch {}
+    if (mix?.format!=="luma-mix-v1" || !Array.isArray(mix.tracks) || mix.tracks.length>2000)
+      return message(area.status,()=>L("Нужен файл Luma Mix до 1 МБ и 2000 треков.","Choose a Luma Mix file up to 1 MB and 2000 tracks."),"err");
+    return start(area,input,null,null,mix);
+  }
+
+  async function start(area,input,url,button,mix) {
     const {queue,found,status} = area, pid = viewPl, instance = S?.instance;
     if (instance == null || area.submit.disabled) return;
-    if (task && url) return message(status,() => tr("Импорт Spotify уже идёт."));
+    if (task && (url || mix)) return message(status,() => tr("Импорт Spotify уже идёт."));
     if (!button) found.replaceChildren();
     area.submit.disabled = true;
     if (button) button.disabled = true;
-    message(status,() => url ? tr("Подбираю аудио на YouTube…") : tr("Ищу «{0}»…",input));
-    const r = url ? await request(instance,"import",{url,queue,...(queue ? {} : {id:pid})})
+    message(status,() => url || mix ? tr("Подбираю аудио на YouTube…") : tr("Ищу «{0}»…",input));
+    const r = mix ? await request(instance,"import",{mix,id:pid})
+      : url ? await request(instance,"import",{url,queue,...(queue ? {} : {id:pid})})
       : await request(instance,"search",{q:input});
     if (instance !== S?.instance) return;
     area.submit.disabled = false;
     if (button) button.disabled = false;
     if (r.ok && r.job) return follow({instance,area,pid,job:r.job,input,button});
     if (!area.active || (!queue && pid !== viewPl)) return;
-    if (area.input.value.trim() !== input) return message(status,() => "");
+    if (input!=null && area.input.value.trim() !== input) return message(status,() => "");
     if (!r.ok) {
       message(status,() => r.error || tr("Не получилось"),"err");
       if (r.login_required || r.open_search) {
@@ -243,6 +283,10 @@ const Spotify = (() => {
       }
       if (!area.active || (!queue && pid !== viewPl) || (input && area.input.value.trim() !== input)) {
         return toast(result.ok ? tr("Импорт из Spotify завершён") : result.error);
+      }
+      if (result.ok && result.mix_pairs!=null) {
+        toast(result.mix_pairs ? L("Пар с разметкой Mix — ","Pairs with Mix timing — ")+result.mix_pairs :
+          L("Исходные пары не сохранились. Переходы рассчитает Luma.","No original pairs remain. Luma will plan the transitions."));
       }
       if (!queue) return finishPlaylistAdd(button ? null : input,pid,instance,result,r.skipped);
       if (!button && result.ok && area.input.value.trim() === input) area.input.value = "";

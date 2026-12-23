@@ -37,10 +37,14 @@ pub(crate) fn render_preview(
         return None;
     }
     let limit = budget.min(f64::from(MAX_SECONDS));
-    let reserve = TAIL_SECONDS.max(hints.outro + limit + 6.);
+    hints.reference = hints.reference.filter(|r| r.compatible(duration));
+    let reserve = TAIL_SECONDS
+        .max(hints.outro + limit + 6.)
+        .max(hints.reference.map_or(0., |r| r.reserve()));
     let tail_bytes = ((reserve + 1.) * RATE as f64) as usize * FRAME;
     let lookahead = budget
         .min(HEAD_SECONDS)
+        .max(hints.reference.map_or(0., |r| r.head()))
         .max((hints.intro + limit).min(hints.incoming_seconds - 1.25));
     let length = ((duration * RATE as f64).round() as usize).max(tail.len() / FRAME);
     let (warmup, tail) = tail.split_at(tail.len().saturating_sub(tail_bytes));
@@ -179,6 +183,7 @@ mod tests {
             intro: 2.,
             outro: 2.,
             incoming_seconds: 11.,
+            ..Default::default()
         };
         let plan = render_preview(&old, &new, 11., hints, [None, None]).unwrap();
         let info = &plan.info;

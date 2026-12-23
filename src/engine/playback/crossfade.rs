@@ -2,7 +2,7 @@
 //! candidate is speculative until the exact queue head is revalidated.
 use super::*;
 use crate::audio::Output;
-use crate::audio::crossfade::CueHints;
+use crate::audio::crossfade::{CueHints, Reference};
 use tokio::sync::oneshot;
 
 // A manual Next can select the same recording while we are reading its
@@ -36,6 +36,14 @@ impl Engine {
                 return;
             }
             let mut window = reserve(item, &self.s);
+            if smart(&self.s)
+                && item.meta.get("spotify_mix").is_some()
+                && let Some((p, i)) = self.lib.peek()
+                && p.smart_mix()
+                && let Some(cue) = Reference::pair(&item.meta, &p.tracks[i])
+            {
+                window = window.max(cue.reserve());
+            }
             if window > 0. {
                 // A saved playlist measurement is also a hint when the
                 // current stream has no completed local copy yet.
@@ -45,6 +53,22 @@ impl Engine {
             }
             self.playback.reserve_tail(window);
         }
+    }
+
+    fn reference(&self, next: &Entry) -> Option<Reference> {
+        let old = self.current.as_ref()?;
+        let (Origin::Playlist(pid), Origin::Playlist(target)) = (&old.origin, &next.origin) else {
+            return None;
+        };
+        if pid != target
+            || !smart(&self.s)
+            || !self.lib.get(pid)?.smart_mix()
+            || old.audio_key() != old.key()
+            || next.audio_key() != next.key()
+        {
+            return None;
+        }
+        Reference::pair(&old.meta, &next.meta)
     }
 
     fn current_outro(&self) -> f64 {
@@ -272,6 +296,7 @@ async fn head_changed(
     generation: u64,
     settings: &Value,
     expected: Option<&Entry>,
+    reference: Option<Reference>,
 ) {
     while updates.changed().await.is_ok() {
         let mut e = inner.lock();
@@ -282,7 +307,10 @@ async fn head_changed(
             continue;
         }
         match (expected, head(&mut e, generation, settings)) {
-            (Some(old), Some(new)) if same(old, &new) && intro(old) == intro(&new) => {}
+            (Some(old), Some(new))
+                if same(old, &new)
+                    && intro(old) == intro(&new)
+                    && e.reference(&new) == reference => {}
             (None, None) => e.soften_automatic_end(),
             _ => break,
         }
@@ -306,7 +334,7 @@ pub(super) async fn drain(
     let mut updates = inner.lock().events.changes();
     loop {
         let (request, requested) = oneshot::channel();
-        let (candidate, prepared) = {
+        let (candidate, prepared, reference) = {
             let mut e = inner.lock();
             if e.generation != generation {
                 return Ok(false);
@@ -323,7 +351,8 @@ pub(super) async fn drain(
                     normalize: settings["normalize"] == true,
                     request,
                 });
-            (item, prepared)
+            let reference = item.as_ref().and_then(|next| e.reference(next));
+            (item, prepared, reference)
         };
         let changed = head_changed(
             &mut updates,
@@ -331,6 +360,7 @@ pub(super) async fn drain(
             generation,
             settings,
             candidate.as_ref(),
+            reference,
         );
         tokio::pin!(changed);
         // When the queue is empty or preparation fails, wait for a different
@@ -390,13 +420,16 @@ pub(super) async fn drain(
                 if duration < minimum {
                     return None;
                 }
+                let reference = reference.filter(|r| r.compatible(inner.lock().position + length));
                 let hints = CueHints {
+                    reference,
                     intro: mark,
                     outro: inner.lock().current_outro(),
                     incoming_seconds: span,
                 };
                 let bytes = if start.expected > 0. {
-                    let head = head_seconds(smart, duration, budget, span, mark);
+                    let head = head_seconds(smart, duration, budget, span, mark)
+                        .max(reference.map_or(0., Reference::head));
                     start.pcm.head(head, mark).await?
                 } else {
                     start.pcm.buffered_head()
@@ -427,9 +460,9 @@ pub(super) async fn drain(
             let mut e = inner.lock();
             let next = head(&mut e, generation, settings);
             if !finished
-                && next
-                    .as_ref()
-                    .is_none_or(|n| !same(item, n) || intro(item) != intro(n))
+                && next.as_ref().is_none_or(|n| {
+                    !same(item, n) || intro(item) != intro(n) || e.reference(n) != reference
+                })
             {
                 continue;
             }

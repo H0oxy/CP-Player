@@ -13,7 +13,9 @@ mod generalization;
 #[cfg(test)]
 mod musical;
 mod preview_pair;
+mod reference;
 pub(crate) use preview_pair::render_preview;
+pub(crate) use reference::Reference;
 #[cfg(test)]
 mod render_pair;
 mod strategy;
@@ -200,6 +202,11 @@ impl Plan {
                     plan = other;
                 }
             }
+            if let Some(reference) = hints.reference {
+                let candidate =
+                    reference.candidate(tail, head, max, hints.incoming_seconds, &levels);
+                reference.select(&mut plan, candidate, tail, head, &levels);
+            }
             strategy::audition(&mut plan, tail, head, &levels);
         }
         plan.record_envelope();
@@ -384,6 +391,9 @@ impl Plan {
         // Never sacrifice a long opening to compensate for a stalled task.
         if stalled {
             self.info["matched"] = false.into();
+            if self.info.get("mix_reference").is_some() {
+                self.info["mix_reference"] = "fallback".into();
+            }
             self.info["bass"] = false.into();
             self.info["bias"] = 0.into();
             self.recovery = 0;
@@ -398,6 +408,7 @@ impl Plan {
                 "eq_mode",
                 "filter_mode",
                 "tone_match",
+                "center_swap",
                 "effect",
                 "loop_beats",
                 "contour_db",

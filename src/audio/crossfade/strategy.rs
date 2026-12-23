@@ -11,7 +11,7 @@ mod repeat;
 #[cfg(test)]
 mod tests;
 mod volume;
-pub(super) use preflight::{audition, prefer_entry, prefer_exit, refine};
+pub(super) use preflight::{audition, prefer_entry, prefer_exit, prefer_reference, refine};
 
 #[derive(Clone, Default)]
 pub(super) struct Processing {

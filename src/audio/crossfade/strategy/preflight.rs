@@ -243,6 +243,33 @@ impl Render {
     }
 }
 
+// Compare what the player would actually render, including its live meters.
+// A personal edit gets a little more latitude than an automatic suggestion.
+pub(in crate::audio::crossfade) fn prefer_reference(
+    local: &Plan,
+    other: &Plan,
+    tail: &[u8],
+    head: &[u8],
+    levels: &Levels,
+    custom: bool,
+    sync: bool,
+) -> bool {
+    if local.info["simple"] == true
+        || local.info.get("vocal_after").is_some()
+        || local.target() + RATE > tail.len() / FRAME
+        || other.target() + RATE / 2 > tail.len() / FRAME
+        || (local.info["matched"] == true && other.info["matched"] != true)
+        || (sync && !custom && other.info["matched"] != true)
+        || other.frames < RATE / 2
+    {
+        return false;
+    }
+    let old = Render::new(local, tail, head, levels).changes();
+    let new = Render::new(other, tail, head, levels).changes();
+    let margin = if custom { 0.6 } else { 0.25 };
+    new.0 <= old.0 + margin && new.1.iter().zip(old.1).all(|(&x, y)| x <= y + 0.75)
+}
+
 pub(in crate::audio::crossfade) fn prefer_exit(
     initial: &Plan,
     earlier: &Plan,

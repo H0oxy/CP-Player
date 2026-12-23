@@ -4,7 +4,7 @@ use super::{Engine, Json, Server, Value, error, json, response, restarted, text}
 use crate::{
     audio::{
         LiveGain,
-        crossfade::{CueHints, Plan, render_preview},
+        crossfade::{CueHints, Plan, Reference, render_preview},
         pcm_bytes, pcm_time,
     },
     engine::AutoSource,
@@ -282,6 +282,7 @@ pub(super) async fn show(server: &Server, d: &Value) -> Json<Value> {
         .ok()?;
         let mut left = left;
         let hints = CueHints {
+            reference: Reference::pair(a, b),
             intro: b["mix_intro"].as_f64().unwrap_or_default(),
             outro: a["mix_outro"].as_f64().unwrap_or_default(),
             incoming_seconds: right

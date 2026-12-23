@@ -268,6 +268,27 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    // A reference mix is already ordered. Re-enabling it must not shuffle
+    // the pairs or compete with the background analyzer.
+    pub(crate) fn enable_reference_mix(&mut self, pid: &str) -> usize {
+        let Some(list) = self.lib.get(pid) else {
+            return 0;
+        };
+        let count = list
+            .tracks
+            .windows(2)
+            .filter(|rows| crate::audio::crossfade::Reference::pair(&rows[0], &rows[1]).is_some())
+            .count();
+        if count > 0 && !list.smart_mix() {
+            let playing = self.playing_in(pid).to_owned();
+            let tracks = (*list.tracks).clone();
+            let order = (0..tracks.len()).collect();
+            self.lib.apply_mix(pid, tracks, order, &playing, true);
+            self.wake();
+        }
+        count
+    }
+
     pub fn harmonic_off(&mut self, pid: &str) -> Value {
         if !self.lib.get(pid).is_some_and(|p| p.smart_mix()) {
             return json!({});
@@ -284,6 +305,9 @@ impl Engine {
     pub async fn harmonic_enable(inner: &Shared, pid: &str) -> Value {
         let (source, db) = {
             let mut e = inner.lock();
+            if e.lib.save_error().is_none() && e.enable_reference_mix(pid) > 0 {
+                return json!({"state":"done","pid":pid,"result_pid":pid});
+            }
             if e.harmonic.task.is_none() || e.harmonic.pid == pid {
                 return e.harmonic_start(inner.clone(), pid);
             }

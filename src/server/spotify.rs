@@ -2,6 +2,7 @@
 //! regular playlist and manual queue code. No access tokens reach the dock.
 mod api;
 mod matching;
+mod mix;
 mod public;
 #[cfg(test)]
 mod tests;
@@ -175,13 +176,21 @@ pub(super) async fn command(server: &Server, d: &Value) -> Json<Value> {
                 return enable_youtube();
             }
             if cmd == "spotify_import" {
+                if let Some(data) = d.get("mix") {
+                    let mix = match mix::parse(data) {
+                        Ok(mix) => mix,
+                        Err(reason) => return error(reason),
+                    };
+                    let target = Some(("playlist".to_owned(), mix.id.clone()));
+                    return start(server, api, d, route, target, Some(mix));
+                }
                 let input = text(&d["url"]);
                 let target = if let Some(link) = short_link(input) {
                     expand(link).await
                 } else {
                     source(input)
                 };
-                return start(server, api, d, route, target);
+                return start(server, api, d, route, target, None);
             }
             let query = clean(&d["q"]);
             if query.is_empty() {
@@ -295,6 +304,7 @@ fn start(
     d: &Value,
     route: Value,
     target: Option<(String, String)>,
+    mix: Option<mix::Import>,
 ) -> Json<Value> {
     let Some((kind, id)) = target else {
         return error(i18n::text(
@@ -338,6 +348,7 @@ fn start(
         kind,
         id,
         route,
+        mix,
     ));
     jobs.truncate(3);
     jobs.push_front(Job {
@@ -382,9 +393,25 @@ async fn metadata(
     }
 }
 
-async fn run(server: Server, key: String, api: Api, kind: String, id: String, route: Value) {
+async fn run(
+    server: Server,
+    key: String,
+    api: Api,
+    kind: String,
+    id: String,
+    route: Value,
+    mix: Option<mix::Import>,
+) {
     let state = &server.spotify;
-    let result = metadata(&api, &kind, &id, public::read(&kind, &id)).await;
+    let (result, mut rows) = if let Some(mix) = mix {
+        (Ok((mix.list, false)), mix.rows)
+    } else {
+        (
+            metadata(&api, &kind, &id, public::read(&kind, &id)).await,
+            Default::default(),
+        )
+    };
+    let imported = !rows.is_empty();
     let (mut list, public) = match result {
         Ok(list) => list,
         Err(reason) => {
@@ -399,7 +426,11 @@ async fn run(server: Server, key: String, api: Api, kind: String, id: String, ro
     // The local library stores each recording once. Skip repeated Spotify
     // IDs before launching extractors, keeping the first occurrence in place.
     let count = list.songs.len() + list.skipped;
-    let total = count.min(api::MAX_ITEMS);
+    let total = if imported {
+        count
+    } else {
+        count.min(api::MAX_ITEMS)
+    };
     let mut seen = HashSet::new();
     list.songs.retain(|song| seen.insert(song.id.clone()));
     state.update(&key, |job| {
@@ -408,7 +439,17 @@ async fn run(server: Server, key: String, api: Api, kind: String, id: String, ro
     });
     let mut remaining = list.songs.len();
     let items = stream::iter(list.songs)
-        .map(|song| matching::lookup(song, &route))
+        .map(|song| {
+            let attrs = rows.remove(&song.id);
+            let lookup = matching::lookup(song, &route);
+            async move {
+                let mut hit = lookup.await?;
+                if let (Some(row), Some(attrs)) = (&mut hit, attrs) {
+                    row["spotify_mix"] = attrs;
+                }
+                Ok::<_, String>(hit)
+            }
+        })
         .buffered(super::BACKGROUND_LIMIT);
     futures_util::pin_mut!(items);
     let mut hits = Vec::new();
@@ -449,6 +490,14 @@ async fn run(server: Server, key: String, api: Api, kind: String, id: String, ro
             kind != "track",
         )
         .0;
+        if imported && result["ok"] == true && result["added"].as_u64().unwrap_or_default() > 0 {
+            let count = server
+                .app
+                .inner
+                .lock()
+                .enable_reference_mix(text(&result["pid"]));
+            result["mix_pairs"] = count.into();
+        }
         if count > total {
             result["truncated"] = true.into();
         }

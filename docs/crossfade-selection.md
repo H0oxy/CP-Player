@@ -128,6 +128,34 @@ peak guard. The live audio path uses the same code with an empty observer.
   verified drum or phrase blend, loop or sustained quiet intro handoff.
   Drop the individual correction if playback falls back to a plain curve.
 
+## Centered bass exchange
+
+The same stereo planner runs on ordinary YouTube recordings and on
+[imported Mix pairs](spotify.md#optional-desktop-mix-export). A matched
+plan retains the incoming attack nearest the middle of the trimmed
+overlap, within 42–58 percent. Keep the existing timing and skip the
+extra trial when the musical break is elsewhere. The low-band transfer
+finishes at the attack and spans about a third of a beat. The filter
+passes through dry there. The two main arrangements are
+
+- Overlapping levels with a low-pass entrance and exit.
+- A quicker high-pass entrance with a sustained first half and a fading
+  second half. Require at least four seconds and eight beats.
+
+Keep the endpoint levels and recovery. If a centered overlap crowds the
+midrange, compare a power-conserving adjustment and the original faders
+with just the new EQ and sweep. Check the same peak, adjacent listening
+levels, foreground collision and contribution changes as the other
+trials. Prefer a gradual centered swap within 0.15 score units. Penalize
+the fast entrance by 0.12. The comparison can run on a locked phrase
+of at least 2.5 seconds, including short two-bar overlaps. Protected
+vocals, loops, an active effect and a late standby stay excluded.
+
+The preview shows channel levels in blue, the fraction of bass remaining
+after EQ in yellow and the signed filter amount in purple. Anchor the
+beat grid at the selected attack for centered swaps. These are control
+curves. A song's own dynamics remain audible inside them.
+
 ## Verification
 
 Run the audio and panel tests in [development](development.md).
@@ -152,3 +180,13 @@ the demo and the muted portable player with 43-second excerpts. The live
 overlaps were 10.80 and 8.78 seconds. On 64-second excerpts, transition 9
 received a 2 dB separate correction. Transition 18 kept the initial
 balance in the player but received a 4 dB correction in the offline mix.
+
+A separate comparison used 15 pairs of local recordings, normalized
+to a target of −14 LUFS and capped at −1 dB true peak before decoding
+46-second edges. Eight pairs selected a centered bass exchange, two
+with new faders and six with the original level envelope. All 15 kept
+the same input and output positions and overlap duration. Across the
+eight changes, the largest adjacent 400 ms full-band RMS step either
+held or decreased per pair. The largest one-second RMS step increased
+by up to 0.28 dB on some pairs. These measurements differ from the
+K-weighted acceptance test and do not establish listener preference.

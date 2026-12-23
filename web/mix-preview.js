@@ -16,7 +16,7 @@ const MixPreview = (() => {
   // Time for one pass, without wrapping back to the first song. Refine
   // the estimate as plans arrive. A title or cover change is immaterial.
   const timings=new Map();
-  const timingKey=(a,b)=>JSON.stringify([a.url,b.url,a.duration,b.duration,a.mix_outro,b.mix_intro]);
+  const timingKey=(a,b)=>JSON.stringify([a.url,b.url,a.duration,b.duration,a.mix_outro,b.mix_intro,a.spotify_mix,b.spotify_mix?.slot]);
   function summary(){
     const node=$("pl-mix-time");
     node.textContent=node.title="";
@@ -263,6 +263,10 @@ const MixPreview = (() => {
     const controls=h("div",{class:"pair-controls"});
     controls.append(time);
     const parts=Studio.processing(r,seconds);
+    const mixSource=r.mix_reference==="custom"?L("Spotify · вручную","Spotify · custom"):
+      r.mix_reference==="auto"?L("Spotify · авто","Spotify · auto"):
+      card.a.spotify_mix?.next?.to===card.b.spotify_mix?.id && card.a.spotify_mix?.next
+        ? L("Luma · по записи","Luma · local audio") : null;
     const row=(name,value,cls)=>h("div",{class:"pair-setting "+(cls||"")},h("span",{text:name}),
       h("b",{text:value||L("Нет","None")}));
     const start=r.join??(card.a.duration?(card.a.duration-(r.outro||0)-r.seconds*(r.tempo_ratio||1)):null);
@@ -279,6 +283,7 @@ const MixPreview = (() => {
       timeline,
       label(card.b,r.bpm_in,L("Вход с ","Starts at ")+seconds(r.intro||0)),
       controls,
+      ...(mixSource ? [row(L("Разметка","Timing"),mixSource)] : []),
       row(L("Наложение","Overlap"),seconds(r.seconds)+bars),
       row(L("Громкость","Volume"),parts.curve||L("Плавный переход","Crossfade"),"pair-volume"),
       row(L("Эквалайзер","Equalizer"),parts.eq,"pair-eq"),
@@ -304,9 +309,12 @@ const MixPreview = (() => {
     g.fillRect(w*left,0,w*(right-left),h);
     if(r.matched && r.bpm_in){
       const count=r.seconds*r.bpm_in/60;
-      for(let j=0;j<=Math.min(count,80);j++){
-        g.fillStyle=j%4?"#ffffff09":"#ffffff18";
-        g.fillRect(w*(left+(right-left)*j/count),0,2,h);
+      // Follow the measured beat after an intro cut, including a partial first bar.
+      const anchor=r.center_swap ? r.pivot+r.bass_width/2 : 0;
+      for(let j=Math.ceil(-anchor*count);j<=Math.min((1-anchor)*count,80);j++){
+        const at=anchor+j/count;
+        g.fillStyle=j===0 && r.center_swap?"#ffcc6566":j%4?"#ffffff09":"#ffffff18";
+        g.fillRect(w*(left+(right-left)*at),0,j===0 && r.center_swap?3:2,h);
       }
     }
     const scale=env.reduce((v,row)=>Math.max(v,...row.slice(0,4)),1);
@@ -332,8 +340,19 @@ const MixPreview = (() => {
       const line=(index,color)=>{
         g.beginPath();
         env.forEach((row,k)=>{
-          const level=row[i+index]/(index===4?1:scale);
-          g.lineTo(w*(left+(right-left)*k/(env.length-1)),y+amp*(1-2*level));
+          // A dry filter and flat EQ are on the waveform axis. Show the
+          // bass fraction independently from the fader on the blue line.
+          let offset=1-2*row[i]/scale;
+          if(index===2){
+            const gain=row[i];
+            const ratio=gain>1e-5 ? row[i+2]/gain : (r.center_swap?0:1);
+            offset=1-Math.max(0,Math.min(1,ratio));
+          }else if(index===4){
+            const high=i ? ["high_in","high_both","high_in_low_out"] :
+              ["high_out","high_both","low_in_high_out","soft_high_out","air_out"];
+            offset=(high.includes(r.filter_mode)?-1:1)*row[i+4];
+          }
+          g.lineTo(w*(left+(right-left)*k/(env.length-1)),y+amp*offset);
         });
         g.lineWidth=7;g.strokeStyle="#14131f91";g.stroke();
         g.lineWidth=4;g.strokeStyle=color;g.stroke();

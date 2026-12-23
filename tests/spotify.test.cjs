@@ -182,3 +182,121 @@ test("A late response from a previous player cannot poll a job or change the cur
   assert.equal(p.commits.length,0);
   assert.equal(p.timers.size,0);
 });
+
+function desktop(overrides={}) {
+  const menu=[], notices=[], custom=[], auto=[];
+  const copied=[];
+  const row = i => ({uid:"local"+i, uri:"spotify:track:"+String(i).repeat(22), name:"Song "+i,
+    artists:[{name:"Artist"}], duration:{milliseconds:180000},formatListAttributes:{"item.speed":"1"}});
+  const rows=[row(1),row(2),row(3)];
+  const api={
+    PlaylistAPI:{
+      getMetadata:async()=>({name:"Set",isOwnedBySelf:true,formatListData:{attributes:{mix:"true"}}}),
+      getContents:async()=>({items:rows})
+    },
+    PlaylistMixingAPI:{
+      getCustomTransitionForTrackPair:async(...args)=>{
+        custom.push(args);
+        return custom.length===1 ? {overlap:{startAMs:170000,startBMs:3200,durationMs:6000},
+          preset:{id:3},privateField:"private"} : null;
+      },
+      getAutoTransitionForTrackPair:async(...args)=>{
+        auto.push(args);
+        return {overlap:{startAMs:173000,durationMs:7000,isBeatmatched:true}};
+      }
+    },
+    ClipboardAPI:{copy:async value=>copied.push(value)},
+    ...overrides
+  };
+  const ctx=vm.createContext({TextEncoder,Spicetify:{Platform:api,showNotification:text=>notices.push(text),
+    ContextMenu:{Item:class {
+      constructor(name,run,show){Object.assign(this,{name,run,show});}
+      register(){menu.push(this);}
+    }}
+  }});
+  vm.runInContext(readFileSync(join(__dirname,"../spicetify/luma-mix.js"),"utf8"),ctx);
+  const target=["spotify:playlist:"+id];
+  return {api,rows,menu,custom,auto,notices,copied,copy:()=>menu[0].run(target)};
+}
+
+test("A desktop export preserves manual and automatic timing through a Luma paste",async()=>{
+  const d=desktop();
+  assert.ok(d.menu[0].show(["spotify:playlist:"+id]));
+  assert.ok(!d.menu[0].show(["spotify:track:"+id]));
+  await d.copy();
+  assert.equal(d.custom[0][3].trackAUid,"local1");
+  assert.equal(d.auto.length,1);
+  assert.equal(d.copied.length,1);
+  const raw=d.copied[0], mix=JSON.parse(raw);
+  assert.ok(!raw.includes("private")&&!raw.includes("local1"));
+  assert.equal(mix.tracks[0].next.custom,true);
+  assert.equal(mix.tracks[0].next.b,3200);
+  assert.equal(mix.tracks[1].next.custom,false);
+  assert.equal(mix.tracks[1].next.sync,true);
+  const p=panel(r=>r.cmd==="spotify_import"?{ok:true,job:"job1"}:
+    {ok:true,done:true,result:{ok:true,mix_pairs:2,pid:"mix",added:3}});
+  await p.submit(raw,false,null);
+  assert.deepEqual(p.calls[0],{cmd:"spotify_import",instance:39,mix,id:"mix"});
+  assert.equal(p.commits.length,1);
+  assert.equal(p.notices.length,1);
+  await p.submit(raw,true,null);
+  assert.equal(p.calls.length,2);
+  assert.match(p.get("q-status").textContent,/плейлист/);
+});
+
+test("Export never joins over unsupported rows and reports an unavailable client",async()=>{
+  const d=desktop();
+  d.rows[1].uri="spotify:episode:"+id;
+  await d.copy();
+  assert.equal(d.copied.length,0);
+  assert.equal(d.custom.length,0);
+  const unavailable=desktop({PlaylistMixingAPI:null});
+  await unavailable.copy();
+  assert.match(unavailable.notices[0],/недоступен/);
+});
+
+test("The Mix file picker imports into the original playlist and rejects stale or oversized reads",async()=>{
+  const d=desktop();
+  await d.copy();
+  const p=panel(r=>r.cmd==="spotify_import"?{ok:true,job:"job1"}:
+    {ok:true,done:true,result:{ok:true,mix_pairs:2,pid:"mix",added:3}});
+  const [tabs,options]=p.get("pl-sources").children;
+  await tabs.children[1].onclick();
+  assert.equal(p.calls.shift().cmd,"spotify_progress");
+  const [open,file]=options.children.slice(-2);
+  file.click=()=>{};
+  const choose=async source=>{
+    open.onclick();
+    file.files=[source];
+    await file.onchange();
+  };
+  await choose({size:2**21,text:async()=>d.copied[0]});
+  assert.equal(p.calls.length,0);
+  await choose({size:800,text:async()=>{p.ctx.viewPl="other";return d.copied[0];}});
+  assert.equal(p.calls.length,0);
+  p.ctx.viewPl="mix";
+  await choose({size:800,text:async()=>d.copied[0]});
+  assert.deepEqual(p.calls[0],{cmd:"spotify_import",instance:39,mix:JSON.parse(d.copied[0]),id:"mix"});
+  assert.equal(p.commits.length,1);
+});
+
+test("A read-only 840-track Mix exports every available pair including page boundaries",async()=>{
+  const d=desktop();
+  const rows=Array.from({length:840},(_,i)=>({...d.rows[0],uid:"row"+i,uri:"spotify:track:"+String(i).padStart(22,"0")}));
+  d.api.PlaylistAPI.getMetadata=async()=>({name:"Public",isOwnedBySelf:false,canAdd:false,
+    formatListData:{attributes:{mix:"true"}}});
+  d.api.PlaylistAPI.getContents=async(uri,{offset=0,limit=100}={})=>
+    ({items:rows.slice(offset,offset+limit),totalLength:840});
+  d.api.PlaylistMixingAPI.getCustomTransitionForTrackPair=async()=>{throw Error("unavailable");};
+  await d.copy();
+  const mix=JSON.parse(d.copied[0]);
+  assert.equal(mix.tracks.length,840);
+  assert.equal(d.auto.length,839);
+  assert.equal(mix.tracks[499].next.to,mix.tracks[500].id);
+  assert.equal(mix.tracks[838].next.to,mix.tracks[839].id);
+  assert.equal(mix.tracks[838].next.custom,false);
+  const p=panel(r=>r.cmd==="spotify_import"?{ok:true,job:"job1"}:
+    {ok:true,done:true,result:{ok:true,mix_pairs:839,pid:"mix",added:840}});
+  await p.submit(d.copied[0],false,null);
+  assert.equal(p.calls[0].mix.tracks.length,840);
+});
